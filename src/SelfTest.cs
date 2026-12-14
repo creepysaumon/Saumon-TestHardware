@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 CreepySaumon
+
+using System.Text;
+using Saumon.Core;
+
+namespace Saumon;
+
+/// Vérifie les règles de diagnostic sur des cas connus : « Saumon-TestHardware.exe --selftest ».
+public static class SelfTest
+{
+    static readonly StreamWriter Out = new(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+
+    public static int WriteReport(string path)
+    {
+        var sys = SystemInfo.Read();
+        var results = Store.LoadResults();
+        Store.MigrateDiskKeys(results, sys.Disks);
+        var d = Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs());
+        File.WriteAllText(path, Report.Html(sys, d, results));
+        Out.WriteLine(d.Headline);
+        foreach (var c in d.Components)
+        {
+            Out.WriteLine($"[{c.VerdictText}] {c.Title}");
+            foreach (var e in c.Evidence) Out.WriteLine($"   ({e.Weight}→{e.Effective}) {e.Text} {e.Relief}");
+        }
+        return 0;
+    }
+
+    public static int Run()
+    {
+        int failed = 0;
+        void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
+
+        var now = DateTime.Now;
+        List<DiskInfo> disks = [new(0, "A", "", 0, "C", @"C:\", 2, 0, null), new(1, "B", "", 0, "D", @"D:\", 3, 0, null)];
+        RawEvent Ev(string p, int id, int level, params string[] v) => new(now, p, id, level, v, []);
+        RawEvent Kp(string code, string button = "0", string sleep = "0") => new(now, "Microsoft-Windows-Kernel-Power", 41, 1, [],
+            new() { ["BugcheckCode"] = code, ["PowerButtonTimestamp"] = button, ["SleepInProgress"] = sleep });
+        RawEvent Bsod(string code, string a1 = "0x0000000000000000", string a2 = "0x0000000000000000") =>
+            Ev("Microsoft-Windows-WER-SystemErrorReporting", 1001, 2, $"{code} ({a1}, {a2}, 0x0000000000000000, 0x0000000000000000)");
+        Verdict V(string key, IEnumerable<RawEvent> e, params TestResult[] r) =>
+            Diagnosis.Build(Blank(disks), EventHistory.Classify(e, disks), [.. r]).Components.FirstOrDefault(c => c.Key == key)?.Verdict ?? Verdict.Untested;
+
+        Check("WHEA informatif ignoré", V("cpu", [Ev("Microsoft-Windows-WHEA-Logger", 3, 4)]) == Verdict.Untested);
+        Check("WHEA 19 vise le processeur", V("cpu", [Ev("Microsoft-Windows-WHEA-Logger", 19, 3)]) == Verdict.Suspect);
+        Check("WHEA 47 vise la mémoire", V("ram", [Ev("Microsoft-Windows-WHEA-Logger", 47, 3)]) == Verdict.Suspect);
+        Check("RaidPort3 vise le disque 1", V("disk:1", [Ev("stornvme", 129, 3, @"\Device\RaidPort3")]) == Verdict.Suspect);
+        Check("RaidPort3 épargne le disque 0", V("disk:0", [Ev("stornvme", 129, 3, @"\Device\RaidPort3")]) == Verdict.Untested);
+        Check("Harddisk1 vise le disque 1", V("disk:1", [Ev("disk", 51, 3, @"\Device\Harddisk1\DR1")]) == Verdict.Suspect);
+        Check("Disque retiré sans effet", V("disk:1", [Ev("disk", 51, 3, @"\Device\Harddisk7\DR9")]) == Verdict.Untested);
+        Check("Arrêt brutal vise l'alimentation", V("power", [Kp("0")]) == Verdict.Suspect);
+        Check("Arrêt avec écran bleu non compté deux fois", V("power", [Kp("59")]) == Verdict.Untested);
+        Check("Arrêt au bouton : à surveiller", V("power", [Kp("0", "134416464194168074")]) == Verdict.Watch);
+        RawEvent[] varied = [Bsod("0x0000003d"), Bsod("0x00000050"), Bsod("0x0000000a")];
+        Check("Écrans bleus variés : RAM et processeur", V("ram", varied) == Verdict.Suspect && V("cpu", varied) == Verdict.Suspect);
+        RawEvent[] same = [Bsod("0x0000003b", "0x00000000c000001d", "0xfffff80242c3273e"), Bsod("0x0000003b", "0x00000000c000001d", "0xfffff806734e273e")];
+        Check("Même endroit du code : piste logicielle", V("software", same) == Verdict.Suspect && V("ram", same) == Verdict.Untested);
+        Check("Erreur en test : constatée", V("ram", [], new TestResult { Id = "ram", Key = "ram", Status = TestStatus.Errors, Errors = [new("ram", "x")] }) == Verdict.Faulty);
+        Check("Arrêt du PC en test : suspect", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.PcCrash, Start = now }) == Verdict.Suspect);
+        Check("Test réussi : aucune erreur", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok }) == Verdict.Clean);
+        Check("Test interrompu : pas blanchi", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Stopped }) == Verdict.Untested);
+        // Historique : les tests réussis après un incident le lèvent, une rechute le ramène.
+        TestResult Pass(string key, double minutes, double daysLater = 0.1) => new() { Id = key, Key = key, Status = TestStatus.Ok, Seconds = minutes * 60, Start = now.AddDays(daysLater) };
+        TestResult Fail(string key) => new() { Id = key, Key = key, Status = TestStatus.Errors, Start = now, Errors = [new(key, "x")] };
+        ComponentReport C(string key, IEnumerable<RawEvent> e, List<TestResult> r, Dictionary<string, DateTime>? rep = null, double atDay = 1) =>
+            Diagnosis.Build(Blank(disks), EventHistory.Classify(e, disks), r, rep, now.AddDays(atDay)).Components.FirstOrDefault(c => c.Key == key) ?? new() { Key = key, Title = "" };
+        RawEvent[] whea = [Ev("Microsoft-Windows-WHEA-Logger", 47, 3)];
+        Check("Test rapide : soupçon maintenu", C("ram", whea, [Pass("ram", 1)]).Verdict == Verdict.Suspect);
+        Check("Test standard : soupçon atténué", C("ram", whea, [Pass("ram", 12)]).Verdict == Verdict.Watch);
+        Check("Test approfondi : sain", C("ram", whea, [Pass("ram", 90)]) is { Verdict: Verdict.Clean, Proven: true });
+        Check("Tests cumulés : sain", C("ram", whea, [Pass("ram", 45), Pass("ram", 45, 0.2)]).Verdict == Verdict.Clean);
+        Check("Réussite antérieure à l'incident : sans effet", C("ram", whea, [Pass("ram", 90, -1)]).Verdict == Verdict.Suspect);
+        Check("Réussite d'un autre composant : sans effet", C("ram", whea, [Pass("cpu", 90)]).Verdict == Verdict.Suspect);
+        Check("Erreur en test puis succès longs : à surveiller", C("ram", [], [Fail("ram"), Pass("ram", 90)]).Verdict == Verdict.Watch);
+        Check("Erreur en test puis succès court : toujours en faute", C("ram", [], [Fail("ram"), Pass("ram", 1)]).Verdict == Verdict.Faulty);
+        Check("Rechute après succès : en faute", C("ram", [], [Pass("ram", 90, -1), Fail("ram")]).Verdict == Verdict.Faulty);
+        Check("Réparation : ardoise effacée", C("ram", whea, [Fail("ram")], new() { ["ram"] = now.AddHours(1) }).Verdict == Verdict.Untested);
+        Check("Incident après réparation : suspect", C("ram", whea, [], new() { ["ram"] = now.AddHours(-1) }).Verdict == Verdict.Suspect);
+        Check("Sans récidive depuis 40 jours : à surveiller", C("ram", whea, [], null, 40).Verdict == Verdict.Watch);
+        Check("RAM et processeur innocentés : piste du pilote", C("software", varied, [Pass("ram", 90), Pass("cpu", 60)]).Verdict == Verdict.Suspect);
+        Check("RAM seule innocentée : processeur encore suspect", C("cpu", varied, [Pass("ram", 90)]).Verdict == Verdict.Suspect && C("software", varied, [Pass("ram", 90)]).Evidence.Count == 0);
+        List<DiskInfo> sick = [disks[0] with { Health = 2 }];
+        Check("Santé du disque mauvaise : un test réussi ne l'efface pas", Diagnosis.Build(Blank(sick), new(), [Pass("disk:0", 60)]).Components.First(c => c.Key == "disk:0").Verdict == Verdict.Suspect);
+        List<TestResult> old = [Fail("disk:1")];
+        Store.MigrateDiskKeys(old, [disks[1] with { Serial = "S" }]);
+        Check("Anciens résultats de disque repris", old[0].Key == "disk:S" && old[0].Errors[0].Key == "disk:S");
+        Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
+        return failed == 0 ? 0 : 1;
+    }
+
+    static SystemInfo Blank(List<DiskInfo> disks) => new() { Disks = disks };
+}

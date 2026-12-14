@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 CreepySaumon
+
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Saumon.Core;
+using Saumon.Workers;
+
+namespace Saumon;
+
+public partial class MainWindow : Window
+{
+    const int HistoryDays = 60;
+
+    SystemInfo? _sys;
+    Diagnosis? _diag;
+    List<TestResult> _results = [];
+    Dictionary<string, DateTime> _repairs = [];
+    bool _showHistory;
+    List<TestDef> _plan = [];
+    readonly HashSet<string> _unchecked = [];
+    readonly Dictionary<int, Border> _cores = [];
+    readonly HashSet<int> _badCores = [];
+    CancellationTokenSource? _stop;
+    Task? _run;
+    bool _closeWhenDone;
+    DateTime _testStart;
+    TestDef? _current;
+    readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(2) };
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Logo.Source = System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri("pack://application:,,,/saumon.ico"),
+            System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth);
+        Loaded += async (_, _) => await LoadAsync();
+        Closing += OnClosing;
+        _clock.Tick += async (_, _) => await UpdateMetrics();
+    }
+
+    async Task LoadAsync()
+    {
+        _results = Store.LoadResults();
+        _repairs = Store.LoadRepairs();
+        if (Store.RecoverInterrupted() is { } crash)
+        {
+            _results.Add(crash);
+            Store.SaveResults(_results);
+            ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Title} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
+        }
+        _sys = await Task.Run(() => { DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
+        Store.MigrateDiskKeys(_results, _sys.Disks);
+        Machine.Text = string.Join("\n", new[] { _sys.Cpu, _sys.Ram, string.Join(", ", _sys.Gpus), _sys.Board }.Where(t => t != ""));
+        AdminButton.Visibility = !_sys.IsAdmin && _sys.Disks.Any(d => d.Nvme == null) ? Visibility.Visible : Visibility.Collapsed;
+        AdminButton.HorizontalAlignment = HorizontalAlignment.Left;
+        foreach (var c in _sys.Cores)
+        {
+            var cell = new Border
+            {
+                Width = 46, Height = 34, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(4), ToolTip = c.Label,
+                Child = new TextBlock { Text = (c.Performance ? "P" : "E") + c.Index, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 },
+            };
+            _cores[c.Index] = cell;
+            CoreGrid.Children.Add(cell);
+        }
+        BuildPlan();
+        await Diagnose();
+        StartButton.IsEnabled = true;
+    }
+
+    Depth SelectedDepth => Quick.IsChecked == true ? Depth.Quick : Deep.IsChecked == true ? Depth.Deep : Depth.Standard;
+
+    void Depth_Changed(object sender, RoutedEventArgs e) { if (_sys != null) BuildPlan(); }
+
+    void BuildPlan()
+    {
+        _plan = TestDef.Plan(_sys!, SelectedDepth);
+        TestList.Children.Clear();
+        foreach (var t in _plan)
+        {
+            var text = new StackPanel();
+            text.Children.Add(new TextBlock { Text = $"{t.Title}, {Diagnosis.Duration(t.Seconds)}", TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = t.Description, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Res("Muted") });
+            var box = new CheckBox { Content = text, IsChecked = !_unchecked.Contains(t.Id), Margin = new Thickness(0, 2, 0, 6) };
+            System.Windows.Automation.AutomationProperties.SetName(box, t.Title);
+            box.Checked += (_, _) => { _unchecked.Remove(t.Id); UpdateTotal(); };
+            box.Unchecked += (_, _) => { _unchecked.Add(t.Id); UpdateTotal(); };
+            TestList.Children.Add(box);
+        }
+        UpdateTotal();
+    }
+
+    List<TestDef> Selected => _plan.Where(t => !_unchecked.Contains(t.Id)).ToList();
+
+    void UpdateTotal()
+    {
+        int s = Selected.Sum(t => t.Seconds);
+        TotalTime.Text = s == 0 ? "Choisissez au moins un composant." : $"Durée totale : environ {(s < 5400 ? $"{s / 60} min" : $"{s / 3600.0:F1} h")}";
+        StartButton.IsEnabled = s > 0 && _run == null;
+    }
+
+    async Task Diagnose()
+    {
+        var sys = _sys!;
+        var results = _results.ToList();
+        var repairs = new Dictionary<string, DateTime>(_repairs);
+        _diag = await Task.Run(() => Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks), results, repairs));
+        Headline.Text = _diag.Headline;
+        int tests = results.Count;
+        SubHeadline.Text = (_diag.History.Readable ? $"D'après l'historique de Windows sur {HistoryDays} jours" : "L'historique de Windows est illisible")
+            + (tests == 0 ? ", aucun test effectué pour l'instant." : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}.");
+        ReportButton.IsEnabled = HistoryButton.IsEnabled = true;
+        HistoryButton.Content = _showHistory ? "Retour au diagnostic" : $"Historique des tests ({tests})";
+        ClearButton.Visibility = _showHistory && tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Cards.Children.Clear();
+        if (_showHistory) ShowHistory();
+        else foreach (var c in _diag.Components) Cards.Children.Add(Card(c));
+    }
+
+    async void History_Click(object sender, RoutedEventArgs e) { _showHistory = !_showHistory; await Diagnose(); }
+
+    void ShowHistory()
+    {
+        Headline.Text = "Historique des tests";
+        SubHeadline.Text = "Supprimez un test s'il ne reflète pas l'état du PC, par exemple après une fausse manœuvre. Le diagnostic est recalculé aussitôt.";
+        var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Title, r.Start,
+                $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}", StatusBrush(r.Status),
+                r.Errors.Take(5).Select(x => x.Text).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); })))
+            .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
+                "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
+            .OrderByDescending(x => x.When).ToList();
+        foreach (var r in rows) Cards.Children.Add(r.Row);
+        if (rows.Count == 0) Cards.Children.Add(new TextBlock { Text = "Aucun test pour l'instant. Choisissez une durée et des composants à gauche, puis lancez les tests.", TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted") });
+    }
+
+    Border HistoryRow(string title, DateTime when, string status, Brush color, IEnumerable<string> details, string action, Action undo)
+    {
+        var body = new StackPanel();
+        body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(new TextBlock { Text = $"{when:dd/MM/yyyy HH:mm}  {status}", Foreground = color, Margin = new Thickness(0, 2, 0, 0) });
+        foreach (var d in details) body.Children.Add(new TextBlock { Text = d, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 4, 0, 0) });
+        var button = new Button { Content = action, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 0, 0, 0) };
+        System.Windows.Automation.AutomationProperties.SetName(button, $"{action} : {title}, {when:dd/MM HH:mm}");
+        button.Click += async (_, _) => { undo(); await Diagnose(); };
+        DockPanel.SetDock(button, Dock.Right);
+        return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8), Child = new DockPanel { Children = { button, body } } };
+    }
+
+    static Brush StatusBrush(TestStatus s) => VerdictBrush(s switch
+    {
+        TestStatus.Ok => Verdict.Clean, TestStatus.Errors => Verdict.Faulty, TestStatus.Crashed or TestStatus.PcCrash => Verdict.Suspect, _ => Verdict.Untested,
+    });
+
+    async void Repair(ComponentReport c)
+    {
+        bool soft = c.Key == "software";
+        if (MessageBox.Show(this, (soft ? "Avez-vous réglé ce problème, par exemple en mettant à jour ou en retirant le programme en cause ?" : $"Avez-vous réparé, réglé ou remplacé ce composant ?\n\n{c.Title}")
+            + "\n\nLes signes et les tests antérieurs ne compteront plus dans le diagnostic. Vous pourrez annuler depuis l'historique.", "Repartir de zéro", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        _repairs[c.Key] = DateTime.Now;
+        Store.SaveRepairs(_repairs);
+        await Diagnose();
+    }
+
+    Border Card(ComponentReport c)
+    {
+        var body = new StackPanel();
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var verdict = new TextBlock { Text = c.VerdictText, FontWeight = FontWeights.SemiBold, Foreground = VerdictBrush(c.Verdict), Margin = new Thickness(12, 0, 0, 0) };
+        DockPanel.SetDock(verdict, Dock.Right);
+        head.Children.Add(verdict);
+        head.Children.Add(new TextBlock { Text = c.Title, FontWeight = FontWeights.SemiBold, FontSize = 16, TextWrapping = TextWrapping.Wrap });
+        body.Children.Add(head);
+        void Line(string t, Brush b) => body.Children.Add(new TextBlock { Text = t, TextWrapping = TextWrapping.Wrap, Foreground = b, Margin = new Thickness(0, 4, 0, 0) });
+        foreach (var e in c.Evidence.Take(6)) Line(e.Relief == "" ? e.Text : $"{e.Text}\n{e.Relief}", Res(e.Effective == 0 ? "Muted" : "Ink"));
+        if (c.Evidence.Count > 6) Line($"Et {c.Evidence.Count - 6} autres signes, détaillés dans le rapport.", Res("Muted"));
+        foreach (var p in c.Passed.TakeLast(3)) Line(p, Res("Muted"));
+        if (c.Next != "") Line(c.Next, Res("Accent"));
+        if (c.Advice.Count > 0)
+        {
+            body.Children.Add(new TextBlock { Text = "À faire", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 0) });
+            foreach (var a in c.Advice)
+            {
+                Line(a.Text, Res("Ink"));
+                if (a.Fixes.Length == 0) continue;
+                var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 6) };
+                foreach (var f in a.Fixes)
+                {
+                    var b = new Button { Content = f.Label, Margin = new Thickness(0, 0, 8, 4) };
+                    b.Click += async (_, _) => await Apply(f);
+                    row.Children.Add(b);
+                }
+                body.Children.Add(row);
+            }
+        }
+        if (c.Verdict >= Verdict.Watch && c.Evidence.Any(e => e.Last != null && e.Effective > 0 && e.Weight >= 2))
+        {
+            var fixedIt = new Button { Content = c.Key == "software" ? "J'ai réglé ce problème" : "J'ai réparé ou remplacé ce composant", Margin = new Thickness(0, 12, 0, 0) };
+            fixedIt.Click += (_, _) => Repair(c);
+            body.Children.Add(fixedIt);
+        }
+        return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 14), Margin = new Thickness(0, 0, 0, 10), Child = body };
+    }
+
+    static Brush VerdictBrush(Verdict v) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(v switch
+    {
+        Verdict.Faulty => "#FF8A80", Verdict.Suspect => "#FFB74D", Verdict.Watch => "#E6D36A", Verdict.Clean => "#81C995", _ => "#A9B0BA",
+    }));
+    Brush Res(string key) => (Brush)FindResource(key);
+
+    async Task Apply(Fix f)
+    {
+        if (f.Kind == FixKind.RunTest)
+        {
+            await RunTests(TestDef.Plan(_sys!, Depth.Deep).Where(t => t.Id == f.Target).ToList());
+            return;
+        }
+        if (f.Confirm != null && MessageBox.Show(this, f.Confirm, f.Label, MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        var psi = f.Kind switch
+        {
+            FixKind.AdminConsole => new ProcessStartInfo("cmd.exe", $"/c title {f.Label} & {f.Target} & echo. & pause") { Verb = "runas" },
+            FixKind.AdminProgram => new ProcessStartInfo(f.Target, f.Args) { Verb = "runas", WindowStyle = f.Target == "shutdown.exe" ? ProcessWindowStyle.Hidden : ProcessWindowStyle.Normal },
+            _ => new ProcessStartInfo(f.Target),
+        };
+        psi.UseShellExecute = true;
+        try
+        {
+            using var p = Process.Start(psi);
+            if (f.Kind != FixKind.AdminProgram || p == null) return;
+            await p.WaitForExitAsync();
+            if (p.ExitCode != 0) ShowBanner($"« {f.Label} » n'a pas abouti (code {p.ExitCode}). Réessayez une fois ; sinon, votre PC ne le permet peut-être pas.");
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223) { } // autorisation refusée par l'utilisateur
+        catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"« {f.Label} » n'a pas pu démarrer : {ex.Message}"); }
+    }
+
+    async void Start_Click(object sender, RoutedEventArgs e) => await RunTests(Selected);
+
+    async Task RunTests(List<TestDef> tests)
+    {
+        if (tests.Count == 0 || _run != null) return;
+        if (MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
+            "Avant de commencer", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+
+        _stop = new CancellationTokenSource();
+        _badCores.Clear();
+        Log.Items.Clear();
+        foreach (var i in _cores.Keys) PaintCore(i, "");
+        SetRunning(true);
+        var runner = new TestRunner(_sys!.Disks);
+        runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
+        runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Title} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
+        var token = _stop.Token;
+        var results = _results;
+        _run = Task.Run(() => runner.RunAsync(tests, results, token));
+        try { await _run; }
+        finally { _run = null; _stop.Dispose(); _stop = null; }
+        if (_closeWhenDone) { Close(); return; }
+        _showHistory = false;
+        await Diagnose();
+        SetRunning(false);
+    }
+
+    void SetRunning(bool on)
+    {
+        Native.SetThreadExecutionState(on ? 0x80000001 : 0x80000000); // pas de mise en veille pendant les tests
+        RunView.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        DiagnosisView.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        StartButton.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        StopButton.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        StopButton.IsEnabled = on;
+        StopButton.Content = "Arrêter";
+        Options.IsEnabled = !on;
+        Banner.Visibility = Visibility.Collapsed;
+        _current = null;
+        if (on) { RunTitle.Text = "Démarrage…"; RunStep.Text = ""; RunTime.Text = ""; RunProgress.Value = 0; Metrics.Text = ""; _clock.Start(); }
+        else { _clock.Stop(); UpdateTotal(); }
+    }
+
+    void OnMessage(TestDef t, Msg m)
+    {
+        if (_current != t)
+        {
+            _current = t;
+            _testStart = DateTime.Now;
+            RunTitle.Text = t.Title;
+            CorePanel.Visibility = t.Workers.Any(w => w.Kind == "cpu") ? Visibility.Visible : Visibility.Collapsed;
+            AddLog($"{t.Title} : début du test");
+        }
+        switch (m.T)
+        {
+            case "progress":
+                double elapsed = (DateTime.Now - _testStart).TotalSeconds;
+                RunProgress.Value = Math.Min(1, elapsed / t.Seconds);
+                int left = Math.Max(0, t.Seconds - (int)elapsed);
+                RunTime.Text = $"Encore {left / 60}:{left % 60:D2} pour ce test";
+                break;
+            case "step": RunStep.Text = m.Text; break;
+            case "core": PaintCore(m.Core, m.State); break;
+            case "error": AddLog("ERREUR  " + m.Text); if (m.Component == "cpu" && m.Core >= 0) { _badCores.Add(m.Core); PaintCore(m.Core, "error"); } break;
+            case "note" or "skip": AddLog(m.Text); break;
+        }
+    }
+
+    void PaintCore(int i, string state)
+    {
+        if (!_cores.TryGetValue(i, out var b)) return;
+        if (_badCores.Contains(i)) state = "error";
+        (string bg, string fg) = state switch { "run" => ("#FF9B85", "#2B0F08"), "ok" => ("#2E5A3D", "#DDF3E4"), "error" => ("#B3261E", "#FFFFFF"), _ => ("#33373E", "#A9B0BA") };
+        b.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(bg));
+        ((TextBlock)b.Child).Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(fg));
+        b.ToolTip = _sys!.Cores[i].Label + state switch { "run" => " : en test", "ok" => " : aucune erreur", "error" => " : erreurs", _ => "" };
+    }
+
+    void AddLog(string text)
+    {
+        if (Log.Items.Count > 500) Log.Items.RemoveAt(0);
+        Log.Items.Add($"{DateTime.Now:HH:mm:ss}  {text}");
+        Log.ScrollIntoView(Log.Items[^1]);
+    }
+
+    async Task UpdateMetrics()
+    {
+        var gpu = await Task.Run(() => GpuInfo.Read());
+        var mem = Native.Memory();
+        Metrics.Text = $"Mémoire utilisée : {mem.Load} %" + (gpu == null ? "" : $"     Carte graphique : {gpu.TemperatureC} °C, {gpu.Watts:F0} W, {gpu.Mhz} MHz, charge {gpu.LoadPct} %");
+    }
+
+    void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        StopButton.IsEnabled = false;
+        StopButton.Content = "Arrêt en cours…";
+        _stop?.Cancel();
+    }
+
+    void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_run == null) return;
+        // On laisse les tests s'arrêter proprement (fichiers temporaires supprimés) avant de fermer.
+        e.Cancel = true;
+        _closeWhenDone = true;
+        Stop_Click(this, new RoutedEventArgs());
+    }
+
+    void Clear_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(this, "Effacer tous les tests et les réparations déclarées ? L'historique de Windows reste pris en compte.", "Tout effacer",
+            MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        _results.Clear();
+        Store.SaveResults(_results);
+        _repairs.Clear();
+        Store.SaveRepairs(_repairs);
+        Banner.Visibility = Visibility.Collapsed;
+        _ = Diagnose();
+    }
+
+    void Report_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = $"Rapport Saumon {DateTime.Now:yyyy-MM-dd HH-mm}.html", Filter = "Page web|*.html" };
+        if (dlg.ShowDialog(this) != true) return;
+        try
+        {
+            File.WriteAllText(dlg.FileName, Report.Html(_sys!, _diag!, _results));
+            Process.Start(new ProcessStartInfo(dlg.FileName) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { ShowBanner($"Le rapport n'a pas pu être enregistré ou ouvert : {ex.Message}"); }
+    }
+
+    void Admin_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "--restart") { UseShellExecute = true, Verb = "runas" });
+            Close();
+        }
+        catch (System.ComponentModel.Win32Exception) { } // demande refusée par l'utilisateur
+    }
+
+    void ShowBanner(string text) { BannerText.Text = text; Banner.Visibility = Visibility.Visible; }
+}

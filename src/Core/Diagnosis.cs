@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 CreepySaumon
+
+using System.Text.RegularExpressions;
+
+namespace Saumon.Core;
+
+public enum Verdict { Untested, Clean, Watch, Suspect, Faulty }
+
+/// Signe d'instabilité. Last : dernière apparition, ou null si le signe décrit l'état actuel (santé du disque, microcode),
+/// que des tests réussis ne peuvent pas effacer. Effective : poids après les tests réussis depuis.
+public sealed record Evidence(int Weight, string Text, DateTime? Last = null, bool Crashes = false)
+{
+    public int Effective { get; init; } = Weight;
+    public string Relief { get; init; } = "";
+}
+
+public sealed class ComponentReport
+{
+    public required string Key { get; init; }
+    public required string Title { get; init; }
+    public List<Evidence> Evidence { get; } = [];
+    public List<string> Passed { get; } = [];
+    public List<Advice> Advice { get; } = [];
+    public Verdict Verdict { get; set; }
+    /// Les tests réussis suffisent à considérer le composant comme sain.
+    public bool Proven { get; set; }
+    /// Ce qu'il manque pour lever les soupçons.
+    public string Next { get; set; } = "";
+    public DateTime? Repaired { get; set; }
+    public int Score => Evidence.Sum(e => e.Effective);
+
+    public string VerdictText => Verdict switch
+    {
+        Verdict.Faulty => "Erreurs constatées",
+        Verdict.Suspect => "Suspect",
+        Verdict.Watch => "À surveiller",
+        Verdict.Clean => Proven ? "Sain d'après les tests" : "Aucune erreur trouvée",
+        _ => "Pas encore testé",
+    };
+}
+
+/// Croise les résultats des tests, l'historique de Windows et les réparations pour classer les composants.
+public sealed class Diagnosis
+{
+    public List<ComponentReport> Components { get; } = [];
+    public string Headline { get; private set; } = "";
+    public EventHistory History { get; private init; } = new();
+
+    /// Codes d'écran bleu produits par des données ou instructions corrompues : mémoire, processeur ou pilote.
+    static readonly HashSet<uint> Corruption = [0x0A, 0x19, 0x1A, 0x1E, 0x3B, 0x3D, 0x4E, 0x50, 0x7E, 0x7F, 0x8E, 0xBE, 0xC2, 0xC5, 0xD1, 0xFC, 0x109, 0x139, 0x154, 0x20001];
+
+    /// Signe sans récidive depuis ce délai : il ne suffit plus à rendre un composant suspect.
+    const int StaleDays = 30;
+
+    /// Minutes de tests réussis, depuis le dernier incident, pour atténuer un soupçon puis pour le lever.
+    static (double Ease, double Clear)? Needs(string key) => key.Split(':')[0] switch
+    {
+        "cpu" => (12, 60),
+        "ram" => (12, 90),
+        "gpu" => (8, 30),
+        "disk" => (3, 24),
+        "power" => (6, 30),
+        _ => null, // les pilotes ne se testent pas directement
+    };
+
+    public static Diagnosis Build(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime>? repairs = null, DateTime? at = null)
+    {
+        var now = at ?? DateTime.Now;
+        repairs ??= [];
+        var d = new Diagnosis { History = history };
+        ComponentReport Add(string key, string title)
+        {
+            var c = new ComponentReport { Key = key, Title = title, Repaired = repairs.TryGetValue(key, out var t) ? t : null };
+            d.Components.Add(c);
+            return c;
+        }
+        var cpu = Add("cpu", "Processeur"); var ram = Add("ram", "Mémoire vive"); var gpu = Add("gpu", "Carte graphique");
+        foreach (var disk in sys.Disks) Add(disk.Key, "Disque " + disk.Title);
+        var power = Add("power", "Alimentation et carte mère");
+        var soft = Add("software", "Pilotes et logiciels");
+        ComponentReport? Get(string key) => d.Components.FirstOrDefault(c => c.Key == key);
+        // Ce qui précède une réparation ne concerne plus le composant actuel.
+        static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Repaired == null || t > c.Repaired);
+
+        // 1. Tests de l'application.
+        var passes = new List<TestResult>();
+        foreach (var r in results)
+        {
+            string when = $"{r.Start:dd/MM HH:mm}";
+            foreach (var g in r.Errors.GroupBy(e => e.Key))
+                if (Get(g.Key) is { } c && Counts(c, r.Start))
+                    c.Evidence.Add(new(r.Status == TestStatus.Crashed ? 5 : 10,
+                        $"Test « {r.Title} » du {when} : {(g.Count() >= 200 ? "au moins 200 erreurs" : Plural(g.Count(), "erreur"))}. {g.First().Text}", r.Start));
+            if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
+            if (r.Status == TestStatus.PcCrash)
+                own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Title} » du {when}, à l'étape « {r.LastStep} »", r.Start.AddSeconds(r.Seconds)));
+            if (r.Status == TestStatus.Ok) passes.Add(r);
+        }
+        var ramErrors = results.Where(r => r.Id == "ram" && Counts(ram, r.Start) && Counts(cpu, r.Start)).SelectMany(r => r.Errors.Select(e => (r.Start, e))).Where(x => x.e.Key == "ram" && x.e.Core >= 0).ToList();
+        if (ramErrors.Count >= 5 && ramErrors.Select(x => x.e.Core).Distinct().Count() == 1)
+            cpu.Evidence.Add(new(3, $"Toutes les erreurs de mémoire ont été vues par le même cœur ({ramErrors[0].e.Core}) : le processeur est plus probable que la RAM", ramErrors.Max(x => x.Start)));
+
+        // 2. Journal de Windows.
+        foreach (var g in history.Events.Where(e => Counts(Get(e.Key), e.Time)).GroupBy(e => (e.Key, e.Text)))
+        {
+            var last = g.Max(e => e.Time);
+            Get(g.Key.Key)!.Evidence.Add(new(g.First().Weight, $"{g.Key.Text} : {Plural(g.Count(), "fois", "fois")}, la dernière le {last:dd/MM/yyyy HH:mm}", last));
+        }
+        AnalyseBugChecks(history.BugChecks, sys, cpu, ram, gpu, soft, Get, (c, t) => Counts(c, t));
+
+        // 3. Caractéristiques connues du matériel.
+        if (sys.CpuFamily == 6 && sys.CpuModel is 0xB7 or 0xBF && Regex.IsMatch(sys.Cpu, @"i[79]-1[34]\d{3}|i5-1[34]6\d{2}K"))
+        {
+            if (sys.Microcode is > 0 and < 0x12B)
+                cpu.Evidence.Add(new(3, $"Modèle touché par le défaut de tension des Intel 13e/14e génération, et microcode 0x{sys.Microcode:X} antérieur au correctif 0x12B"));
+            else
+                cpu.Evidence.Add(new(1, $"Modèle touché par le défaut de tension des Intel 13e/14e génération. Le correctif est actif (microcode 0x{sys.Microcode:X}), mais il ne répare pas un processeur déjà abîmé", cpu.Repaired ?? DateTime.MinValue));
+        }
+        foreach (var disk in sys.Disks)
+        {
+            var c = Get(disk.Key)!;
+            if (disk.Health is 1 or 2) c.Evidence.Add(new(5, "Windows déclare ce disque en mauvaise santé"));
+            if (disk.Nvme is not { } n) continue;
+            if (n.CriticalWarning != 0) c.Evidence.Add(new(5, $"Alerte critique du disque (code {n.CriticalWarning})"));
+            if (n.MediaErrors > 0) c.Evidence.Add(new(5, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque"));
+            if (n.SparePct < n.SpareThreshold) c.Evidence.Add(new(5, $"Réserve de secours épuisée ({n.SparePct} %)"));
+            if (n.UsedPct >= 100) c.Evidence.Add(new(2, $"Usure au-delà de la durée prévue ({n.UsedPct} %)"));
+            if (n.TemperatureC >= 75) c.Evidence.Add(new(2, $"Température élevée ({n.TemperatureC} °C)"));
+        }
+
+        // 4. Les tests réussis depuis chaque signe l'atténuent ou le lèvent.
+        foreach (var c in d.Components.Where(c => c != soft)) Judge(c, passes.Where(p => p.Key == c.Key).ToList(), now);
+
+        // Mémoire et processeur innocentés : les écrans bleus qui les accusaient restent à expliquer.
+        var shared = cpu.Evidence.Where(e => e.Crashes).ToList();
+        if (shared.Count > 0 && shared.All(e => e.Effective == 0) && ram.Evidence.Where(e => e.Crashes) is var ramCrashes && ramCrashes.Any() && ramCrashes.All(e => e.Effective == 0))
+        {
+            var last = shared.Max(e => e.Last!.Value);
+            if (Counts(soft, last))
+                soft.Evidence.Add(new(2, "Le processeur et la mémoire ont réussi de longs tests depuis les derniers écrans bleus : un pilote devient l'explication la plus probable", last));
+        }
+        Judge(soft, [], now);
+
+        foreach (var c in d.Components)
+            if (c.Verdict >= Verdict.Suspect || c.Verdict == Verdict.Watch && c.Evidence.Any(e => e.Weight >= 2 && e.Effective > 0))
+                c.Advice.AddRange(Core.Advice.For(c, sys));
+        if (soft.Evidence.Count == 0) d.Components.Remove(soft);
+        else if (soft.Verdict == Verdict.Untested) soft.Verdict = Verdict.Clean;
+
+        var order = d.Components.OrderByDescending(c => c.Verdict).ThenByDescending(c => c.Score).ToList();
+        d.Components.Clear();
+        d.Components.AddRange(order);
+
+        var bad = order.Where(c => c.Verdict == Verdict.Faulty).Select(c => c.Title).ToList();
+        var sus = order.Where(c => c.Verdict == Verdict.Suspect).Select(c => c.Title).ToList();
+        int watch = order.Count(c => c.Verdict == Verdict.Watch);
+        d.Headline = bad.Count > 0 ? $"Erreurs constatées : {string.Join(", ", bad)}"
+            : sus.Count > 0 ? $"{Plural(sus.Count, "composant suspect", "composants suspects")}, en tête : {sus[0]}"
+            : watch > 0 ? $"{Plural(watch, "composant")} à surveiller, aucun suspect"
+            : order.Any(c => c.Verdict == Verdict.Untested) ? "Aucun signe d'instabilité pour l'instant, il reste des composants à tester"
+            : order.Where(c => c != soft).All(c => c.Proven) ? "Tous les composants sont sains d'après les tests"
+            : "Aucune erreur trouvée";
+        return d;
+    }
+
+    static void Judge(ComponentReport c, List<TestResult> passes, DateTime now)
+    {
+        var need = Needs(c.Key);
+        double Minutes(DateTime since) => passes.Where(p => p.Start > since).Sum(p => p.Seconds) / 60 + 0.05; // tolère une fin de test une seconde trop tôt
+        double missing = 0;
+        for (int i = 0; i < c.Evidence.Count; i++)
+        {
+            var e = c.Evidence[i];
+            if (e.Last is not { } last) continue;
+            double done = Minutes(last);
+            bool failure = e.Weight >= 10; // vraie erreur de calcul ou de données : jamais totalement effacée sans réparation
+            int w = e.Weight;
+            string relief = "";
+            if (need is { } n)
+            {
+                if (done >= n.Clear) { w = failure ? 1 : 0; relief = $"{(failure ? "Atténué" : "Levé")} : {done:F0} min de tests réussis depuis"; }
+                else
+                {
+                    if (done >= n.Ease && w > 1) { w = failure ? 2 : 1; relief = $"Atténué : {done:F0} min de tests réussis depuis"; }
+                    missing = Math.Max(missing, n.Clear - done);
+                }
+            }
+            if (!failure && w > 1 && (now - last).TotalDays > StaleDays) { w = 1; relief = $"Atténué : pas de récidive depuis {(now - last).TotalDays:F0} jours"; }
+            c.Evidence[i] = e with { Effective = w, Relief = relief };
+        }
+        c.Evidence.Sort((a, b) => b.Effective != a.Effective ? b.Effective - a.Effective : b.Weight - a.Weight);
+
+        int max = c.Evidence.Count == 0 ? 0 : c.Evidence.Max(e => e.Effective);
+        double total = passes.Sum(p => p.Seconds) / 60 + 0.05;
+        c.Verdict = max >= 10 ? Verdict.Faulty : max >= 2 ? Verdict.Suspect : max == 1 ? Verdict.Watch : passes.Count > 0 ? Verdict.Clean : Verdict.Untested;
+        c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
+        foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(p.Seconds)})");
+        if (need == null) c.Passed.Add("Non testable directement : déduit des écrans bleus");
+        if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
+
+        if (max > 0 && missing > 0) c.Next = $"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.";
+        else if (max > 0 && c.Evidence.Any(e => e.Effective > 0 && e.Weight >= 10)) c.Next = "Ce composant a déjà produit des erreurs : il reste à surveiller tant qu'il n'est pas réparé ou remplacé.";
+        else if (c.Verdict == Verdict.Clean && !c.Proven && need is { } m) c.Next = $"Encore {Math.Ceiling(m.Clear - total):F0} min de tests réussis pour le considérer comme sain.";
+    }
+
+    static void AnalyseBugChecks(List<BugCheck> everything, SystemInfo sys, ComponentReport cpu, ComponentReport ram, ComponentReport gpu, ComponentReport soft,
+        Func<string, ComponentReport?> get, Func<ComponentReport?, DateTime, bool> counts)
+    {
+        void Group(Func<BugCheck, bool> match, ComponentReport? c, int weight, string what)
+        {
+            var l = everything.Where(b => match(b) && counts(c, b.Time)).ToList();
+            if (l.Count > 0) c!.Evidence.Add(new(weight, $"{Plural(l.Count, "écran bleu", "écrans bleus")} {what} ({Codes(l)}), le dernier le {l.Max(b => b.Time):dd/MM/yyyy}", l.Max(b => b.Time)));
+        }
+        Group(b => b.Code is 0x124 or 0x101 or 0x9C, cpu, 3, "d'origine matérielle");
+        Group(b => b.Code is 0x10E or 0x113 or 0x116 or 0x117 or 0x119, gpu, 2, "du système graphique");
+        var system = sys.Disks.FirstOrDefault(x => x.Letters.Contains(char.ToUpperInvariant(Environment.SystemDirectory[0])));
+        Group(b => b.Code is 0x24 or 0x77 or 0x7A or 0x7B or 0xED or 0xF4, system == null ? null : get(system.Key), 2, "liés au disque système");
+        Group(b => b.Code == 0x9F, soft, 2, "de gestion d'énergie d'un pilote");
+
+        // Une même adresse à l'intérieur d'une page mémoire (12 bits bas) revient si le même code plante : piste logicielle.
+        static ulong Place(BugCheck b) => b.Code is 0x3B or 0x1E or 0x7E && b.Args.Length > 1 ? b.Args[1] & 0xFFF : 0;
+        var repeated = everything.Where(b => Place(b) != 0).GroupBy(b => (b.Code, b.Args[0], Place(b))).Where(g => g.Count() >= 2).SelectMany(g => g).ToHashSet();
+        var softRepeated = repeated.Where(b => counts(soft, b.Time)).ToList();
+        if (softRepeated.Count > 0)
+            soft.Evidence.Add(new(2, $"{Plural(softRepeated.Count, "écran bleu", "écrans bleus")} au même endroit du code, le dernier le {softRepeated.Max(b => b.Time):dd/MM/yyyy} : cela oriente vers un pilote plutôt que vers une panne aléatoire", softRepeated.Max(b => b.Time)));
+        foreach (var m in everything.Where(b => b.Module != null && counts(soft, b.Time)).GroupBy(b => b.Module!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() >= 2).OrderByDescending(g => g.Count()))
+            soft.Evidence.Add(new(2, $"Windows cite {m.Key} dans {m.Count()} écrans bleus, le dernier le {m.Max(b => b.Time):dd/MM/yyyy}" +
+                (m.Key.Equals("FLTMGR.SYS", StringComparison.OrdinalIgnoreCase) ? ". Ce composant sert de passage aux antivirus et aux outils de sauvegarde" : ""), m.Max(b => b.Time)));
+
+        foreach (var c in new[] { cpu, ram })
+        {
+            var corrupt = everything.Where(b => Corruption.Contains(b.Code) && !repeated.Contains(b) && counts(c, b.Time)).ToList();
+            if (corrupt.Count == 0) continue;
+            var last = corrupt.Max(b => b.Time);
+            int kinds = corrupt.Select(b => b.Code).Distinct().Count();
+            c.Evidence.Add(corrupt.Count >= 3 && kinds >= 3
+                ? new(2, $"{corrupt.Count} écrans bleus de {kinds} types différents ({Codes(corrupt)}), le dernier le {last:dd/MM/yyyy} : profil fréquent d'une mémoire ou d'un processeur instable, sans exclure un pilote", last, true)
+                : new(1, $"{Plural(corrupt.Count, "écran bleu", "écrans bleus")} pouvant venir de la mémoire, du processeur ou d'un pilote ({Codes(corrupt)}), le dernier le {last:dd/MM/yyyy}", last, true));
+        }
+    }
+
+    static string Codes(List<BugCheck> l) => string.Join(", ", l.GroupBy(b => b.Code).OrderByDescending(g => g.Count()).Select(g => $"0x{g.Key:X}" + (g.Count() > 1 ? $" ×{g.Count()}" : "")));
+    public static string Plural(int n, string one, string? many = null) => $"{n} {(n > 1 ? many ?? one + "s" : one)}";
+    public static string Duration(double s) => s < 90 ? $"{s:F0} s" : $"{s / 60:F0} min";
+}

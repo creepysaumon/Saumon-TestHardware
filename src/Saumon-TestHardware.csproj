@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>Saumon</RootNamespace>
+    <AssemblyName>Saumon-TestHardware</AssemblyName>
+    <Copyright>Copyright (C) 2026 CreepySaumon</Copyright>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <Version>0.1.0</Version>
+    <RepositoryUrl>https://github.com/creepysaumon/Saumon-TestHardware</RepositoryUrl>
+    <StartupObject>Saumon.Program</StartupObject>
+    <ApplicationIcon>saumon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);CA2014;WPF0001</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- Pas de chemin du PC de compilation dans le fichier publié. -->
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <None Include="../LICENSE" Link="LICENSE" CopyToPublishDirectory="Always" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Resource Include="saumon.ico" />
+    <PackageReference Include="System.Management" Version="9.0.0" />
+  </ItemGroup>
+</Project>
+

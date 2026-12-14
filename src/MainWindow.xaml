@@ -1,0 +1,114 @@
+<Window x:Class="Saumon.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Saumon-TestHardware" Icon="saumon.ico" Width="1180" Height="800" MinWidth="900" MinHeight="560" WindowStartupLocation="CenterScreen"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Ink}" FontSize="14">
+    <Window.Resources>
+        <Style x:Key="Primary" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Accent}"/>
+            <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="6" Padding="16,10" BorderThickness="2" BorderBrush="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#FFB3A2"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="White"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.4"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="360"/>
+            <ColumnDefinition/>
+        </Grid.ColumnDefinitions>
+
+        <Border Background="{StaticResource Panel}">
+            <DockPanel Margin="20">
+                <StackPanel DockPanel.Dock="Top">
+                    <StackPanel Orientation="Horizontal">
+                        <Image x:Name="Logo" Width="44" Height="44" Margin="0,0,10,0"/>
+                        <TextBlock Text="Saumon-TestHardware" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource Accent}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock x:Name="Machine" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,6,0,18" Text="Lecture de la configuration…"/>
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
+                    <TextBlock x:Name="TotalTime" Foreground="{StaticResource Muted}" Margin="0,0,0,8"/>
+                    <Button x:Name="StartButton" Style="{StaticResource Primary}" Content="Lancer les tests" Click="Start_Click" IsEnabled="False"/>
+                    <Button x:Name="StopButton" Content="Arrêter" Click="Stop_Click" Visibility="Collapsed" HorizontalAlignment="Stretch" Padding="16,10"/>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="Options">
+                        <TextBlock Text="Durée" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                        <RadioButton x:Name="Quick" Content="Rapide, premier tri" Checked="Depth_Changed"/>
+                        <RadioButton x:Name="Standard" Content="Standard, recommandé" IsChecked="True" Checked="Depth_Changed"/>
+                        <RadioButton x:Name="Deep" Content="Approfondi, à lancer la nuit" Checked="Depth_Changed"/>
+                        <TextBlock Text="Composants à tester" FontWeight="SemiBold" Margin="0,18,0,4"/>
+                        <StackPanel x:Name="TestList"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Column="1" Margin="24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition/>
+            </Grid.RowDefinitions>
+            <Border x:Name="Banner" Background="#4A2A14" CornerRadius="6" Padding="14,10" Margin="0,0,0,14" Visibility="Collapsed">
+                <TextBlock x:Name="BannerText" TextWrapping="Wrap" Foreground="#FFE1C4"/>
+            </Border>
+
+            <DockPanel x:Name="DiagnosisView" Grid.Row="1">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12" LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="ClearButton" Content="Tout effacer" Click="Clear_Click" Margin="8,0,0,0" Visibility="Collapsed"/>
+                        <Button x:Name="HistoryButton" Content="Historique des tests" Click="History_Click" Margin="8,0,0,0" IsEnabled="False"/>
+                        <Button x:Name="ReportButton" Content="Enregistrer le rapport" Click="Report_Click" Margin="8,0,0,0" IsEnabled="False"/>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock x:Name="Headline" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Text="Analyse de l'historique de Windows…"/>
+                        <TextBlock x:Name="SubHeadline" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                        <Button x:Name="AdminButton" Content="Relancer en administrateur pour lire la santé des disques" Click="Admin_Click" Margin="0,8,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                </DockPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="Cards" Margin="0,0,12,0"/>
+                </ScrollViewer>
+            </DockPanel>
+
+            <Grid x:Name="RunView" Grid.Row="1" Visibility="Collapsed">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition/>
+                </Grid.RowDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="RunTitle" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="RunStep" Foreground="{StaticResource Muted}" Margin="0,4,0,10" TextTrimming="CharacterEllipsis"/>
+                    <ProgressBar x:Name="RunProgress" Height="8" Maximum="1" Foreground="{StaticResource Accent}"/>
+                    <TextBlock x:Name="RunTime" Foreground="{StaticResource Muted}" Margin="0,6,0,0"/>
+                </StackPanel>
+                <TextBlock x:Name="Metrics" Grid.Row="1" Margin="0,16,0,0" TextWrapping="Wrap"/>
+                <StackPanel x:Name="CorePanel" Grid.Row="2" Margin="0,16,0,0">
+                    <TextBlock Text="Cœurs du processeur" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <WrapPanel x:Name="CoreGrid"/>
+                </StackPanel>
+                <DockPanel Grid.Row="3" Margin="0,16,0,0">
+                    <TextBlock DockPanel.Dock="Top" Text="Journal" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <ListBox x:Name="Log" Background="{StaticResource Panel}" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Grid>
+        </Grid>
+    </Grid>
+</Window>

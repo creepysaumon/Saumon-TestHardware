@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 CreepySaumon
+
+using System.Net;
+using System.Text;
+
+namespace Saumon.Core;
+
+public static class Report
+{
+    public static string StatusText(TestStatus s) => s switch
+    {
+        TestStatus.Ok => "Réussi",
+        TestStatus.Errors => "Erreurs",
+        TestStatus.Crashed => "Test planté",
+        TestStatus.PcCrash => "Arrêt du PC",
+        TestStatus.Skipped => "Non concluant",
+        _ => "Interrompu",
+    };
+
+    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results)
+    {
+        var b = new StringBuilder();
+        static string E(string s) => WebUtility.HtmlEncode(s);
+        b.Append("""
+            <!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Saumon-TestHardware, rapport</title><style>
+            body{font:16px/1.5 "Segoe UI",sans-serif;max-width:860px;margin:40px auto;padding:0 20px;color:#22262b;background:#fff}
+            h1{font-size:26px;margin:0}h2{font-size:20px;margin:36px 0 12px}h3{font-size:17px;margin:0}section{border-top:1px solid #d9dde2;padding:16px 0}
+            .v{font-weight:600}.Faulty{color:#b3261e}.Suspect{color:#9a5b00}.Watch{color:#6b6200}.Clean{color:#1d6b3a}.Untested{color:#5b6570}
+            table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-bottom:1px solid #e6e9ec}ul{margin:8px 0;padding-left:22px}.m{color:#5b6570}
+            </style></head><body>
+            """);
+        b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.</p>");
+        b.Append("<h2>Composants</h2>");
+        foreach (var c in d.Components)
+        {
+            b.Append($"<section><h3>{E(c.Title)} : <span class='v {c.Verdict}'>{c.VerdictText}</span></h3><ul>");
+            foreach (var e in c.Evidence) b.Append($"<li{(e.Effective == 0 ? " class=m" : "")}>{E(e.Text)}{(e.Relief == "" ? "" : $" <i>({E(e.Relief)})</i>")}</li>");
+            foreach (var p in c.Passed) b.Append($"<li class=m>{E(p)}</li>");
+            b.Append("</ul>");
+            if (c.Next != "") b.Append($"<p>{E(c.Next)}</p>");
+            if (c.Advice.Count > 0) b.Append("<b>À faire</b><ul>").Append(string.Concat(c.Advice.Select(a => $"<li>{E(a.Text)}</li>"))).Append("</ul>");
+            b.Append("</section>");
+        }
+        b.Append("<h2>Tests effectués</h2>");
+        if (results.Count == 0) b.Append("<p>Aucun test effectué pour l'instant.</p>");
+        else
+        {
+            b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
+            foreach (var r in Enumerable.Reverse(results))
+                b.Append($"<tr><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Title)}</td><td>{StatusText(r.Status)}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
+                 .Append(string.Join("<br>", r.Errors.Take(20).Select(e => E(e.Text)).Concat(r.Notes.Select(E)))).Append("</td></tr>");
+            b.Append("</table>");
+        }
+        b.Append("<h2>Configuration</h2><table>");
+        foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
+        b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");
+        return b.ToString();
+    }
+
+    public static List<(string, string)> Config(SystemInfo s)
+    {
+        var l = new List<(string, string)>
+        {
+            ("Processeur", $"{s.Cpu}, {s.Cores.Count} cœurs, microcode 0x{s.Microcode:X}"),
+            ("Mémoire", s.Ram == "" ? $"{s.RamBytes >> 30} Go" : s.Ram),
+            ("Carte mère", $"{s.Board}, BIOS {s.Bios}"),
+            ("Windows", s.Windows),
+        };
+        l.AddRange(s.Gpus.Select(g => ("Carte graphique", g)));
+        l.AddRange(s.Disks.Select(d => ("Disque " + d.Number, $"{d.Title}, {d.Size / 1e9:F0} Go, micrologiciel {d.Firmware}" +
+            (d.Nvme is { } n ? $", {n.TemperatureC} °C, usure {n.UsedPct} %, {n.MediaErrors} erreur d'intégrité, {n.UnsafeShutdowns} coupures brutales" : ""))));
+        return l;
+    }
+}

@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 CreepySaumon
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Management;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+namespace Saumon.Core;
+
+public sealed record DiskInfo(int Number, string Model, string Firmware, long Size, string Letters, string TestPath, int ScsiPort, int Health, Native.NvmeHealth? Nvme, string Serial = "")
+{
+    /// Le numéro Windows peut changer d'un démarrage à l'autre : le numéro de série garde le bon historique au bon disque.
+    public string Key => Serial == "" ? $"disk:{Number}" : $"disk:{Serial}";
+    public string Title => $"{Model} ({string.Join(" ", Letters.Select(l => l + ":"))})";
+}
+
+public sealed class SystemInfo
+{
+    public string Cpu { get; private set; } = "";
+    public int CpuFamily { get; private set; }
+    public int CpuModel { get; private set; }
+    public uint Microcode { get; private set; }
+    public int BaseMhz { get; private set; }
+    public List<CoreInfo> Cores { get; private set; } = [];
+    public string Board { get; private set; } = "";
+    public string Bios { get; private set; } = "";
+    public ulong RamBytes { get; private set; }
+    public string Ram { get; private set; } = "";
+    public List<string> Gpus { get; private set; } = [];
+    public List<DiskInfo> Disks { get; set; } = [];
+    public string Windows { get; private set; } = "";
+    public bool IsAdmin { get; private set; }
+
+    public static SystemInfo Read()
+    {
+        var s = new SystemInfo { Cores = Native.Cores(), RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess };
+        using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
+        {
+            s.Cpu = (k?.GetValue("ProcessorNameString") as string ?? "Processeur").Trim();
+            s.BaseMhz = k?.GetValue("~MHz") as int? ?? 0;
+            var m = Regex.Match(k?.GetValue("Identifier") as string ?? "", @"Family (\d+) Model (\d+)");
+            if (m.Success) { s.CpuFamily = int.Parse(m.Groups[1].Value); s.CpuModel = int.Parse(m.Groups[2].Value); }
+            // Selon la version de Windows, la révision occupe les 4 premiers octets ou les 4 derniers de 8.
+            if (k?.GetValue("Update Revision") is byte[] { Length: >= 4 } rev)
+            {
+                s.Microcode = BitConverter.ToUInt32(rev, 0);
+                if (s.Microcode == 0 && rev.Length >= 8) s.Microcode = BitConverter.ToUInt32(rev, 4);
+            }
+        }
+        s.Windows = $"{Environment.OSVersion.Version}";
+        foreach (var o in Query("SELECT Manufacturer,Product FROM Win32_BaseBoard")) s.Board = $"{o["Manufacturer"]} {o["Product"]}".Trim();
+        foreach (var o in Query("SELECT SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS"))
+            s.Bios = $"{o["SMBIOSBIOSVersion"]}" + (o["ReleaseDate"] is string { Length: >= 8 } d ? $" du {d[6..8]}/{d[4..6]}/{d[..4]}" : "");
+        s.Ram = string.Join(", ", Query("SELECT Manufacturer,PartNumber,Capacity,ConfiguredClockSpeed FROM Win32_PhysicalMemory")
+            .GroupBy(o => $"{Convert.ToUInt64(o["Capacity"] ?? 0UL) >> 30} Go {o["Manufacturer"]} {o["PartNumber"]}".Trim() + $" à {o["ConfiguredClockSpeed"]} MT/s")
+            .Select(g => $"{g.Count()} × {g.Key}"));
+        s.Gpus = Query("SELECT Name,DriverVersion,PNPDeviceID FROM Win32_VideoController")
+            .Where(o => (o["PNPDeviceID"] as string ?? "").StartsWith("PCI")).Select(o => $"{o["Name"]} (pilote {o["DriverVersion"]})").ToList();
+        s.Disks = ReadDisks();
+        return s;
+    }
+
+    static List<DiskInfo> ReadDisks()
+    {
+        var wmi = Query("SELECT Index,SCSIPort,Size FROM Win32_DiskDrive").ToDictionary(o => Convert.ToInt32(o["Index"]), o => (Port: Convert.ToInt32(o["SCSIPort"] ?? -1), Size: Convert.ToInt64(o["Size"] ?? 0L)));
+        var health = Query("SELECT DeviceId,HealthStatus FROM MSFT_PhysicalDisk", @"root\Microsoft\Windows\Storage")
+            .Where(o => int.TryParse(o["DeviceId"] as string, out _)).GroupBy(o => int.Parse((string)o["DeviceId"]))
+            .ToDictionary(g => g.Key, g => Convert.ToInt32(g.First()["HealthStatus"] ?? 0));
+        return DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
+            .Select(d => (Drive: d, Id: Native.DiskOfVolume(d.Name[0])))
+            .Where(x => x.Id is { BusType: not (14 or 15) } id && !id.Model.Contains("Virtual", StringComparison.OrdinalIgnoreCase)) // disques virtuels exclus
+            .GroupBy(x => x.Id!.Number).OrderBy(g => g.Key)
+            .Select(g =>
+            {
+                var id = g.First().Id!;
+                var w = wmi.GetValueOrDefault(g.Key, (Port: -1, Size: 0L));
+                return new DiskInfo(g.Key, id.Model, id.Firmware, w.Size, string.Concat(g.Select(x => x.Drive.Name[0])),
+                    g.MaxBy(x => x.Drive.AvailableFreeSpace).Drive.Name, w.Port, health.GetValueOrDefault(g.Key), Native.ReadNvmeHealth(g.Key), id.Serial);
+            }).ToList();
+    }
+
+    static List<ManagementObject> Query(string q, string scope = @"root\cimv2")
+    {
+        try { using var s = new ManagementObjectSearcher(scope, q); return s.Get().Cast<ManagementObject>().ToList(); }
+        catch (Exception e) when (e is ManagementException or System.Runtime.InteropServices.COMException or UnauthorizedAccessException) { return []; }
+    }
+}
+
+/// Mesures en direct des cartes NVIDIA (nvidia-smi est installé avec le pilote).
+public sealed record GpuInfo(string Name, int TemperatureC, double Watts, int Mhz, int LoadPct, ulong FreeBytes)
+{
+    public static GpuInfo? Read(string? name = null)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"),
+                "--query-gpu=name,temperature.gpu,power.draw,clocks.gr,utilization.gpu,memory.free --format=csv,noheader,nounits")
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            string text = p.StandardOutput.ReadToEnd();
+            if (!p.WaitForExit(5000)) return null;
+            foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var f = line.Split(',', StringSplitOptions.TrimEntries);
+                if (f.Length < 6 || name != null && f[0] != name) continue;
+                double N(int i) => double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
+                return new GpuInfo(f[0], (int)N(1), N(2), (int)N(3), (int)N(4), (ulong)N(5) << 20);
+            }
+        }
+        catch (System.ComponentModel.Win32Exception) { } // pas de carte NVIDIA
+        return null;
+    }
+}
