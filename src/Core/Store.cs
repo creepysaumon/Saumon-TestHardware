@@ -3,12 +3,17 @@
 
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Saumon.Core;
 
 public enum TestStatus { Ok, Errors, Crashed, PcCrash, Skipped, Stopped }
 
-public sealed record TestError(string Key, string Text, int Core = -1);
+public sealed record TestError(string Key, string Text, int Core = -1)
+{
+    /// Preuve détaillée d'un écart de calcul du processeur ; absente des anciens fichiers et des autres tests.
+    public CpuFault? Fault { get; set; }
+}
 
 public sealed class TestResult
 {
@@ -21,6 +26,17 @@ public sealed class TestResult
     public string LastStep { get; set; } = "";
     public List<TestError> Errors { get; set; } = [];
     public List<string> Notes { get; set; } = [];
+
+    // Champs ajoutés en 0.1.1 : absents des anciens fichiers, où ils restent à null.
+    public string? Profile { get; set; }
+    public double? Planned { get; set; }
+    /// Secondes acquises pour l'état de santé : la durée nominale d'un protocole complet, zéro sinon.
+    public double? Credit { get; set; }
+    public CpuSummary? Cpu { get; set; }
+    /// Incidents relevés par Windows pendant le test. Ils gardent leur gravité : ce ne sont pas des écarts de calcul.
+    public List<HwEvent>? Windows { get; set; }
+
+    [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }
 
 /// Ce qui tourne en ce moment. Écrit sur le disque avant chaque étape, pour être retrouvé après un écran bleu.
@@ -30,6 +46,8 @@ public sealed class RunningTest
     public string Title { get; set; } = "";
     public string Key { get; set; } = "";
     public string Step { get; set; } = "";
+    public string? Profile { get; set; }
+    public double? Planned { get; set; }
     public DateTime Start { get; set; }
     public DateTime Updated { get; set; }
 }
@@ -37,12 +55,16 @@ public sealed class RunningTest
 public static class Store
 {
     /// SAUMON_DATA sert aux essais, pour ne pas toucher aux vraies données.
-    static readonly string Dir = Environment.GetEnvironmentVariable("SAUMON_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Saumon-TestHardware");
-    static readonly string ResultsFile = Path.Combine(Dir, "resultats.json"), RunningFile = Path.Combine(Dir, "en-cours.json"), RepairsFile = Path.Combine(Dir, "reparations.json");
-    static readonly JsonSerializerOptions Opt = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    static string Dir => Environment.GetEnvironmentVariable("SAUMON_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Saumon-TestHardware");
+    static string ResultsFile => Path.Combine(Dir, "resultats.json");
+    static string RunningFile => Path.Combine(Dir, "en-cours.json");
+    static string RepairsFile => Path.Combine(Dir, "reparations.json");
+    static readonly JsonSerializerOptions Opt = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
     public static List<TestResult> LoadResults() => Load<List<TestResult>>(ResultsFile) ?? [];
     public static void SaveResults(List<TestResult> r) => WriteThrough(ResultsFile, r.TakeLast(200).ToList());
+    public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
+    public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
     /// Date de la dernière réparation déclarée, par composant.
     public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
     public static void SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
@@ -63,6 +85,19 @@ public static class Store
         }
     }
 
+    /// La version 0.1.0 rangeait les incidents de Windows parmi les erreurs du test : ils comptaient alors deux fois, et trop lourd.
+    public static void MigrateWindowsErrors(List<TestResult> results)
+    {
+        const string mark = "Signalé par Windows pendant le test : ";
+        foreach (var r in results.Where(r => r.Errors.Any(e => e.Text.StartsWith(mark, StringComparison.Ordinal))))
+        {
+            var old = r.Errors.Where(e => e.Text.StartsWith(mark, StringComparison.Ordinal)).ToList();
+            (r.Windows ??= []).AddRange(old.Select(e => new HwEvent(r.Start, e.Key, 2, System.Text.RegularExpressions.Regex.Replace(e.Text[mark.Length..], @", \d+ fois$", ""))));
+            r.Errors.RemoveAll(old.Contains);
+            if (r.Errors.Count == 0 && r.Status == TestStatus.Errors) r.Status = TestStatus.Skipped;
+        }
+    }
+
     public static void SaveRunning(RunningTest t) { t.Updated = DateTime.Now; WriteThrough(RunningFile, t); }
     public static void ClearRunning() { try { File.Delete(RunningFile); } catch (IOException) { } }
 
@@ -72,12 +107,16 @@ public static class Store
         var t = Load<RunningTest>(RunningFile);
         if (t == null) return null;
         ClearRunning();
-        var boot = DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        return Recover(t, DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64));
+    }
+
+    public static TestResult? Recover(RunningTest t, DateTime boot)
+    {
         if (boot <= t.Updated) return null; // Windows n'a pas redémarré : seule l'application a été fermée
         return new TestResult
         {
             Id = t.Id, Title = t.Title, Key = t.Key, Status = TestStatus.PcCrash, Start = t.Start,
-            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step,
+            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0,
         };
     }
 

@@ -16,6 +16,7 @@ public static class SelfTest
         var sys = SystemInfo.Read();
         var results = Store.LoadResults();
         Store.MigrateDiskKeys(results, sys.Disks);
+        Store.MigrateWindowsErrors(results);
         var d = Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs());
         File.WriteAllText(path, Report.Html(sys, d, results));
         Out.WriteLine(d.Headline);
@@ -85,6 +86,8 @@ public static class SelfTest
         List<TestResult> old = [Fail("disk:1")];
         Store.MigrateDiskKeys(old, [disks[1] with { Serial = "S" }]);
         Check("Anciens résultats de disque repris", old[0].Key == "disk:S" && old[0].Errors[0].Key == "disk:S");
+        CpuSelfTest.Run(Check);
+        Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");
         Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
         return failed == 0 ? 0 : 1;
     }

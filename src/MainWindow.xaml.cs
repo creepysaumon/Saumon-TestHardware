@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     bool _showHistory;
     List<TestDef> _plan = [];
     readonly HashSet<string> _unchecked = [];
+    int? _cpuSeconds; // durée choisie pour le processeur seul, gardée pendant la session ; null suit le profil
     readonly Dictionary<int, Border> _cores = [];
     readonly HashSet<int> _badCores = [];
     CancellationTokenSource? _stop;
@@ -49,10 +50,11 @@ public partial class MainWindow : Window
         {
             _results.Add(crash);
             Store.SaveResults(_results);
-            ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Title} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
+            ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
         }
         _sys = await Task.Run(() => { DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
         Store.MigrateDiskKeys(_results, _sys.Disks);
+        Store.MigrateWindowsErrors(_results);
         Machine.Text = string.Join("\n", new[] { _sys.Cpu, _sys.Ram, string.Join(", ", _sys.Gpus), _sys.Board }.Where(t => t != ""));
         AdminButton.Visibility = !_sys.IsAdmin && _sys.Disks.Any(d => d.Nvme == null) ? Visibility.Visible : Visibility.Collapsed;
         AdminButton.HorizontalAlignment = HorizontalAlignment.Left;
@@ -60,8 +62,8 @@ public partial class MainWindow : Window
         {
             var cell = new Border
             {
-                Width = 46, Height = 34, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(4), ToolTip = c.Label,
-                Child = new TextBlock { Text = (c.Performance ? "P" : "E") + c.Index, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 },
+                Width = 52, Height = 34, Margin = new Thickness(0, 0, 6, 6), CornerRadius = new CornerRadius(4), ToolTip = c.Label,
+                Child = new TextBlock { Text = c.Short, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 },
             };
             _cores[c.Index] = cell;
             CoreGrid.Children.Add(cell);
@@ -77,20 +79,40 @@ public partial class MainWindow : Window
 
     void BuildPlan()
     {
-        _plan = TestDef.Plan(_sys!, SelectedDepth);
+        _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds);
         TestList.Children.Clear();
         foreach (var t in _plan)
         {
             var text = new StackPanel();
-            text.Children.Add(new TextBlock { Text = $"{t.Title}, {Diagnosis.Duration(t.Seconds)}", TextWrapping = TextWrapping.Wrap });
+            var title = new TextBlock { Text = $"{t.Title}, {Diagnosis.Duration(t.Seconds)}", TextWrapping = TextWrapping.Wrap };
+            text.Children.Add(title);
             text.Children.Add(new TextBlock { Text = t.Description, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Res("Muted") });
             var box = new CheckBox { Content = text, IsChecked = !_unchecked.Contains(t.Id), Margin = new Thickness(0, 2, 0, 6) };
             System.Windows.Automation.AutomationProperties.SetName(box, t.Title);
             box.Checked += (_, _) => { _unchecked.Remove(t.Id); UpdateTotal(); };
             box.Unchecked += (_, _) => { _unchecked.Add(t.Id); UpdateTotal(); };
             TestList.Children.Add(box);
+            if (t.Id == "cpu") TestList.Children.Add(CpuDuration(title));
         }
         UpdateTotal();
+    }
+
+    /// Durée du seul test processeur. Les autres lignes ne bougent pas, et le choix survit à un changement de profil.
+    ComboBox CpuDuration(TextBlock title)
+    {
+        var box = new ComboBox { Margin = new Thickness(28, 0, 0, 10), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 200 };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Durée du test processeur");
+        box.Items.Add("Selon le profil");
+        foreach (int s in CpuPlan.Durations) box.Items.Add(CpuPlan.ProfileName(s));
+        box.SelectedIndex = _cpuSeconds is { } chosen ? Array.IndexOf(CpuPlan.Durations, chosen) + 1 : 0;
+        box.SelectionChanged += (_, _) =>
+        {
+            _cpuSeconds = box.SelectedIndex <= 0 ? null : CpuPlan.Durations[box.SelectedIndex - 1];
+            _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds);
+            title.Text = $"{_plan.First(t => t.Id == "cpu").Title}, {Diagnosis.Duration(_plan.First(t => t.Id == "cpu").Seconds)}";
+            UpdateTotal();
+        };
+        return box;
     }
 
     List<TestDef> Selected => _plan.Where(t => !_unchecked.Contains(t.Id)).ToList();
@@ -126,10 +148,10 @@ public partial class MainWindow : Window
     {
         Headline.Text = "Historique des tests";
         SubHeadline.Text = "Supprimez un test s'il ne reflète pas l'état du PC, par exemple après une fausse manœuvre. Le diagnostic est recalculé aussitôt.";
-        var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Title, r.Start,
+        var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Name, r.Start,
                 $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}", StatusBrush(r.Status),
-                r.Errors.Take(5).Select(x => x.Text).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
-                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); })))
+                CpuText.Lines(r).Concat(r.Errors.Where(e => r.Cpu == null || e.Fault == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, CpuDetail(r))))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
                 "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
             .OrderByDescending(x => x.When).ToList();
@@ -137,17 +159,64 @@ public partial class MainWindow : Window
         if (rows.Count == 0) Cards.Children.Add(new TextBlock { Text = "Aucun test pour l'instant. Choisissez une durée et des composants à gauche, puis lancez les tests.", TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted") });
     }
 
-    Border HistoryRow(string title, DateTime when, string status, Brush color, IEnumerable<string> details, string action, Action undo)
+    Border HistoryRow(string title, DateTime when, string status, Brush color, IEnumerable<string> details, string action, Action undo, UIElement? more = null)
     {
         var body = new StackPanel();
         body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Text = $"{when:dd/MM/yyyy HH:mm}  {status}", Foreground = color, Margin = new Thickness(0, 2, 0, 0) });
         foreach (var d in details) body.Children.Add(new TextBlock { Text = d, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 4, 0, 0) });
+        if (more != null) body.Children.Add(more);
         var button = new Button { Content = action, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 0, 0, 0) };
         System.Windows.Automation.AutomationProperties.SetName(button, $"{action} : {title}, {when:dd/MM HH:mm}");
         button.Click += async (_, _) => { undo(); await Diagnose(); };
         DockPanel.SetDock(button, Dock.Right);
         return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8), Child = new DockPanel { Children = { button, body } } };
+    }
+
+    /// Incidents avec leur rejeu, puis détail par phase, famille et cœur.
+    StackPanel? CpuDetail(TestResult r)
+    {
+        var faults = r.Errors.Where(e => e.Fault != null).Select(e => e.Fault!).ToList();
+        if (faults.Count == 0 && r.Cpu == null) return null;
+        var p = new StackPanel();
+        TextBlock Text(string t, double top = 4) => new() { Text = t, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) };
+        foreach (var f in faults.Take(3))
+        {
+            foreach (var (l, i) in CpuText.Incident(f).Select((l, i) => (l, i))) p.Children.Add(Text(l, i == 0 ? 12 : 2));
+            if (f.Arguments.Length == 0) continue;
+            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var replay = new Button { Content = "Refaire ce calcul (12 s)", Margin = new Thickness(0, 0, 8, 4) };
+            replay.Click += async (_, _) => await Replay(f, replay);
+            var copy = new Button { Content = "Copier la commande", Margin = new Thickness(0, 0, 8, 4) };
+            copy.Click += (_, _) => { try { Clipboard.SetText(f.Command); copy.Content = "Commande copiée"; } catch (System.Runtime.InteropServices.COMException) { copy.Content = "Presse-papiers occupé, réessayez"; } };
+            row.Children.Add(replay); row.Children.Add(copy);
+            p.Children.Add(row);
+        }
+        if (faults.Count > 3) p.Children.Add(Text($"{faults.Count - 3} autres écarts sont détaillés dans le rapport."));
+        if (r.Cpu is { } s)
+        {
+            var d = new StackPanel();
+            foreach (var x in s.Phases) d.Children.Add(Text($"{x.Name} : {x.State}" + (x.Blocks > 0 ? $", {CpuText.Number(x.Blocks)} blocs en {x.Actual:F0} s" : "") + (x.Faults > 0 ? $", {CpuText.Number(x.Faults)} écarts" : "")));
+            d.Children.Add(Text("Familles de calculs", 12));
+            foreach (var x in s.Families) d.Children.Add(Text($"{x.Name} : {x.State}" + (x.Blocks > 0 ? $", {CpuText.Number(x.Blocks)} blocs ({x.Paths})" : "")));
+            d.Children.Add(Text("Blocs vérifiés par cœur", 12));
+            foreach (var x in s.Cores) d.Children.Add(Text($"{x.Label} : {x.State}, {CpuText.Number(x.Solo)} seul, {CpuText.Number(x.Together)} en charge commune, {CpuText.Number(x.Return)} après la charge" + (x.Faults > 0 ? $", {CpuText.Number(x.Faults)} écarts" : ""), 2));
+            p.Children.Add(new Expander { Header = "Détail par phase, famille et cœur", Content = d, Margin = new Thickness(0, 10, 0, 0) });
+        }
+        return p;
+    }
+
+    /// Le rejeu charge un seul cœur et n'entre ni dans l'historique, ni dans le diagnostic.
+    async Task Replay(CpuFault f, Button button)
+    {
+        if (_run != null || MessageBox.Show(this, $"Refaire ce calcul pendant 12 secondes sur la même cible ?\n\n{f.Where}\n\nLe PC peut planter si ce cœur est instable : enregistrez votre travail. Le résultat ne change pas le diagnostic.",
+            "Refaire un calcul", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        var label = button.Content;
+        button.IsEnabled = StartButton.IsEnabled = false;
+        button.Content = "Calcul en cours…";
+        try { ShowBanner(await TestRunner.ReplayAsync(f)); }
+        catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
+        finally { button.Content = label; button.IsEnabled = true; UpdateTotal(); }
     }
 
     static Brush StatusBrush(TestStatus s) => VerdictBrush(s switch
@@ -252,7 +321,7 @@ public partial class MainWindow : Window
         SetRunning(true);
         var runner = new TestRunner(_sys!.Disks);
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
-        runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Title} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
+        runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
         var token = _stop.Token;
         var results = _results;
         _run = Task.Run(() => runner.RunAsync(tests, results, token));
@@ -286,7 +355,7 @@ public partial class MainWindow : Window
         {
             _current = t;
             _testStart = DateTime.Now;
-            RunTitle.Text = t.Title;
+            RunTitle.Text = t.Profile == null ? t.Title : $"{t.Title} ({t.Profile})";
             CorePanel.Visibility = t.Workers.Any(w => w.Kind == "cpu") ? Visibility.Visible : Visibility.Collapsed;
             AddLog($"{t.Title} : début du test");
         }
@@ -301,7 +370,7 @@ public partial class MainWindow : Window
             case "step": RunStep.Text = m.Text; break;
             case "core": PaintCore(m.Core, m.State); break;
             case "error": AddLog("ERREUR  " + m.Text); if (m.Component == "cpu" && m.Core >= 0) { _badCores.Add(m.Core); PaintCore(m.Core, "error"); } break;
-            case "note" or "skip": AddLog(m.Text); break;
+            case "note" or "skip" or "replay": AddLog(m.Text); break;
         }
     }
 
@@ -311,8 +380,10 @@ public partial class MainWindow : Window
         if (_badCores.Contains(i)) state = "error";
         (string bg, string fg) = state switch { "run" => ("#FF9B85", "#2B0F08"), "ok" => ("#2E5A3D", "#DDF3E4"), "error" => ("#B3261E", "#FFFFFF"), _ => ("#33373E", "#A9B0BA") };
         b.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(bg));
+        // Un signe accompagne la couleur.
+        ((TextBlock)b.Child).Text = _sys!.Cores[i].Short + state switch { "run" => " …", "ok" => " ✓", "error" => " ✗", "none" => " –", _ => "" };
         ((TextBlock)b.Child).Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(fg));
-        b.ToolTip = _sys!.Cores[i].Label + state switch { "run" => " : en test", "ok" => " : aucune erreur", "error" => " : erreurs", _ => "" };
+        b.ToolTip = _sys!.Cores[i].Label + state switch { "run" => " : en test", "ok" => " : aucune erreur", "error" => " : erreurs", "none" => " : rien de vérifié", _ => "" };
     }
 
     void AddLog(string text)

@@ -88,21 +88,31 @@ public sealed class Diagnosis
         foreach (var r in results)
         {
             string when = $"{r.Start:dd/MM HH:mm}";
-            foreach (var g in r.Errors.GroupBy(e => e.Key))
+            if (r.Cpu is { Simulated: true } or { Mode: "replay" }) continue; // simulation ou rejeu : jamais un signe de santé
+            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection).GroupBy(e => e.Key))
                 if (Get(g.Key) is { } c && Counts(c, r.Start))
-                    c.Evidence.Add(new(r.Status == TestStatus.Crashed ? 5 : 10,
-                        $"Test « {r.Title} » du {when} : {(g.Count() >= 200 ? "au moins 200 erreurs" : Plural(g.Count(), "erreur"))}. {g.First().Text}", r.Start));
+                {
+                    long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count()) : g.Count();
+                    bool proof = g.Any(e => e.Fault != null); // un écart de calcul reste une preuve, même si le test plante ensuite
+                    c.Evidence.Add(new(r.Status == TestStatus.Crashed && !proof ? 5 : 10,
+                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : g.First().Text)}", r.Start));
+                }
             if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
             if (r.Status == TestStatus.PcCrash)
-                own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Title} » du {when}, à l'étape « {r.LastStep} »", r.Start.AddSeconds(r.Seconds)));
-            if (r.Status == TestStatus.Ok) passes.Add(r);
+                own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} »", r.Start.AddSeconds(r.Seconds)));
+            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true }) passes.Add(r);
         }
         var ramErrors = results.Where(r => r.Id == "ram" && Counts(ram, r.Start) && Counts(cpu, r.Start)).SelectMany(r => r.Errors.Select(e => (r.Start, e))).Where(x => x.e.Key == "ram" && x.e.Core >= 0).ToList();
         if (ramErrors.Count >= 5 && ramErrors.Select(x => x.e.Core).Distinct().Count() == 1)
             cpu.Evidence.Add(new(3, $"Toutes les erreurs de mémoire ont été vues par le même cœur ({ramErrors[0].e.Core}) : le processeur est plus probable que la RAM", ramErrors.Max(x => x.Start)));
 
-        // 2. Journal de Windows.
-        foreach (var g in history.Events.Where(e => Counts(Get(e.Key), e.Time)).GroupBy(e => (e.Key, e.Text)))
+        // 2. Journal de Windows, complété par les incidents gardés avec les tests (journal effacé depuis, ou illisible).
+        var events = history.Events.ToList();
+        foreach (var r in results)
+            foreach (var e in r.Windows ?? [])
+                if (!events.Any(h => e.Record != 0 && h.Record != 0 ? h.Record == e.Record && Math.Abs((h.Time - e.Time).TotalSeconds) < 1
+                    : h.Key == e.Key && h.Text == e.Text && h.Time >= r.Start && h.Time <= r.Start.AddSeconds(r.Seconds + 5))) events.Add(e);
+        foreach (var g in events.Where(e => Counts(Get(e.Key), e.Time)).GroupBy(e => (e.Key, e.Text)))
         {
             var last = g.Max(e => e.Time);
             Get(g.Key.Key)!.Evidence.Add(new(g.First().Weight, $"{g.Key.Text} : {Plural(g.Count(), "fois", "fois")}, la dernière le {last:dd/MM/yyyy HH:mm}", last));
@@ -164,10 +174,13 @@ public sealed class Diagnosis
         return d;
     }
 
+    /// Secondes acquises par un test réussi. Les anciens fichiers ne donnent que la durée écoulée, à quelques secondes de la durée prévue.
+    static double Earned(TestResult r) => r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
+
     static void Judge(ComponentReport c, List<TestResult> passes, DateTime now)
     {
         var need = Needs(c.Key);
-        double Minutes(DateTime since) => passes.Where(p => p.Start > since).Sum(p => p.Seconds) / 60 + 0.05; // tolère une fin de test une seconde trop tôt
+        double Minutes(DateTime since) => passes.Where(p => p.Start > since).Sum(Earned) / 60 + 1e-6; // arrondi binaire seulement
         double missing = 0;
         for (int i = 0; i < c.Evidence.Count; i++)
         {
@@ -192,10 +205,10 @@ public sealed class Diagnosis
         c.Evidence.Sort((a, b) => b.Effective != a.Effective ? b.Effective - a.Effective : b.Weight - a.Weight);
 
         int max = c.Evidence.Count == 0 ? 0 : c.Evidence.Max(e => e.Effective);
-        double total = passes.Sum(p => p.Seconds) / 60 + 0.05;
+        double total = passes.Sum(Earned) / 60 + 1e-6;
         c.Verdict = max >= 10 ? Verdict.Faulty : max >= 2 ? Verdict.Suspect : max == 1 ? Verdict.Watch : passes.Count > 0 ? Verdict.Clean : Verdict.Untested;
         c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
-        foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(p.Seconds)})");
+        foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add("Non testable directement : déduit des écrans bleus");
         if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
 
@@ -242,5 +255,5 @@ public sealed class Diagnosis
 
     static string Codes(List<BugCheck> l) => string.Join(", ", l.GroupBy(b => b.Code).OrderByDescending(g => g.Count()).Select(g => $"0x{g.Key:X}" + (g.Count() > 1 ? $" ×{g.Count()}" : "")));
     public static string Plural(int n, string one, string? many = null) => $"{n} {(n > 1 ? many ?? one + "s" : one)}";
-    public static string Duration(double s) => s < 90 ? $"{s:F0} s" : $"{s / 60:F0} min";
+    public static string Duration(double s) => s < 90 ? $"{s:F0} s" : $"{Math.Floor(s / 60 + 0.5 / 60):F0} min"; // jamais arrondi vers le haut : 29 min 59 s ne sont pas 30 min
 }

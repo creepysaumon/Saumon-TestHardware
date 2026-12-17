@@ -35,7 +35,10 @@ public sealed class SystemInfo
 
     public static SystemInfo Read()
     {
-        var s = new SystemInfo { Cores = Native.Cores(), RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess };
+        // Topologie illisible : l'application s'ouvre quand même, le test processeur dira qu'il ne peut rien conclure.
+        List<CoreInfo> cores;
+        try { cores = Native.Cores(); } catch (Exception e) when (e is InvalidDataException or System.ComponentModel.Win32Exception) { cores = []; }
+        var s = new SystemInfo { Cores = cores, RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess };
         using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
         {
             s.Cpu = (k?.GetValue("ProcessorNameString") as string ?? "Processeur").Trim();

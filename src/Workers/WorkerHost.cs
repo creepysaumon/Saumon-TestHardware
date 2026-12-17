@@ -7,20 +7,23 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Saumon.Core;
 
 namespace Saumon.Workers;
 
 /// Message d'un processus de test vers l'application : une ligne JSON par message.
 public sealed class Msg
 {
-    public string T { get; set; } = "";          // progress, step, core, error, note, skip, done
+    public string T { get; set; } = "";          // progress, step, core, error, replay, note, skip, done
     public double P { get; set; }
     public string Text { get; set; } = "";
     public int Core { get; set; } = -1;
-    public string State { get; set; } = "";      // pour core : run, ok, error
+    public string State { get; set; } = "";      // pour core : run, ok, error, none (rien de vérifié)
     public string Component { get; set; } = "";  // pour error : cpu, ram, gpu, disk
+    public CpuFault? Fault { get; set; }         // pour error et replay : preuve détaillée d'un écart du processeur
+    public CpuSummary? Cpu { get; set; }         // pour done : résumé unique du test processeur
 
-    static readonly JsonSerializerOptions Opt = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    static readonly JsonSerializerOptions Opt = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
     public static Msg? Parse(string line)
     {
@@ -29,32 +32,51 @@ public sealed class Msg
     }
 }
 
-public sealed class WorkerContext
+public sealed class WorkerContext : IDisposable
 {
     readonly object _gate = new();
-    readonly Stream _out = Console.OpenStandardOutput();
+    readonly Stream _out;
+    readonly ManualResetEvent _halt = new(false);
     readonly Stopwatch _sw = Stopwatch.StartNew();
-    readonly Dictionary<string, string> _args;
+    readonly Dictionary<string, string> _args = [];
     int _errors;
+    volatile bool _stop;
     const int MaxReported = 200;
 
-    public volatile bool Stop;
+    /// Une fois demandé, l'arrêt est définitif et réveille les attentes.
+    public bool Stop { get => _stop; set { if (value) { _stop = true; _halt.Set(); } } }
     public double Seconds { get; }
     /// Injection volontaire d'erreurs, pour vérifier que le test sait les voir.
     public bool Inject { get; }
     public int Errors => _errors;
+    /// Erreurs comptées mais non détaillées, au-delà du plafond de messages.
+    public int Omitted => Math.Max(0, _errors - MaxReported);
     public double Elapsed => _sw.Elapsed.TotalSeconds;
     public bool Expired => Stop || Elapsed >= Seconds;
 
-    public WorkerContext(string[] args)
+    public WorkerContext(string[] args, Stream? output = null)
     {
-        _args = args.Select(a => a.Split('=', 2)).ToDictionary(a => a[0], a => a.Length > 1 ? a[1] : "");
+        _out = output ?? Console.OpenStandardOutput();
+        foreach (var a in args.Select(a => a.Split('=', 2)))
+            if (!_args.TryAdd(a[0], a.Length > 1 ? a[1] : "")) throw new ArgumentException($"Argument répété : {a[0]}");
         Seconds = Number("seconds", 60);
+        if (Seconds <= 0 || Seconds > 86400) throw new ArgumentException($"Durée refusée : {Arg("seconds", "")} s (entre 0 et 86 400)");
         Inject = _args.ContainsKey("inject");
     }
+    public void Dispose() => _halt.Dispose();
 
     public string Arg(string key, string def) => _args.TryGetValue(key, out var v) ? v : def;
-    public double Number(string key, double def) => _args.TryGetValue(key, out var v) ? double.Parse(v, CultureInfo.InvariantCulture) : def;
+    public IEnumerable<string> Keys => _args.Keys;
+    public double Number(string key, double def) => !_args.TryGetValue(key, out var v) ? def
+        : double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n) ? n : throw new ArgumentException($"Nombre illisible : {key}={v}");
+    public ulong Integer(string key, ulong def) => !_args.TryGetValue(key, out var v) ? def
+        : ulong.TryParse(v, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : throw new ArgumentException($"Entier positif attendu : {key}={v}");
+
+    /// Attend une date du chronomètre sans occuper le processeur ; l'arrêt interrompt l'attente.
+    public void Wait(double until)
+    {
+        for (double left; !_stop && (left = until - Elapsed) > 0;) _halt.WaitOne((int)Math.Min(60_000, Math.Ceiling(left * 1000)));
+    }
 
     public void Send(Msg m)
     {
@@ -69,20 +91,22 @@ public sealed class WorkerContext
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
-    public void Error(string component, string text, int core = -1)
+    public void Error(string component, string text, int core = -1, CpuFault? fault = null)
     {
         if (Interlocked.Increment(ref _errors) <= MaxReported)
-            Send(new Msg { T = "error", Component = component, Text = text, Core = core });
+            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault });
     }
 }
 
 public static class WorkerHost
 {
-    /// Codes de sortie : 0 = aucun défaut, 2 = défauts trouvés, 3 = test impossible. Tout autre code = plantage.
+    /// Codes de sortie : 0 = test complet sans défaut, 2 = défauts trouvés, 3 = test impossible ou incomplet. Tout autre code = plantage.
     public static int Run(string kind, string[] args)
     {
         Native.SetErrorMode(0x8003); // pas de boîte de dialogue en cas de plantage
-        var ctx = new WorkerContext(args);
+        WorkerContext ctx;
+        try { ctx = new WorkerContext(args); }
+        catch (ArgumentException e) { return Refuse(e.Message); } // rien n'est lancé sur une demande douteuse
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
 
         // L'application tient l'entrée standard ouverte : si elle se ferme, le test s'arrête proprement.
@@ -95,23 +119,32 @@ public static class WorkerHost
             }) { IsBackground = true }.Start();
 
         using var timer = new Timer(_ => ctx.Progress(), null, 250, 250);
+        CpuSummary? cpu = null;
         try
         {
             switch (kind)
             {
-                case "cpu": CpuTest.Run(ctx); break;
+                case "cpu": cpu = CpuTest.Run(ctx); break;
                 case "ram": MemoryTest.Run(ctx); break;
                 case "gpu": GpuTest.Run(ctx); break;
                 case "disk": DiskTest.Run(ctx); break;
                 default: throw new NotSupportedException($"Test inconnu : {kind}");
             }
         }
-        catch (Exception e) when (e is NotSupportedException or DllNotFoundException or OutOfMemoryException)
+        catch (Exception e) when (e is NotSupportedException or DllNotFoundException or OutOfMemoryException or ArgumentException or InvalidDataException or InconclusiveException)
         {
             ctx.Send(new Msg { T = "skip", Text = e is DllNotFoundException ? "OpenCL n'est pas installé (pilote graphique manquant ?)." : e.Message });
             return ctx.Errors > 0 ? 2 : 3;
         }
-        ctx.Send(new Msg { T = "done", P = ctx.Errors });
-        return ctx.Errors > 0 ? 2 : 0;
+        if (cpu is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = "Test processeur incomplet. " + string.Join(". ", cpu.Missing) });
+        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu });
+        return ctx.Errors > 0 ? 2 : cpu is { Complete: false } ? 3 : 0;
+    }
+
+    static int Refuse(string why)
+    {
+        using var o = Console.OpenStandardOutput();
+        o.Write(Encoding.UTF8.GetBytes(new Msg { T = "skip", Text = why }.ToJson() + "\n"));
+        return 3;
     }
 }

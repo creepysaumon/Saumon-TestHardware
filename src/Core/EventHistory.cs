@@ -8,11 +8,11 @@ using System.Xml.Linq;
 
 namespace Saumon.Core;
 
-/// Événement brut du journal Windows, réduit à ce qui sert au classement.
-public sealed record RawEvent(DateTime Time, string Provider, int Id, int Level, string[] Values, Dictionary<string, string> Named);
+/// Événement brut du journal Windows, réduit à ce qui sert au classement. Record : numéro d'enregistrement dans le journal Système.
+public sealed record RawEvent(DateTime Time, string Provider, int Id, int Level, string[] Values, Dictionary<string, string> Named, long Record = 0);
 
-/// Signe relevé. Weight : 1 = à noter, 2 = suspect, 3 = fortement suspect.
-public sealed record HwEvent(DateTime Time, string Key, int Weight, string Text);
+/// Signe relevé. Weight : 1 = à noter, 2 = suspect, 3 = fortement suspect. Record vaut 0 si le numéro est inconnu.
+public sealed record HwEvent(DateTime Time, string Key, int Weight, string Text, long Record = 0);
 
 public sealed record BugCheck(DateTime Time, uint Code, ulong[] Args, string? Module);
 
@@ -20,7 +20,7 @@ public sealed class EventHistory
 {
     public List<HwEvent> Events { get; } = [];
     public List<BugCheck> BugChecks { get; } = [];
-    public bool Readable { get; private set; } = true;
+    public bool Readable { get; set; } = true;
     public DateTime Since { get; private set; }
 
     static readonly string[] Providers =
@@ -60,7 +60,7 @@ public sealed class EventHistory
         var data = XElement.Parse(e.ToXml()).Descendants().Where(x => x.Name.LocalName == "Data").ToList();
         var named = new Dictionary<string, string>();
         foreach (var d in data) if ((string?)d.Attribute("Name") is { } n) named[n] = d.Value;
-        return new RawEvent(e.TimeCreated ?? DateTime.MinValue, e.ProviderName, e.Id, e.Level ?? 4, data.Select(d => d.Value).ToArray(), named);
+        return new RawEvent(e.TimeCreated ?? DateTime.MinValue, e.ProviderName, e.Id, e.Level ?? 4, data.Select(d => d.Value).ToArray(), named, e.RecordId ?? 0);
     }
 
     public static EventHistory Classify(IEnumerable<RawEvent> raw, List<DiskInfo> disks)
@@ -70,10 +70,12 @@ public sealed class EventHistory
         string? DiskByNumber(RawEvent e) => Find(e, @"Harddisk(\d+)") is { } n ? disks.FirstOrDefault(d => d.Number == int.Parse(n))?.Key : null;
         string? DiskByLetter(RawEvent e) => Find(e, @"^\\?\\?\??\\?([A-Z]):") is { } l ? disks.FirstOrDefault(d => d.Letters.Contains(l[0]))?.Key : null;
 
+        var read = new HashSet<(long, DateTime)>();
         foreach (var e in raw.OrderBy(e => e.Time))
         {
+            if (e.Record != 0 && !read.Add((e.Record, e.Time))) continue; // même enregistrement lu deux fois
             if (e.Level is < 1 or > 3) continue; // WHEA écrit aussi des messages purement informatifs
-            void Add(string? key, int weight, string text) { if (key != null) h.Events.Add(new HwEvent(e.Time, key, weight, text)); }
+            void Add(string? key, int weight, string text) { if (key != null) h.Events.Add(new HwEvent(e.Time, key, weight, text, e.Record)); }
             switch (e.Provider, e.Id)
             {
                 case ("Microsoft-Windows-WHEA-Logger", 18 or 20): Add("cpu", 3, $"Erreur matérielle fatale signalée par le processeur{Apic(e)} (WHEA {e.Id})"); break;

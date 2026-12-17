@@ -27,7 +27,8 @@ public static class Report
             body{font:16px/1.5 "Segoe UI",sans-serif;max-width:860px;margin:40px auto;padding:0 20px;color:#22262b;background:#fff}
             h1{font-size:26px;margin:0}h2{font-size:20px;margin:36px 0 12px}h3{font-size:17px;margin:0}section{border-top:1px solid #d9dde2;padding:16px 0}
             .v{font-weight:600}.Faulty{color:#b3261e}.Suspect{color:#9a5b00}.Watch{color:#6b6200}.Clean{color:#1d6b3a}.Untested{color:#5b6570}
-            table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-bottom:1px solid #e6e9ec}ul{margin:8px 0;padding-left:22px}.m{color:#5b6570}
+            table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-bottom:1px solid #e6e9ec}ul{margin:8px 0;padding-left:22px}h4{margin:16px 0 4px}p{margin:6px 0}
+            .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}
             </style></head><body>
             """);
         b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.</p>");
@@ -48,10 +49,13 @@ public static class Report
         {
             b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
             foreach (var r in Enumerable.Reverse(results))
-                b.Append($"<tr><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Title)}</td><td>{StatusText(r.Status)}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
-                 .Append(string.Join("<br>", r.Errors.Take(20).Select(e => E(e.Text)).Concat(r.Notes.Select(E)))).Append("</td></tr>");
+                b.Append($"<tr><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{StatusText(r.Status)}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
+                 .Append(string.Join("<br>", r.Errors.Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count > 20 ? [$"Et {r.Errors.Count - 20} autres"] : []).Concat(r.Notes.Select(E)))).Append("</td></tr>");
             b.Append("</table>");
         }
+        var cpu = results.Where(r => r.Cpu != null || r.Errors.Any(e => e.Fault != null)).TakeLast(10).Reverse().ToList();
+        if (cpu.Count > 0) b.Append("<h2>Détail des tests du processeur</h2>");
+        foreach (var r in cpu) CpuText.Html(b, r);
         b.Append("<h2>Configuration</h2><table>");
         foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
         b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");

@@ -1,20 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 CreepySaumon
 
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics.X86;
 using Microsoft.Win32.SafeHandles;
 
 namespace Saumon;
 
-public sealed record CoreInfo(int Index, bool Performance, ushort Group, ulong Mask)
+/// Cœur physique vu par Windows. Index sert à la grille et au test mémoire ; seul le couple groupe + bit local désigne un processeur logique.
+public sealed record CoreInfo(int Index, byte Efficiency, ushort Group, ulong Mask)
 {
-    /// Premier processeur logique du cœur.
-    public int FirstCpu => Group * 64 + System.Numerics.BitOperations.TrailingZeroCount(Mask);
-    public string Label => $"Cœur {Index} ({(Performance ? "P" : "E")}, CPU {FirstCpu})";
+    /// Vide sur un processeur homogène, « P » ou « E » sur un hybride Intel à deux classes, sinon « classe n » telle que Windows la donne.
+    public string Class { get; init; } = "";
+    public string Label => Class == "" ? $"Cœur {Index}" : $"Cœur {Index} ({Class})";
+    public string Short => Class is "P" or "E" ? Class + Index : Class == "" ? $"{Index}" : $"{Index} c{Efficiency}";
+
+    /// Processeurs logiques du cœur, dans l'ordre des bits du masque (qui peut être troué).
+    public List<CpuTarget> Targets()
+    {
+        var l = new List<CpuTarget>();
+        for (ulong m = Mask; m != 0; m &= m - 1) l.Add(new CpuTarget(this, System.Numerics.BitOperations.TrailingZeroCount(m), l.Count));
+        return l;
+    }
+}
+
+/// Processeur logique précis : bit local dans le groupe Windows, rang parmi les frères SMT du cœur.
+public sealed record CpuTarget(CoreInfo Core, int Logical, int Rank)
+{
+    public string Label => $"{Core.Label}, CPU {Logical}" + (Core.Group > 0 ? $" du groupe {Core.Group}" : "");
+    public string Id => $"{Core.Group}:{Logical}";
 }
 
 public static unsafe partial class Native
 {
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessorNumber { public ushort Group; public byte Number, Reserved; }
+
     [StructLayout(LayoutKind.Sequential)]
     struct GROUP_AFFINITY { public ulong Mask; public ushort Group, R0, R1, R2; }
 
@@ -27,6 +49,8 @@ public static unsafe partial class Native
 
     [LibraryImport("kernel32", SetLastError = true)] private static partial int SetThreadGroupAffinity(nint thread, GROUP_AFFINITY* a, nint prev);
     [LibraryImport("kernel32")] private static partial nint GetCurrentThread();
+    [LibraryImport("kernel32")] private static partial void GetCurrentProcessorNumberEx(ProcessorNumber* n);
+    [LibraryImport("winmm", EntryPoint = "timeBeginPeriod")] public static partial uint TimerPeriod(uint ms);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GetLogicalProcessorInformationEx(int rel, byte* buf, uint* len);
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GlobalMemoryStatusEx(MEMORYSTATUSEX* m);
     [LibraryImport("kernel32", SetLastError = true)] public static partial void* VirtualAlloc(void* addr, nuint size, uint type, uint protect);
@@ -49,30 +73,57 @@ public static unsafe partial class Native
     public static bool Pin(CoreInfo core, bool firstThreadOnly)
         => Pin(core.Group, firstThreadOnly ? core.Mask & (~core.Mask + 1) : core.Mask);
 
-    public static bool Pin(ushort group, ulong mask)
+    public static bool Pin(ushort group, ulong mask) => TryPin(group, mask) == 0;
+
+    /// 0 si Windows accepte le placement du fil courant, sinon le code d'erreur Win32.
+    public static int TryPin(ushort group, ulong mask)
     {
         var a = new GROUP_AFFINITY { Group = group, Mask = mask };
-        return SetThreadGroupAffinity(GetCurrentThread(), &a, 0) != 0;
+        return SetThreadGroupAffinity(GetCurrentThread(), &a, 0) != 0 ? 0 : Math.Max(1, Marshal.GetLastPInvokeError());
     }
 
-    /// Cœurs physiques, avec distinction P / E sur les processeurs hybrides.
+    /// Processeur logique qui exécute réellement le fil courant.
+    public static (ushort Group, int Logical) CurrentProcessor()
+    {
+        ProcessorNumber n;
+        GetCurrentProcessorNumberEx(&n);
+        return (n.Group, n.Number);
+    }
+
+    /// Cœurs physiques, avec leur classe d'efficacité sur les processeurs hétérogènes.
     public static List<CoreInfo> Cores()
     {
         uint len = 0;
         GetLogicalProcessorInformationEx(0, null, &len);
         var buf = new byte[len];
-        var raw = new List<(byte eff, ushort group, ulong mask)>();
         fixed (byte* p = buf)
-        {
             if (GetLogicalProcessorInformationEx(0, p, &len) == 0) throw new System.ComponentModel.Win32Exception();
-            for (uint o = 0; o < len; o += *(uint*)(p + o + 4))
-            {
-                var ga = (GROUP_AFFINITY*)(p + o + 32);
-                raw.Add((p[o + 9], ga->Group, ga->Mask));
-            }
+        // Bit « hybride » d'Intel : sans lui, rien ne justifie d'appeler P et E deux classes d'efficacité.
+        bool hybrid = X86Base.CpuId(0, 0).Eax >= 7 && X86Base.CpuId(0, 0).Ebx == 0x756E6547 && (X86Base.CpuId(7, 0).Edx >> 15 & 1) != 0;
+        return ParseCores(buf.AsSpan(0, (int)len), hybrid);
+    }
+
+    /// Lit une liste SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX de relations « cœur ». Refuse toute donnée incohérente.
+    public static List<CoreInfo> ParseCores(ReadOnlySpan<byte> b, bool hybrid)
+    {
+        var raw = new List<(byte Eff, ushort Group, ulong Mask)>();
+        var used = new Dictionary<ushort, ulong>();
+        while (b.Length > 0)
+        {
+            int size = b.Length >= 48 ? BinaryPrimitives.ReadInt32LittleEndian(b[4..]) : 0;
+            if (size < 48 || size > b.Length || BinaryPrimitives.ReadInt32LittleEndian(b) != 0 || BinaryPrimitives.ReadUInt16LittleEndian(b[30..]) != 1)
+                throw new InvalidDataException("Windows décrit les cœurs du processeur de façon incohérente.");
+            ulong mask = BinaryPrimitives.ReadUInt64LittleEndian(b[32..]);
+            ushort group = BinaryPrimitives.ReadUInt16LittleEndian(b[40..]);
+            if (mask == 0 || (used.GetValueOrDefault(group) & mask) != 0) throw new InvalidDataException("Windows décrit un cœur sans processeur logique, ou deux fois le même.");
+            used[group] = used.GetValueOrDefault(group) | mask;
+            raw.Add((b[9], group, mask));
+            b = b[size..];
         }
-        byte max = raw.Max(r => r.eff);
-        return raw.Select((r, i) => new CoreInfo(i, r.eff == max, r.group, r.mask)).ToList();
+        if (raw.Count == 0) throw new InvalidDataException("Windows ne décrit aucun cœur de processeur.");
+        var classes = raw.Select(r => r.Eff).Distinct().Order().ToList();
+        string Name(byte eff) => classes.Count == 1 ? "" : classes.Count == 2 && hybrid ? (eff == classes[1] ? "P" : "E") : $"classe {eff}";
+        return raw.Select((r, i) => new CoreInfo(i, r.Eff, r.Group, r.Mask) { Class = Name(r.Eff) }).ToList();
     }
 
     public sealed record DiskId(int Number, string Model, string Firmware, int BusType, string Serial);
