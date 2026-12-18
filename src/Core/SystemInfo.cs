@@ -30,6 +30,9 @@ public sealed class SystemInfo
     public string Ram { get; private set; } = "";
     public List<string> Gpus { get; private set; } = [];
     public List<DiskInfo> Disks { get; set; } = [];
+    /// Cartes vues par le processus d'inventaire OpenCL et DXGI ; null tant qu'il n'a pas répondu.
+    public List<GpuDevice>? GpuCards { get; set; }
+    public string GpuNote { get; set; } = "";
     public string Windows { get; private set; } = "";
     public bool IsAdmin { get; private set; }
 
@@ -91,28 +94,38 @@ public sealed class SystemInfo
     }
 }
 
-/// Mesures en direct des cartes NVIDIA (nvidia-smi est installé avec le pilote).
-public sealed record GpuInfo(string Name, int TemperatureC, double Watts, int Mhz, int LoadPct, ulong FreeBytes)
+/// Mesures en direct des cartes NVIDIA (nvidia-smi est installé avec le pilote). Une valeur absente, illisible ou ambiguë reste nulle : jamais 0 par substitution.
+public sealed record GpuInfo(string Name, string Id, int? TemperatureC, double? Watts, int? Mhz, int? LoadPct, ulong? FreeBytes)
 {
-    public static GpuInfo? Read(string? name = null)
+    /// target : repère local de la carte voulue (UUID haché) ; null pour la première. Toute l'opération est bornée dans le temps.
+    public static GpuInfo? Read(string? target = null, int timeoutMs = 4000)
     {
+        string exe = Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe");
+        if (!File.Exists(exe)) return null;
         try
         {
-            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe"),
-                "--query-gpu=name,temperature.gpu,power.draw,clocks.gr,utilization.gpu,memory.free --format=csv,noheader,nounits")
+            var psi = new ProcessStartInfo(exe, "--query-gpu=uuid,name,temperature.gpu,power.draw,clocks.gr,utilization.gpu,memory.free --format=csv,noheader,nounits")
             { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
             using var p = Process.Start(psi)!;
-            string text = p.StandardOutput.ReadToEnd();
-            if (!p.WaitForExit(5000)) return null;
-            foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var f = line.Split(',', StringSplitOptions.TrimEntries);
-                if (f.Length < 6 || name != null && f[0] != name) continue;
-                double N(int i) => double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
-                return new GpuInfo(f[0], (int)N(1), N(2), (int)N(3), (int)N(4), (ulong)N(5) << 20);
-            }
+            var read = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(timeoutMs)) { try { p.Kill(true); } catch (InvalidOperationException) { } return null; }
+            return read.Wait(1000) ? Parse(read.Result, target) : null;
         }
-        catch (System.ComponentModel.Win32Exception) { } // pas de carte NVIDIA
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException) { return null; } // pas de carte NVIDIA, ou outil inutilisable
+    }
+
+    public static GpuInfo? Parse(string text, string? target)
+    {
+        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = line.Split(',', StringSplitOptions.TrimEntries);
+            if (f.Length < 7 || !f[0].StartsWith("GPU-", StringComparison.OrdinalIgnoreCase)) continue;
+            string id = GpuDevice.Digest("u", f[0][4..].Replace("-", "").ToUpperInvariant());
+            if (target != null && id != target) continue;
+            double? N(int i) => double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) && v >= 0 ? v : null;
+            // 0 °C ou plus de 150 °C : relevé impossible, donc inconnu, jamais affiché comme une mesure.
+            return new GpuInfo(f[1], id, N(2) is > 0 and < 150 ? (int?)N(2) : null, N(3), (int?)N(4), (int?)N(5), N(6) is { } mb ? (ulong)mb << 20 : null);
+        }
         return null;
     }
 }

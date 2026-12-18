@@ -13,7 +13,12 @@ public sealed record TestError(string Key, string Text, int Core = -1)
 {
     /// Preuve détaillée d'un écart de calcul du processeur ; absente des anciens fichiers et des autres tests.
     public CpuFault? Fault { get; set; }
+    /// Preuve détaillée d'un écart d'une carte graphique ; absente des anciens fichiers.
+    public GpuFault? Gpu { get; set; }
 }
+
+/// Mesures relevées pendant un test graphique, pour la carte réellement testée. Null : indisponible, jamais zéro par substitution.
+public sealed record GpuSensors(int Samples, string Source, int? MaxTempC, double? MaxWatts, int? MinMhz, int? MaxMhz, int? MaxLoad);
 
 public sealed class TestResult
 {
@@ -35,6 +40,11 @@ public sealed class TestResult
     public CpuSummary? Cpu { get; set; }
     /// Incidents relevés par Windows pendant le test. Ils gardent leur gravité : ce ne sont pas des écarts de calcul.
     public List<HwEvent>? Windows { get; set; }
+
+    // Champs ajoutés en 0.1.2. Absents : test d'une version précédente, couverture inconnue.
+    /// Un bilan par carte testée par ce processus (une seule pour un test de carte, plusieurs pour l'alimentation).
+    public List<GpuSummary>? Gpus { get; set; }
+    public GpuSensors? Sensors { get; set; }
 
     [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }

@@ -50,12 +50,15 @@ public static class Report
             b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
             foreach (var r in Enumerable.Reverse(results))
                 b.Append($"<tr><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{StatusText(r.Status)}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
-                 .Append(string.Join("<br>", r.Errors.Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count > 20 ? [$"Et {r.Errors.Count - 20} autres"] : []).Concat(r.Notes.Select(E)))).Append("</td></tr>");
+                 .Append(string.Join("<br>", r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [$"Et {r.Errors.Count(e => e.Gpu == null) - 20} autres"] : []).Concat(r.Notes.Select(E)))).Append("</td></tr>");
             b.Append("</table>");
         }
         var cpu = results.Where(r => r.Cpu != null || r.Errors.Any(e => e.Fault != null)).TakeLast(10).Reverse().ToList();
         if (cpu.Count > 0) b.Append("<h2>Détail des tests du processeur</h2>");
         foreach (var r in cpu) CpuText.Html(b, r);
+        var gpu = results.Where(r => r.Gpus != null || r.Errors.Any(e => e.Gpu != null)).TakeLast(10).Reverse().ToList();
+        if (gpu.Count > 0) b.Append("<h2>Détail des tests des cartes graphiques</h2>");
+        foreach (var r in gpu) GpuText.Html(b, r);
         b.Append("<h2>Configuration</h2><table>");
         foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
         b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");
@@ -71,7 +74,12 @@ public static class Report
             ("Carte mère", $"{s.Board}, BIOS {s.Bios}"),
             ("Windows", s.Windows),
         };
-        l.AddRange(s.Gpus.Select(g => ("Carte graphique", g)));
+        if (s.GpuCards is { Count: > 0 } cards)
+            l.AddRange(cards.Select(c => ("Carte graphique", c.Available
+                ? $"{c.Name} ({c.Kind}), pilote {GpuText.Clean(c.Driver, 80)}, {(c.GlobalBytes > 0 ? GpuText.Size(c.GlobalBytes) : "mémoire inconnue")}, {c.OpenCl}, repère {c.Id}" + (c.Reliable ? "" : $" ; {c.IdentityNote}")
+                : $"{c.Name} : non testable. {c.Reason}")));
+        else l.AddRange(s.Gpus.Select(g => ("Carte graphique", g)));
+        if (s.GpuNote != "") l.Add(("Détection des cartes graphiques", GpuText.Clean(s.GpuNote)));
         l.AddRange(s.Disks.Select(d => ("Disque " + d.Number, $"{d.Title}, {d.Size / 1e9:F0} Go, micrologiciel {d.Firmware}" +
             (d.Nvme is { } n ? $", {n.TemperatureC} °C, usure {n.UsedPct} %, {n.MediaErrors} erreur d'intégrité, {n.UnsafeShutdowns} coupures brutales" : ""))));
         return l;

@@ -75,7 +75,23 @@ public sealed class Diagnosis
             d.Components.Add(c);
             return c;
         }
-        var cpu = Add("cpu", "Processeur"); var ram = Add("ram", "Mémoire vive"); var gpu = Add("gpu", "Carte graphique");
+        var cards = sys.GpuCards ?? [];
+        var cpu = Add("cpu", "Processeur"); var ram = Add("ram", "Mémoire vive"); var gpu = Add("gpu", cards.Count == 0 ? "Carte graphique" : "Système graphique (toutes cartes)");
+        // Une fiche par carte : un succès sur l'une ne vaut rien pour l'autre. Une carte vue seulement par Windows reste visible, avec la raison.
+        var usable = cards.Where(c => c.Available).ToList();
+        var cardReports = new List<ComponentReport>();
+        foreach (var card in cards)
+        {
+            var cr = Add(card.Key, card.Available ? TestDef.CardTitle(card, usable) : $"Carte graphique · {card.Name}");
+            if (!card.Available) cr.Next = card.Reason;
+            cardReports.Add(cr);
+        }
+        foreach (var key in results.SelectMany(r => r.Errors.Select(e => e.Key).Append(r.Key)).Where(k => k.StartsWith("gpu:", StringComparison.Ordinal)).Distinct().ToList())
+            if (d.Components.All(c => c.Key != key))
+            {
+                string name = results.SelectMany(r => r.Gpus ?? []).FirstOrDefault(g => g.Target.Key == key)?.Target.Name ?? "inconnue";
+                cardReports.Add(Add(key, $"Carte graphique · {name} (non détectée actuellement)"));
+            }
         foreach (var disk in sys.Disks) Add(disk.Key, "Disque " + disk.Title);
         var power = Add("power", "Alimentation et carte mère");
         var soft = Add("software", "Pilotes et logiciels");
@@ -89,18 +105,25 @@ public sealed class Diagnosis
         {
             string when = $"{r.Start:dd/MM HH:mm}";
             if (r.Cpu is { Simulated: true } or { Mode: "replay" }) continue; // simulation ou rejeu : jamais un signe de santé
-            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection).GroupBy(e => e.Key))
+            if (r.Gpus?.Any(g => g.Simulated || g.Mode == "replay") == true) continue;
+            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection).GroupBy(e => e.Key))
                 if (Get(g.Key) is { } c && Counts(c, r.Start))
                 {
-                    long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count()) : g.Count();
-                    bool proof = g.Any(e => e.Fault != null); // un écart de calcul reste une preuve, même si le test plante ensuite
+                    bool card = g.Key.StartsWith("gpu:", StringComparison.Ordinal);
+                    long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count())
+                        : card ? Math.Max(g.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == g.Key).Sum(x => x.Faults) ?? 0) : g.Count();
+                    bool proof = g.Any(e => e.Fault != null || e.Gpu != null); // un écart vérifié reste une preuve, même si le test plante ensuite
                     c.Evidence.Add(new(r.Status == TestStatus.Crashed && !proof ? 5 : 10,
-                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : g.First().Text)}", r.Start));
+                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null && !card ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : proof && card ? GpuText.Conclusion(r) : g.First().Text)}", r.Start));
                 }
+            // Référence du processeur contredite par lui-même pendant un test de carte : signe contre le processeur, la carte n'est pas en cause.
+            if (r.Gpus?.Sum(g => g.CpuDisagreements) is > 0 and var disagree && Counts(cpu, r.Start))
+                cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe d'un processeur ou d'une mémoire vive instable", r.Start));
             if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
             if (r.Status == TestStatus.PcCrash)
                 own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} »", r.Start.AddSeconds(r.Seconds)));
-            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true }) passes.Add(r);
+            // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
+            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && Earned(r) > 0) passes.Add(r);
         }
         var ramErrors = results.Where(r => r.Id == "ram" && Counts(ram, r.Start) && Counts(cpu, r.Start)).SelectMany(r => r.Errors.Select(e => (r.Start, e))).Where(x => x.e.Key == "ram" && x.e.Core >= 0).ToList();
         if (ramErrors.Count >= 5 && ramErrors.Select(x => x.e.Core).Distinct().Count() == 1)
@@ -140,7 +163,30 @@ public sealed class Diagnosis
         }
 
         // 4. Les tests réussis depuis chaque signe l'atténuent ou le lèvent.
-        foreach (var c in d.Components.Where(c => c != soft)) Judge(c, passes.Where(p => p.Key == c.Key).ToList(), now);
+        foreach (var c in d.Components.Where(c => c != soft && c != gpu))
+        {
+            var own = passes.Where(p => p.Key == c.Key).ToList();
+            // Identité non garantie : les sessions ne se cumulent pas, seule la meilleure compte.
+            if (c.Key.StartsWith("gpu:n", StringComparison.Ordinal)) Judge(c, own, now, since => own.Where(p => After(p, since)).Select(Earned).DefaultIfEmpty(0).Max() / 60);
+            else Judge(c, own, now);
+        }
+        // Système graphique : ses signes ne désignent aucune carte. Seuls les tests de toutes les cartes présentes les atténuent, et jamais plus que la moins testée.
+        var legacy = passes.Where(p => p.Key == "gpu").ToList();
+        var testable = cardReports.Where(c => usable.Any(u => u.Key == c.Key)).ToList();
+        double CardMinutes(ComponentReport c, DateTime since) => c.Key.StartsWith("gpu:n", StringComparison.Ordinal)
+            ? passes.Where(p => p.Key == c.Key && After(p, since)).Select(Earned).DefaultIfEmpty(0).Max() / 60
+            : passes.Where(p => p.Key == c.Key && After(p, since)).Sum(Earned) / 60;
+        Judge(gpu, legacy, now, since => legacy.Where(p => After(p, since)).Sum(Earned) / 60 + (testable.Count == 0 ? 0 : testable.Min(c => CardMinutes(c, since))));
+        if (legacy.Count > 0 && cards.Count > 0) gpu.Passed.Add("Tests d'une version précédente : couverture inconnue, attribués à aucune carte précise");
+        DateTime? lastGlobal = gpu.Evidence.Where(e => e.Last != null).Select(e => e.Last).Max();
+        foreach (var c in cardReports.Where(c => results.Any(r => r.Key == c.Key)))
+        {
+            var since = new[] { c.Evidence.Where(e => e.Last != null).Select(e => e.Last).Max(), lastGlobal, c.Repaired }.Max() ?? DateTime.MinValue;
+            var mine = passes.Where(p => p.Key == c.Key && After(p, since)).ToList();
+            string profiles = mine.Count == 0 ? "aucun profil terminé" : "profils terminés : " + string.Join(", ", mine.GroupBy(p => p.Profile ?? "?").Select(g => g.Count() > 1 ? $"{g.Key} ×{g.Count()}" : g.Key));
+            c.Passed.Add($"Depuis le dernier incident pertinent : {Duration(mine.Sum(Earned))} validées, plus longue session complète {Duration(mine.Select(Earned).DefaultIfEmpty(0).Max())}, {profiles}");
+            if (c.Key.StartsWith("gpu:n", StringComparison.Ordinal)) c.Passed.Add("Identité de la carte non garantie : ses tests ne se cumulent pas d'une session à l'autre");
+        }
 
         // Mémoire et processeur innocentés : les écrans bleus qui les accusaient restent à expliquer.
         var shared = cpu.Evidence.Where(e => e.Crashes).ToList();
@@ -157,6 +203,7 @@ public sealed class Diagnosis
                 c.Advice.AddRange(Core.Advice.For(c, sys));
         if (soft.Evidence.Count == 0) d.Components.Remove(soft);
         else if (soft.Verdict == Verdict.Untested) soft.Verdict = Verdict.Clean;
+        if (cards.Count > 0 && gpu.Evidence.Count == 0 && legacy.Count == 0) d.Components.Remove(gpu);
 
         var order = d.Components.OrderByDescending(c => c.Verdict).ThenByDescending(c => c.Score).ToList();
         d.Components.Clear();
@@ -174,13 +221,16 @@ public sealed class Diagnosis
         return d;
     }
 
+    /// Passage postérieur à une date ; sans date de référence, tous comptent (y compris un résultat sans date).
+    static bool After(TestResult p, DateTime since) => since == DateTime.MinValue || p.Start > since;
+
     /// Secondes acquises par un test réussi. Les anciens fichiers ne donnent que la durée écoulée, à quelques secondes de la durée prévue.
     static double Earned(TestResult r) => r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
 
-    static void Judge(ComponentReport c, List<TestResult> passes, DateTime now)
+    static void Judge(ComponentReport c, List<TestResult> passes, DateTime now, Func<DateTime, double>? minutes = null)
     {
         var need = Needs(c.Key);
-        double Minutes(DateTime since) => passes.Where(p => p.Start > since).Sum(Earned) / 60 + 1e-6; // arrondi binaire seulement
+        double Minutes(DateTime since) => (minutes?.Invoke(since) ?? passes.Where(p => After(p, since)).Sum(Earned) / 60) + 1e-6; // arrondi binaire seulement
         double missing = 0;
         for (int i = 0; i < c.Evidence.Count; i++)
         {
@@ -205,8 +255,8 @@ public sealed class Diagnosis
         c.Evidence.Sort((a, b) => b.Effective != a.Effective ? b.Effective - a.Effective : b.Weight - a.Weight);
 
         int max = c.Evidence.Count == 0 ? 0 : c.Evidence.Max(e => e.Effective);
-        double total = passes.Sum(Earned) / 60 + 1e-6;
-        c.Verdict = max >= 10 ? Verdict.Faulty : max >= 2 ? Verdict.Suspect : max == 1 ? Verdict.Watch : passes.Count > 0 ? Verdict.Clean : Verdict.Untested;
+        double total = Minutes(DateTime.MinValue);
+        c.Verdict = max >= 10 ? Verdict.Faulty : max >= 2 ? Verdict.Suspect : max == 1 ? Verdict.Watch : total > 1e-5 ? Verdict.Clean : Verdict.Untested;
         c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
         foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add("Non testable directement : déduit des écrans bleus");

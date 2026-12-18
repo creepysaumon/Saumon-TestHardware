@@ -49,7 +49,7 @@ public sealed record Advice(string Text, params Fix[] Fixes)
                 break;
 
             case "gpu":
-                yield return new("Testez longuement la carte graphique.", Test("gpu", "Lancer le test approfondi (30 min)"));
+                yield return new(c.Key == "gpu" ? "Testez longuement chaque carte graphique : un incident de Windows ne dit pas laquelle est en cause." : "Testez longuement cette carte graphique.", Test(c.Key, c.Key == "gpu" ? "Tester toutes les cartes (30 min chacune)" : "Lancer le test étendu (30 min)"));
                 string names = string.Join(" ", sys.Gpus);
                 string url = names.Contains("NVIDIA") ? "https://www.nvidia.com/fr-fr/drivers/"
                     : names.Contains("AMD") || names.Contains("Radeon") ? "https://www.amd.com/fr/support/download/drivers.html"

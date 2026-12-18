@@ -9,7 +9,7 @@ Application Windows qui cherche les composants instables d'un PC. Elle croise de
 |---|---|
 | Processeur | Neuf familles de calculs, cœur par cœur puis ensemble, avec échanges, à-coups et retour au calme |
 | Mémoire vive | Six motifs et leurs inverses, sur 80 % de la mémoire libre (4 Go laissés à Windows) |
-| Carte graphique | Transferts PCIe, mémoire vidéo, calcul intensif (OpenCL) |
+| Cartes graphiques | Une carte après l'autre : transferts, mémoire de la carte, calculs vérifiés par le processeur, alternances de charge (OpenCL) |
 | Disques | Fichier temporaire écrit sans cache, relu et comparé ; blocages de plus de 3 s signalés |
 | Alimentation, carte mère | Processeur, carte graphique et mémoire ensemble |
 
@@ -54,6 +54,49 @@ comparé à une valeur connue ou à ses données d'origine. `tools/vecteurs.pl` 
 Une erreur située sur un cœur ne désigne pas toujours ce cœur : la mémoire, l'alimentation ou les réglages du BIOS peuvent donner le même effet.
 Un calcul refait avec succès n'efface pas l'erreur : il montre qu'elle est intermittente.
 
+## Test de la carte graphique
+
+Chaque carte est testée à part, l'une après l'autre : un succès sur une carte ne vaut rien pour une autre. Au-dessus des lignes
+« Carte graphique », une liste choisit **la carte** (ou toutes) et une autre **la durée par carte**, sans toucher aux autres tests.
+« Selon le profil » donne 1, 8 ou 30 min selon le choix général. Avec « Toutes », la durée totale affichée est le nombre de cartes
+multiplié par cette durée. Une carte que Windows voit mais qu'OpenCL ne voit pas reste listée, avec la raison.
+
+| Phase | Rapide, 1 min | Standard, 8 min | Étendu, 30 min | Approfondi, 60 min |
+|---|---|---|---|---|
+| Contrôles connus et calibrage | 4 s | 12 s | 20 s | 30 s |
+| Transferts hôte ↔ carte | 8 s | 48 s | 150 s | 300 s |
+| Mémoire de la carte | 18 s | 150 s | 600 s | 1200 s |
+| Calcul vérifié soutenu | 14 s | 120 s | 450 s | 900 s |
+| Calcul et mémoire ensemble | 8 s | 84 s | 300 s | 600 s |
+| Alternances de charge et de repos | 5 s | 48 s | 210 s | 420 s |
+| Contrôle final | 3 s | 18 s | 70 s | 150 s |
+
+Ce qui est vérifié :
+
+- **Transferts** : de 1 octet à 64 Mio, à des décalages variés, entourés de sentinelles, puis copies entre deux zones de la carte.
+  Sur une carte intégrée, on parle d'« échanges hôte ↔ GPU » : rien n'y désigne un bus PCIe.
+- **Mémoire** : la quantité visée part du budget que Windows accorde au processus, moins une marge ; sinon le test est prudent
+  (la moitié de la mémoire annoncée, présentée comme un plafond, pas comme une mesure). Une carte à mémoire partagée est aussi
+  bornée par la mémoire vive libre. Motifs : adresse et graine, aléatoire, adresse, 0/1, damier, bit mobile, bandes, parcours permuté,
+  chacun suivi de son inverse ; une partie est relue par le processeur avant le contrôle de la carte.
+- **Calculs** : entiers, FP32 (fma scalaire et vectorielle, produit puis somme séparés), matrices en mémoire locale, FP64 si la carte
+  l'a, charge soutenue. Chaque résultat est comparé à une valeur calculée par le processeur. Cette valeur est calculée deux fois, avec une autre répartition entre les cœurs : si le processeur se contredit, la valeur trouvée deux fois est gardée et c'est compté contre le processeur, jamais contre la carte. Cinq exécutions identiques sur la carte
+  ne servent qu'à mesurer la répétabilité : si elles sont d'accord entre elles mais pas avec le processeur, c'est un écart.
+- `tools/vecteurs-gpu.pl` recalcule les valeurs connues des motifs et des calculs sans le code de l'application.
+
+**Lire le résultat**
+
+- **Réussi** : le plan complet de ce profil a tourné sans écart. Seul ce cas compte pour l'état de santé de cette carte, de la durée prévue.
+- **Écarts relevés** : chaque preuve donne la carte, la phase, l'instant, le motif ou le calcul, l'attendu, le lu, le XOR et la commande
+  pour le rejouer. Les boutons « Refaire ce motif », « Refaire ce calcul » et « Copier la commande » sont dans l'historique.
+  Un rejeu se fait dans une nouvelle allocation : il ne garantit pas les mêmes cellules et n'efface rien.
+- **Non concluant** : arrêt, phase incomplète, mémoire introuvable, compilation refusée, carte bloquée, ou réinitialisation du pilote.
+  Une réinitialisation du pilote sans résultat faux est un **incident** : elle est signalée telle quelle, sans inventer d'erreur de calcul.
+
+Un décalage dans la mémoire de la carte ne désigne ni une adresse physique stable, ni une puce : le test ne localise pas une puce.
+Le test ne modifie jamais les réglages TDR, tensions, fréquences ou ventilateurs. Les mesures en direct (température, puissance,
+fréquence) ne viennent que de `nvidia-smi` pour la carte NVIDIA de même UUID ; sinon elles sont « indisponibles », jamais 0 °C.
+
 ## Comment le diagnostic évolue
 
 Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le lèvent ; un nouvel incident remet le compteur à zéro.
@@ -62,12 +105,13 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 |---|---|---|
 | Processeur | 12 min | 60 min |
 | Mémoire vive | 12 min | 90 min |
-| Carte graphique | 8 min | 30 min |
+| Chaque carte graphique | 8 min | 30 min |
 | Disque | 3 min | 24 min |
 | Alimentation, carte mère | 6 min | 30 min |
 
 - Les durées se cumulent. Un test arrêté en route, même une seconde avant la fin, ne compte pas.
 - Le test « Alimentation » ne compte que pour l'alimentation, même s'il fait travailler le processeur.
+- Les cartes graphiques se comptent chacune à part ; le « système graphique » (signes de Windows qui ne désignent aucune carte) ne s'atténue jamais plus que la carte la moins testée ; les tests de la version 0.1.1, sans carte précise, ne comptent que pour lui. Une carte sans UUID matériel a une identité non garantie : ses sessions ne se cumulent pas.
 - Une erreur constatée en test ne s'efface jamais entièrement : le composant reste à surveiller jusqu'à sa réparation.
 - Un signe de plus de 30 jours sans récidive ne rend plus suspect, seulement à surveiller.
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
@@ -83,7 +127,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 
 ## Vérifier
 
-- `--selftest` contrôle le diagnostic et le test du processeur, avec des processeurs et une horloge simulés. Aucune charge longue.
+- `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
 - `--report fichier.html` écrit le rapport sans ouvrir l'interface.
@@ -104,6 +148,25 @@ Exemple de rejeu :
 
 ```powershell
 .\Saumon-TestHardware.exe --worker cpu mode=replay group=0 logical=6 kernel=int64-v1 path=scalaire seed=42 block=17 seconds=12 standalone
+```
+
+Options du test de carte graphique (`--worker gpu`) :
+
+| Option | Effet |
+|---|---|
+| `seconds=1800` | Durée par carte ; 60, 480, 1800 et 3600 sont les profils. Toute autre durée est un essai technique, sans valeur pour la santé |
+| `device=0` ou `device=u1234abcd56` | Une seule carte : par son rang dans cette session ou par son repère local (montré dans le rapport). `device=all` : toutes, l'une après l'autre |
+| `mode=list` | Liste les cartes vues, avec la raison de celles qui ne sont pas testables |
+| `mode=burn` | Charge de calcul seule, comme dans le test de l'alimentation : ni grande réservation de mémoire, ni crédit de santé |
+| `maxmb=2048` | Plafond de mémoire de la carte, en Mio : essai technique |
+| `seed=42` | Données choisies, pour les retrouver à l'identique |
+| `inject` ou `inject=memory,transfer,int,fp32,gold,burn` | Modifie réellement des données en cours de test ; chaque modification doit être retrouvée, sinon le test est non concluant |
+| `mode=replay …` | Refait un motif, un transfert ou un calcul (20 s dans la commande générée, 120 s au plus). La commande complète figure dans le rapport |
+
+Exemple : essai court et borné de la première carte, avec erreurs volontaires.
+
+```powershell
+.\Saumon-TestHardware.exe --worker gpu device=0 seconds=12 maxmb=1024 inject=all standalone
 ```
 
 ## Limites

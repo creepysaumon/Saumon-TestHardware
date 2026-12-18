@@ -23,6 +23,8 @@ public partial class MainWindow : Window
     List<TestDef> _plan = [];
     readonly HashSet<string> _unchecked = [];
     int? _cpuSeconds; // durée choisie pour le processeur seul, gardée pendant la session ; null suit le profil
+    int? _gpuSeconds;   // durée choisie pour chaque carte graphique ; null suit le profil (1, 8 ou 30 min)
+    string? _gpuCard;   // repère de la carte choisie ; null pour toutes
     readonly Dictionary<int, Border> _cores = [];
     readonly HashSet<int> _badCores = [];
     CancellationTokenSource? _stop;
@@ -52,7 +54,10 @@ public partial class MainWindow : Window
             Store.SaveResults(_results);
             ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
         }
+        var inventory = TestRunner.InventoryAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         _sys = await Task.Run(() => { DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
+        (_sys.GpuCards, _sys.GpuNote) = await inventory;
+        if (_gpuCard != null && _sys.GpuCards.All(c => c.Id != _gpuCard)) _gpuCard = null;
         Store.MigrateDiskKeys(_results, _sys.Disks);
         Store.MigrateWindowsErrors(_results);
         Machine.Text = string.Join("\n", new[] { _sys.Cpu, _sys.Ram, string.Join(", ", _sys.Gpus), _sys.Board }.Where(t => t != ""));
@@ -79,10 +84,12 @@ public partial class MainWindow : Window
 
     void BuildPlan()
     {
-        _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds);
+        _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard);
         TestList.Children.Clear();
+        bool gpuShown = false;
         foreach (var t in _plan)
         {
+            if (t.Key.StartsWith("gpu", StringComparison.Ordinal) && !gpuShown) { gpuShown = true; TestList.Children.Add(GpuChoices()); }
             var text = new StackPanel();
             var title = new TextBlock { Text = $"{t.Title}, {Diagnosis.Duration(t.Seconds)}", TextWrapping = TextWrapping.Wrap };
             text.Children.Add(title);
@@ -94,6 +101,7 @@ public partial class MainWindow : Window
             TestList.Children.Add(box);
             if (t.Id == "cpu") TestList.Children.Add(CpuDuration(title));
         }
+        if (!gpuShown && _sys!.GpuCards != null) TestList.Children.Add(GpuChoices());
         UpdateTotal();
     }
 
@@ -108,11 +116,55 @@ public partial class MainWindow : Window
         box.SelectionChanged += (_, _) =>
         {
             _cpuSeconds = box.SelectedIndex <= 0 ? null : CpuPlan.Durations[box.SelectedIndex - 1];
-            _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds);
+            _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard);
             title.Text = $"{_plan.First(t => t.Id == "cpu").Title}, {Diagnosis.Duration(_plan.First(t => t.Id == "cpu").Seconds)}";
             UpdateTotal();
         };
         return box;
+    }
+
+    /// Carte graphique : quelle carte (ou toutes, l'une après l'autre) et quelle durée par carte. Les cartes que Windows voit sans OpenCL restent listées avec leur raison.
+    StackPanel GpuChoices()
+    {
+        var p = new StackPanel { Margin = new Thickness(0, 4, 0, 6) };
+        var cards = _sys!.GpuCards ?? [];
+        var usable = cards.Where(c => c.Available).ToList();
+        TextBlock Note(string t) => new() { Text = t, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Res("Muted"), Margin = new Thickness(0, 2, 0, 4) };
+        if (usable.Count == 0)
+        {
+            p.Children.Add(Note("Carte graphique : aucune carte testable. " + (_sys.GpuNote != "" ? _sys.GpuNote : "OpenCL ne voit aucune carte graphique.")));
+            foreach (var c in cards) p.Children.Add(Note($"{c.Name} : {c.Reason}"));
+            return p;
+        }
+        var which = new ComboBox { Margin = new Thickness(0, 0, 0, 4), HorizontalAlignment = HorizontalAlignment.Stretch };
+        System.Windows.Automation.AutomationProperties.SetName(which, "Carte graphique à tester");
+        which.Items.Add(usable.Count > 1 ? $"Toutes les cartes ({usable.Count}), l'une après l'autre" : $"{usable[0].Name}");
+        if (usable.Count > 1) foreach (var c in usable) which.Items.Add(TestDef.CardTitle(c, usable) + $" ({c.Kind})");
+        which.SelectedIndex = _gpuCard == null || usable.Count == 1 ? 0 : usable.FindIndex(c => c.Id == _gpuCard) + 1;
+        which.IsEnabled = usable.Count > 1;
+        var time = new ComboBox { Margin = new Thickness(0, 0, 0, 4), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 200 };
+        System.Windows.Automation.AutomationProperties.SetName(time, "Durée du test de chaque carte graphique");
+        time.Items.Add("Selon le profil");
+        foreach (int s in TestDef.GpuDurations) time.Items.Add(GpuPlan.ProfileName(s));
+        time.SelectedIndex = _gpuSeconds is { } chosen ? Array.IndexOf(TestDef.GpuDurations, chosen) + 1 : 0;
+        void Changed()
+        {
+            _gpuCard = which.SelectedIndex <= 0 ? null : usable[which.SelectedIndex - 1].Id;
+            _gpuSeconds = time.SelectedIndex <= 0 ? null : TestDef.GpuDurations[time.SelectedIndex - 1];
+            Dispatcher.BeginInvoke(BuildPlan); // après la fin de l'événement : la liste est reconstruite
+        }
+        which.SelectionChanged += (_, _) => Changed();
+        time.SelectionChanged += (_, _) => Changed();
+        p.Children.Add(new TextBlock { Text = "Carte graphique", FontSize = 12, Foreground = Res("Muted") });
+        p.Children.Add(which);
+        p.Children.Add(new TextBlock { Text = "Durée par carte", FontSize = 12, Foreground = Res("Muted") });
+        p.Children.Add(time);
+        int n = _gpuCard == null ? usable.Count : 1;
+        int each = _plan.FirstOrDefault(t => t.Key.StartsWith("gpu:", StringComparison.Ordinal))?.Seconds ?? 0;
+        if (n > 1) p.Children.Add(Note($"{n} cartes × {Diagnosis.Duration(each)} = {Diagnosis.Duration(n * each)} au total. Chaque carte a son propre résultat."));
+        foreach (var c in cards.Where(c => !c.Available)) p.Children.Add(Note($"{c.Name} : non testable. {c.Reason}"));
+        foreach (var c in usable.Where(c => !c.Reliable)) p.Children.Add(Note($"{c.Name} : {c.IdentityNote}."));
+        return p;
     }
 
     List<TestDef> Selected => _plan.Where(t => !_unchecked.Contains(t.Id)).ToList();
@@ -150,8 +202,8 @@ public partial class MainWindow : Window
         SubHeadline.Text = "Supprimez un test s'il ne reflète pas l'état du PC, par exemple après une fausse manœuvre. Le diagnostic est recalculé aussitôt.";
         var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Name, r.Start,
                 $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}", StatusBrush(r.Status),
-                CpuText.Lines(r).Concat(r.Errors.Where(e => r.Cpu == null || e.Fault == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
-                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, CpuDetail(r))))
+                CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r))))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
                 "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
             .OrderByDescending(x => x.When).ToList();
@@ -204,6 +256,53 @@ public partial class MainWindow : Window
             p.Children.Add(new Expander { Header = "Détail par phase, famille et cœur", Content = d, Margin = new Thickness(0, 10, 0, 0) });
         }
         return p;
+    }
+
+    /// Écarts d'une carte graphique : preuve lisible, puis rejeu de 20 s et commande à copier. Puis détail des phases et familles.
+    StackPanel? GpuDetail(TestResult r)
+    {
+        var faults = r.Errors.Where(e => e.Gpu != null).Select(e => e.Gpu!).ToList();
+        if (faults.Count == 0 && r.Gpus is not { Count: > 0 }) return null;
+        var p = new StackPanel();
+        TextBlock Text(string t, double top = 4) => new() { Text = t, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0) };
+        foreach (var f in faults.Take(3))
+        {
+            foreach (var (l, i) in GpuText.Incident(f).Select((l, i) => (l, i))) p.Children.Add(Text(l, i == 0 ? 12 : 2));
+            if (f.Replay.Length == 0) { p.Children.Add(Text("Données insuffisantes pour rejouer ce cas.", 2)); continue; }
+            var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var replay = new Button { Content = f.Kind == "mémoire" ? "Refaire ce motif (20 s)" : f.Kind is "transfert" or "copie" ? "Refaire ce transfert (20 s)" : "Refaire ce calcul (20 s)", Margin = new Thickness(0, 0, 8, 4) };
+            replay.Click += async (_, _) => await ReplayGpu(f, replay);
+            var copy = new Button { Content = "Copier la commande", Margin = new Thickness(0, 0, 8, 4) };
+            copy.Click += (_, _) => { try { Clipboard.SetText(f.Command); copy.Content = "Commande copiée"; } catch (System.Runtime.InteropServices.COMException) { copy.Content = "Presse-papiers occupé, réessayez"; } };
+            row.Children.Add(replay); row.Children.Add(copy);
+            p.Children.Add(row);
+        }
+        if (faults.Count > 3) p.Children.Add(Text($"{faults.Count - 3} autres preuves sont détaillées dans le rapport."));
+        if (r.Gpus is { Count: > 0 } all)
+        {
+            var d = new StackPanel();
+            foreach (var s in all)
+            {
+                foreach (var x in s.Phases) d.Children.Add(Text($"{x.Name} : {x.State}" + (x.Detail != "" ? $" ({x.Detail})" : "") + $", {GpuText.Exact(x.Actual)} sur {GpuText.Exact(x.Planned)}" + (x.Faults > 0 ? $", {GpuText.Number(x.Faults)} écarts" : "")));
+                d.Children.Add(Text("Familles de contrôle", 12));
+                foreach (var x in s.Families) d.Children.Add(Text($"{x.Name} : {x.State}" + (x.Blocks > 0 ? $", {GpuText.Number(x.Blocks)} lots" : ""), 2));
+            }
+            p.Children.Add(new Expander { Header = "Détail par phase et par famille", Content = d, Margin = new Thickness(0, 10, 0, 0) });
+        }
+        return p;
+    }
+
+    /// Le rejeu reprend la même carte dans une nouvelle allocation ; il n'entre ni dans l'historique, ni dans le diagnostic.
+    async Task ReplayGpu(GpuFault f, Button button)
+    {
+        if (_run != null || MessageBox.Show(this, $"Refaire ce cas pendant 20 secondes sur la même carte ?\n\n{GpuText.Incident(f).First()}\n\nUne nouvelle allocation ne garantit pas les mêmes cellules. Enregistrez votre travail : une carte instable peut faire planter le pilote. Le résultat ne change pas le diagnostic.",
+            "Refaire un cas", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        var label = button.Content;
+        button.IsEnabled = StartButton.IsEnabled = false;
+        button.Content = "Rejeu en cours…";
+        try { ShowBanner(await TestRunner.ReplayAsync(f)); }
+        catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
+        finally { button.Content = label; button.IsEnabled = true; UpdateTotal(); }
     }
 
     /// Le rejeu charge un seul cœur et n'entre ni dans l'historique, ni dans le diagnostic.
@@ -284,7 +383,7 @@ public partial class MainWindow : Window
     {
         if (f.Kind == FixKind.RunTest)
         {
-            await RunTests(TestDef.Plan(_sys!, Depth.Deep).Where(t => t.Id == f.Target).ToList());
+            await RunTests(TestDef.Plan(_sys!, Depth.Deep).Where(t => t.Id == f.Target || f.Target == "gpu" && t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList());
             return;
         }
         if (f.Confirm != null && MessageBox.Show(this, f.Confirm, f.Label, MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
@@ -395,9 +494,14 @@ public partial class MainWindow : Window
 
     async Task UpdateMetrics()
     {
-        var gpu = await Task.Run(() => GpuInfo.Read());
+        string? target = _current is { } t ? TestRunner.Target(t) : null;
+        bool gpuTest = _current?.Workers.Any(w => w.Kind == "gpu") == true;
+        var gpu = gpuTest ? await Task.Run(() => GpuInfo.Read(target)) : null;
         var mem = Native.Memory();
-        Metrics.Text = $"Mémoire utilisée : {mem.Load} %" + (gpu == null ? "" : $"     Carte graphique : {gpu.TemperatureC} °C, {gpu.Watts:F0} W, {gpu.Mhz} MHz, charge {gpu.LoadPct} %");
+        static string V(object? v, string unit) => v == null ? "indisponible" : $"{v}{unit}";
+        Metrics.Text = $"Mémoire utilisée : {mem.Load} %" + (!gpuTest ? ""
+            : gpu == null ? "     Carte graphique : mesures indisponibles (aucune source fiable pour cette carte)"
+            : $"     {gpu.Name} : {V(gpu.TemperatureC, " °C")}, {V(gpu.Watts?.ToString("F0"), " W")}, {V(gpu.Mhz, " MHz")}, charge {V(gpu.LoadPct, " %")}");
     }
 
     void Stop_Click(object sender, RoutedEventArgs e)

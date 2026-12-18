@@ -14,6 +14,7 @@ public static class SelfTest
     public static int WriteReport(string path)
     {
         var sys = SystemInfo.Read();
+        (sys.GpuCards, sys.GpuNote) = TestRunner.InventoryAsync().GetAwaiter().GetResult(); // même inventaire que l'application, dans un processus séparé
         var results = Store.LoadResults();
         Store.MigrateDiskKeys(results, sys.Disks);
         Store.MigrateWindowsErrors(results);
@@ -28,10 +29,11 @@ public static class SelfTest
         return 0;
     }
 
-    public static int Run()
+    public static int Run(string only = "")
     {
         int failed = 0;
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
+        if (only == "gpu") { GpuSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
 
         var now = DateTime.Now;
         List<DiskInfo> disks = [new(0, "A", "", 0, "C", @"C:\", 2, 0, null), new(1, "B", "", 0, "D", @"D:\", 3, 0, null)];
@@ -59,7 +61,7 @@ public static class SelfTest
         Check("Même endroit du code : piste logicielle", V("software", same) == Verdict.Suspect && V("ram", same) == Verdict.Untested);
         Check("Erreur en test : constatée", V("ram", [], new TestResult { Id = "ram", Key = "ram", Status = TestStatus.Errors, Errors = [new("ram", "x")] }) == Verdict.Faulty);
         Check("Arrêt du PC en test : suspect", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.PcCrash, Start = now }) == Verdict.Suspect);
-        Check("Test réussi : aucune erreur", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok }) == Verdict.Clean);
+        Check("Test réussi : aucune erreur", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 60 }) == Verdict.Clean);
         Check("Test interrompu : pas blanchi", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Stopped }) == Verdict.Untested);
         // Historique : les tests réussis après un incident le lèvent, une rechute le ramène.
         TestResult Pass(string key, double minutes, double daysLater = 0.1) => new() { Id = key, Key = key, Status = TestStatus.Ok, Seconds = minutes * 60, Start = now.AddDays(daysLater) };
@@ -86,7 +88,12 @@ public static class SelfTest
         List<TestResult> old = [Fail("disk:1")];
         Store.MigrateDiskKeys(old, [disks[1] with { Serial = "S" }]);
         Check("Anciens résultats de disque repris", old[0].Key == "disk:S" && old[0].Errors[0].Key == "disk:S");
+        // Régressions de la 0.1.1 (écrites avant correction).
+        Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
+        var bare = new TestResult();
+        Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
         CpuSelfTest.Run(Check);
+        GpuSelfTest.Run(Check);
         Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");
         Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
         return failed == 0 ? 0 : 1;

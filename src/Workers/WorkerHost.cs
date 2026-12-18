@@ -22,6 +22,11 @@ public sealed class Msg
     public string Component { get; set; } = "";  // pour error : cpu, ram, gpu, disk
     public CpuFault? Fault { get; set; }         // pour error et replay : preuve détaillée d'un écart du processeur
     public CpuSummary? Cpu { get; set; }         // pour done : résumé unique du test processeur
+    public GpuFault? Gpu { get; set; }           // pour error : preuve détaillée d'un écart d'une carte graphique
+    public List<GpuSummary>? Gpus { get; set; }  // pour done : un bilan par carte testée
+    public List<GpuDevice>? Inventory { get; set; } // pour inventory : cartes vues
+    /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
+    public long Beat { get; set; }
 
     static readonly JsonSerializerOptions Opt = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
@@ -40,11 +45,17 @@ public sealed class WorkerContext : IDisposable
     readonly Stopwatch _sw = Stopwatch.StartNew();
     readonly Dictionary<string, string> _args = [];
     int _errors;
+    long _beat;
     volatile bool _stop;
+    double _stopAt = -1;
     const int MaxReported = 200;
 
     /// Une fois demandé, l'arrêt est définitif et réveille les attentes.
-    public bool Stop { get => _stop; set { if (value) { _stop = true; _halt.Set(); } } }
+    public bool Stop { get => _stop; set { if (value && !_stop) { Interlocked.CompareExchange(ref _stopAt, Elapsed, -1); _stop = true; _halt.Set(); } } }
+    /// Instant de la première demande d'arrêt, pour mesurer le délai de prise en compte.
+    public double? StopRequested => _stopAt >= 0 ? _stopAt : null;
+    /// Signale une opération terminée : les attentes du pilote ne font pas avancer ce compteur.
+    public void Tick() => Interlocked.Increment(ref _beat);
     public double Seconds { get; }
     /// Injection volontaire d'erreurs, pour vérifier que le test sait les voir.
     public bool Inject { get; }
@@ -87,14 +98,14 @@ public sealed class WorkerContext : IDisposable
             catch (IOException) { Stop = true; }
         }
     }
-    public void Progress() => Send(new Msg { T = "progress", P = Math.Min(1, Elapsed / Seconds) });
+    public void Progress() => Send(new Msg { T = "progress", P = Math.Min(1, Elapsed / Seconds), Beat = Interlocked.Read(ref _beat) });
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
-    public void Error(string component, string text, int core = -1, CpuFault? fault = null)
+    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null)
     {
         if (Interlocked.Increment(ref _errors) <= MaxReported)
-            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault });
+            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu });
     }
 }
 
@@ -120,13 +131,14 @@ public static class WorkerHost
 
         using var timer = new Timer(_ => ctx.Progress(), null, 250, 250);
         CpuSummary? cpu = null;
+        List<GpuSummary>? gpus = null;
         try
         {
             switch (kind)
             {
                 case "cpu": cpu = CpuTest.Run(ctx); break;
                 case "ram": MemoryTest.Run(ctx); break;
-                case "gpu": GpuTest.Run(ctx); break;
+                case "gpu": gpus = GpuTest.Run(ctx); break;
                 case "disk": DiskTest.Run(ctx); break;
                 default: throw new NotSupportedException($"Test inconnu : {kind}");
             }
@@ -137,8 +149,17 @@ public static class WorkerHost
             return ctx.Errors > 0 ? 2 : 3;
         }
         if (cpu is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = "Test processeur incomplet. " + string.Join(". ", cpu.Missing) });
-        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu });
-        return ctx.Errors > 0 ? 2 : cpu is { Complete: false } ? 3 : 0;
+        if (kind == "gpu" && ctx.Arg("mode", "full") == "list") { ctx.Send(new Msg { T = "done" }); return 0; }
+        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu, Gpus = gpus });
+        // Carte graphique : 0 seulement si chaque carte demandée a terminé son plan. Un rejeu n'est jamais un plan complet.
+        return Code(ctx.Errors, cpu, gpus);
+    }
+
+    /// 0 : plan demandé complet sans écart ; 2 : écarts détectés ; 3 : essai impossible, incohérent ou incomplet. Un rejeu terminé sans écart vaut 0.
+    public static int Code(int errors, CpuSummary? cpu, List<GpuSummary>? gpus)
+    {
+        bool gpuIncomplete = gpus != null && (gpus.Count == 0 || gpus.Any(g => g.Mode == "replay" ? g.End != GpuSummary.Done : !g.Complete));
+        return errors > 0 ? 2 : cpu is { Complete: false } || gpuIncomplete ? 3 : 0;
     }
 
     static int Refuse(string why)

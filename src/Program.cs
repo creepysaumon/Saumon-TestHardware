@@ -14,7 +14,7 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "--worker") return WorkerHost.Run(args[1], args[2..]);
-        if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run();
+        if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
         if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
 
         using var mutex = new Mutex(true, "Saumon-TestHardware-UI", out bool first);
