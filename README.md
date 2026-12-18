@@ -151,7 +151,11 @@ Ce qui est vérifié :
   bornée par la mémoire vive libre. Motifs : adresse et graine, aléatoire, adresse, 0/1, damier, bit mobile, bandes, parcours permuté,
   chacun suivi de son inverse ; une partie est relue par le processeur avant le contrôle de la carte.
 - **Calculs** : entiers, FP32 (fma scalaire et vectorielle, produit puis somme séparés), matrices en mémoire locale, FP64 si la carte
-  l'a, charge soutenue. Chaque résultat est comparé à une valeur calculée par le processeur. Cette valeur est calculée deux fois, avec une autre répartition entre les cœurs : si le processeur se contredit, la valeur trouvée deux fois est gardée et c'est compté contre le processeur, jamais contre la carte. Cinq exécutions identiques sur la carte
+  l'a, charge soutenue. Chaque résultat est comparé à une valeur calculée par le processeur. Cette valeur est calculée deux fois, avec une autre répartition entre les cœurs.
+  Si le processeur se contredit, le calcul est refait jusqu'à cinq fois de plus : une valeur n'est retenue que si elle sort 4 fois sur ces 7 calculs au plus,
+  et le calcul s'arrête dès qu'aucune valeur ne peut plus y arriver. Le résultat de la carte ne vote jamais. Le désaccord est compté contre le processeur, jamais contre la carte,
+  et le rapport dit combien de calculs ont été faits. Sans majorité possible, les comparaisons qui dépendent de cette valeur s'arrêtent : le test est non concluant, sans accuser la carte.
+  Une majorité mesure seulement la répétabilité du processeur : elle ne prouve ni que le calcul est juste, ni une panne précise. Cinq exécutions identiques sur la carte
   ne servent qu'à mesurer la répétabilité : si elles sont d'accord entre elles mais pas avec le processeur, c'est un écart.
 - `tools/vecteurs-gpu.pl` recalcule les valeurs connues des motifs et des calculs sans le code de l'application.
 
@@ -161,7 +165,8 @@ Ce qui est vérifié :
 - **Écarts relevés** : chaque preuve donne la carte, la phase, l'instant, le motif ou le calcul, l'attendu, le lu, le XOR et la commande
   pour le rejouer. Les boutons « Refaire ce motif », « Refaire ce calcul » et « Copier la commande » sont dans l'historique.
   Un rejeu se fait dans une nouvelle allocation : il ne garantit pas les mêmes cellules et n'efface rien.
-- **Non concluant** : arrêt, phase incomplète, mémoire introuvable, compilation refusée, carte bloquée, ou réinitialisation du pilote.
+- **Non concluant** : arrêt, phase incomplète, mémoire introuvable, compilation refusée, carte bloquée, référence du processeur sans majorité, ou réinitialisation du pilote.
+  Un écart vérifié avant que la référence du processeur ne devienne inutilisable reste une preuve ; le rapport dit aussi que la suite du test n'a pas été jugée.
   Une réinitialisation du pilote sans résultat faux est un **incident** : elle est signalée telle quelle, sans inventer d'erreur de calcul.
 
 Un décalage dans la mémoire de la carte ne désigne ni une adresse physique stable, ni une puce : le test ne localise pas une puce.
@@ -383,6 +388,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer
 - `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2) et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
+- Avec la variable d'environnement `SAUMON_GPU_EXAMPLE=exemple.html`, `--selftest gpu` écrit aussi un rapport d'exemple toujours identique : un écart de carte, puis une référence du processeur sans majorité.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
 - `--report fichier.html` écrit le rapport sans ouvrir l'interface ; `--help` rappelle les commandes et leurs limites.

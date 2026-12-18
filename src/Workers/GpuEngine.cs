@@ -64,8 +64,7 @@ public sealed class GpuEngine
     readonly HashSet<int> _bitPositions = [];
     readonly Dictionary<(uint, uint), uint[]> _workCache = [];
     readonly Dictionary<(uint, int, uint), ulong[]> _intCache = []; // un rejeu reprend la même graine : la référence n'est calculée qu'une fois
-    long _cpuDisagree; // calculs de référence du processeur en désaccord avec eux-mêmes
-    int _cpuNoted;
+    long _cpuDisagree; // références du processeur contestées : ses deux premiers calculs diffèrent (une seule fois par référence)
 
     long _faults, _bits, _phaseWork, _phaseFaults;
     int _ids;
@@ -163,10 +162,12 @@ public sealed class GpuEngine
     {
         double actual = Now - _phaseStart;
         bool stopped = _ctx.Stop;
+        bool badRef = !met && why == "" && !stopped && _end == GpuSummary.BadReference; // la raison est déjà dans les manques
+        if (badRef) why = "référence du processeur sans majorité, suite non jugée";
         bool longEnough = actual >= w.Seconds - Math.Max(0.5, w.Seconds * 0.02);
         string state = _phaseFaults > 0 ? GpuSummary.Wrong : met && longEnough && !stopped && why == "" ? GpuSummary.Clean : GpuSummary.Partial;
         string detail = why != "" ? why : stopped ? "arrêt demandé" : !met ? "exigences minimales non atteintes" : !longEnough ? "durée prévue non atteinte" : "";
-        if (state == GpuSummary.Wrong && (!met || stopped)) detail = "écart relevé ; " + (stopped ? "arrêt demandé" : "exigences minimales non atteintes");
+        if (state == GpuSummary.Wrong && (!met || stopped)) detail = "écart relevé ; " + (stopped ? "arrêt demandé" : badRef ? why : "exigences minimales non atteintes");
         if (!met && !stopped && why == "") _missing.Add($"{GpuPlan.PhaseName(w.Phase)} : exigences minimales non atteintes ({Shortfall(w.Phase)})");
         return new(GpuPlan.PhaseName(w.Phase), w.Seconds, actual, _phaseWork, _phaseFaults, state, detail) { };
     }
@@ -272,7 +273,7 @@ public sealed class GpuEngine
         long wrong = 0, bits = 0;
         int first = -1;
         var want = IntRef(seed, items, rounds);
-        if (Halted) return;
+        if (want == null || Halted) return; // arrêt, ou référence sans majorité : rien n'est comparé
         for (int i = 0; i < items; i++)
         {
             int b = BitOperations.PopCount(got[2 * i] ^ want[2 * i]) + BitOperations.PopCount(got[2 * i + 1] ^ want[2 * i + 1]);
@@ -283,17 +284,21 @@ public sealed class GpuEngine
         Count("Entiers (int-v1)");
         if (wrong == 0) return;
         _wrongFamily.Add("Entiers (int-v1)");
-        var (ea, em) = _ref.Int(seed, (uint)first, rounds);
-        bool accBad = got[2 * first] != ea;
-        ulong e = accBad ? ea : em, g = accBad ? got[2 * first] : got[2 * first + 1];
+        // Preuve tirée de la paire comparée (référence want, lecture got), sans recalcul : un processeur instable pourrait rendre une troisième valeur
+        // et faire paraître un XOR nul ou désigner le mauvais mot. Mot montré : l'accumulateur s'il diffère, sinon le mot mixte ; si les deux diffèrent,
+        // l'accumulateur, et le texte le signale. Les compteurs (wrong, bits) portent sur tout le lot.
+        ulong ea = want[2 * first], em = want[2 * first + 1], ga = got[2 * first], gm = got[2 * first + 1];
+        bool accBad = ga != ea, mixBad = gm != em;
+        ulong e = accBad ? ea : em, g = accBad ? ga : gm;
         var f = Fault("calcul", "int-v1 (intk)", seed);
         f.Block = first; f.Global = items; f.Expected = H64(e); f.Obtained = H64(g); f.Xor = H64(e ^ g); f.Bits = BitOperations.PopCount(e ^ g); f.Count = wrong;
         f.Replay = ReplayArgs("replay=compute", "kernel=int-v1", $"seed={seed}", $"block={rounds}");
         if (inject && first == 7 && wrong == 1) { f.Origin = CpuFault.Injection; _detected.Add("int"); }
-        Report(f, bits, $"{wrong} résultat(s) entier(s) faux sur {items}, élément {first} ({(accBad ? "accumulateur 64 bits" : "retenues et mot mixte")})");
+        Report(f, bits, $"{wrong} résultat(s) entier(s) faux sur {items}, élément {first} ({(accBad ? "accumulateur 64 bits" + (mixBad ? " ; le mot mixte diffère aussi" : "") : "retenues et mot mixte")})");
     }
 
-    ulong[] IntRef(uint seed, int items, uint rounds)
+    /// Référence des entiers, calculée deux fois. Null : arrêt pendant un arbitrage, ou référence sans majorité ; rien n'est alors mis en cache.
+    internal ulong[]? IntRef(uint seed, int items, uint rounds)
     {
         if (_intCache.TryGetValue((seed, items, rounds), out var r)) return r;
         r = new ulong[2 * items];
@@ -301,38 +306,51 @@ public sealed class GpuEngine
         for (int i = items - 1; i >= 0; i--) // deuxième calcul, en ordre inverse
         {
             var (acc, mix) = _ref.Int(seed, (uint)i, rounds);
-            if (acc == r[2 * i] && mix == r[2 * i + 1]) continue;
-            int item = i;
-            UInt128 Pack((ulong A, ulong M) x) => new(x.A, x.M);
-            if (Settle(new UInt128(r[2 * i], r[2 * i + 1]), Pack((acc, mix)), () => Pack(_ref.Int(seed, (uint)item, rounds)), $"entiers, élément {i}") is { } v) (r[2 * i], r[2 * i + 1]) = ((ulong)(v >> 64), (ulong)v);
-            else return r;
+            if (acc == r[2 * i] && mix == r[2 * i + 1]) continue; // chemin rapide : les deux calculs concordent, rien de plus
+            if (!SettleInt(r, i, new UInt128(acc, mix), seed, rounds)) return null;
         }
         if (_intCache.Count > 16) _intCache.Clear();
         return _intCache[(seed, items, rounds)] = r;
     }
 
-    /// Deux calculs du processeur diffèrent : jusqu'à 5 calculs de plus, jusqu'à ce qu'une valeur sorte deux fois. Sans majorité, la référence est inutilisable :
-    /// le test s'arrête, non concluant, sans mettre la carte en cause.
-    T? Settle<T>(T first, T second, Func<T> compute, string where) where T : struct, IEquatable<T>
+    /// Les deux mots d'un élément forment une seule valeur de 128 bits : un vote séparé par moitié pourrait composer une paire jamais produite.
+    bool SettleInt(ulong[] r, int i, UInt128 second, uint seed, uint rounds)
     {
-        _cpuDisagree++;
-        var seen = new List<T> { first, second };
-        for (int k = 0; k < 5; k++)
-        {
-            var v = compute();
-            if (seen.Any(s => s.Equals(v))) { NoteCpu(where, true); return v; }
-            seen.Add(v);
-        }
-        NoteCpu(where, false);
-        _end = GpuSummary.BadReference;
-        _halted = true;
-        _missing.Add($"Le processeur ne redonne jamais deux fois le même résultat pour la référence ({where}) : la suite ne peut pas être jugée. La carte n'est pas mise en cause.");
-        return null;
+        var v = new UInt128(r[2 * i], r[2 * i + 1]);
+        if (!Settle(ref v, second, () => { var (a, m) = _ref.Int(seed, (uint)i, rounds); return new UInt128(a, m); }, $"entiers, élément {i}")) return false;
+        (r[2 * i], r[2 * i + 1]) = ((ulong)(v >> 64), (ulong)v);
+        return true;
     }
 
-    void NoteCpu(string where, bool settled)
+    const int CpuNotes = 5; // désaccords résolus détaillés un par un ; au-delà, un total
+    int _cpuSettled;
+
+    /// Deux calculs du processeur diffèrent : arbitrage commun (CpuVote), un seul désaccord compté pour cette référence.
+    /// Majorité : la valeur est gardée et un avertissement le dit. Arrêt demandé : rien n'est conclu. Majorité impossible : la référence est inutilisable,
+    /// les comparaisons qui en dépendent s'arrêtent et le test est non concluant, sans mettre la carte en cause.
+    bool Settle<T>(ref T value, T second, Func<T> again, string what) where T : unmanaged, IEquatable<T>
     {
-        if (_cpuNoted++ == 0) _limits.Add($"Le processeur a donné deux résultats différents pour un même calcul de référence ({where}){(settled ? " ; la valeur trouvée deux fois a été gardée" : "")}. La carte n'est pas en cause pour ce calcul. Signe possible d'un processeur ou d'une mémoire vive instable : faites le test du processeur");
+        var o = CpuVote.Decide(value, second, again, () => Halted);
+        if (o.Decision == CpuVote.Decision.Agreed) return true;
+        _cpuDisagree++;
+        switch (o.Decision)
+        {
+            case CpuVote.Decision.Majority:
+                value = o.Value;
+                if (++_cpuSettled <= CpuNotes)
+                    _limits.Add($"La référence CPU a varié ({what}). Une même valeur a été obtenue {o.Score} fois en {o.Evaluations} calculs. Le test se poursuit avec cette valeur. " +
+                        "La carte n'est pas en cause pour ce calcul. Une instabilité du processeur ou de la mémoire vive est possible, sans être démontrée : le test du processeur peut la confirmer ou l'écarter");
+                return true;
+            case CpuVote.Decision.Stopped:
+                _limits.Add($"La référence CPU a varié ({what}) : l'arrêt demandé a interrompu l'arbitrage après {o.Evaluations} calculs. Rien n'est conclu pour ce calcul");
+                return false;
+            default:
+                _end = GpuSummary.BadReference;
+                _halted = true;
+                _missing.Add($"La référence CPU a varié sans majorité possible ({what}) : la même valeur a été obtenue {o.Score} fois au mieux en {o.Evaluations} calculs, il en faut {CpuVote.Needed} sur {CpuVote.Max}. " +
+                    "Les comparaisons qui en dépendent sont arrêtées et la suite du test n'est pas jugée. La carte n'est pas mise en cause. Une instabilité du processeur ou de la mémoire vive est possible, sans être démontrée.");
+                return false;
+        }
     }
 
     uint[] FloatInputs(uint seed, int count, bool denormals)
@@ -489,8 +507,9 @@ public sealed class GpuEngine
     // ---------------------------------------------------------------- Charge soutenue
 
     /// Référence de la charge soutenue, calculée deux fois avec une autre répartition des voies entre les fils. Un processeur instable peut se tromper :
-    /// une seule valeur fausse ferait accuser la carte sur toute une manche. Désaccord : recalcul jusqu'à une majorité, compté comme un signe contre le processeur.
-    uint[] WorkRef(uint iters, uint seed)
+    /// une seule valeur fausse ferait accuser la carte sur toute une manche. Désaccord sur une voie : arbitrage de cette voie, compté comme un signe contre le processeur.
+    /// Null : arrêt pendant un arbitrage, ou voie sans majorité ; rien n'est alors mis en cache.
+    internal uint[]? WorkRef(uint iters, uint seed)
     {
         if (_workCache.TryGetValue((iters, seed), out var r)) return r;
         r = new uint[1024];
@@ -499,12 +518,13 @@ public sealed class GpuEngine
         Parallel.For(0, 1024, po, l => r[l] = _ref.Work((uint)l, iters, seed));
         Parallel.For(0, 1024, po, i => { int l = (i + 517) & 1023; again[l] = _ref.Work((uint)l, iters, seed); });
         for (int l = 0; l < 1024; l++)
-            if (r[l] != again[l] && Settle(r[l], again[l], () => _ref.Work((uint)l, iters, seed), $"charge soutenue, voie {l}") is { } v) r[l] = v;
-            else if (r[l] != again[l]) return r; // sans majorité : la référence est déclarée inutilisable par Settle
+            if (r[l] != again[l] && !SettleWork(r, l, again[l], iters, seed)) return null;
         if (_workCache.Count > 64) _workCache.Clear();
         _workCache[(iters, seed)] = r;
         return r;
     }
+
+    bool SettleWork(uint[] r, int l, uint second, uint iters, uint seed) => Settle(ref r[l], second, () => _ref.Work((uint)l, iters, seed), $"charge soutenue, voie {l}");
 
     /// Nouvelle graine : cinq exécutions sur la carte, comparées une à une à la référence du processeur. La charge compare ensuite à cette référence.
     void Round(uint seed)
@@ -512,7 +532,7 @@ public sealed class GpuEngine
         _gold ??= Need(5 * 1024 * 4, "la référence de calcul");
         _goldRef ??= Need(1024 * 4, "la référence de calcul");
         var cpu = WorkRef(_iters, seed);
-        if (Halted) return; // référence sans majorité : rien n'est comparé
+        if (cpu == null || Halted) return; // arrêt, ou référence sans majorité : rien n'est comparé
         _dev.Gold(_gold, _iters, seed);
         bool inject = Inject("gold");
         if (inject)
@@ -1316,6 +1336,7 @@ public sealed class GpuEngine
         s.Technical = _plan.Technical || s.Mode == "replay" || _o.MaxBytes < long.MaxValue;
         s.Simulated = _o.Inject.Count > 0;
         s.CpuDisagreements = _cpuDisagree;
+        if (_cpuSettled > CpuNotes) _limits.Add($"{_cpuSettled - CpuNotes} autre(s) référence(s) CPU ont varié puis ont été arbitrées de la même façon (4 fois la même valeur sur 7 calculs au plus)");
         if (_maxGap > MaxGap) _missing.Add($"La carte est restée {_maxGap:0} s sans terminer aucune opération : ce temps n'a rien vérifié (pilote bloqué ou carte saturée)");
         if (_ctx.Stop && _end == "") _end = GpuSummary.Stopped;
         foreach (var f in _o.Inject.Where(f => !_executed.Contains(f))) _missing.Add($"Injection « {f} » prévue mais non exécutée : le scénario n'est pas concluant");

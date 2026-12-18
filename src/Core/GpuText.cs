@@ -65,6 +65,7 @@ public static class GpuText
                     : "Un aller-retour ne dit pas dans quel sens l'altération s'est produite : cela seul ne prouve pas une panne du bus de la carte. ");
             else b.Append("Le calcul a été comparé à un résultat obtenu par le processeur. L'élément désigné est logique : il ne désigne pas une unité physique de la carte. ");
             if (r.Status is TestStatus.Crashed or TestStatus.PcCrash || s?.End is GpuSummary.Lost) b.Append("L'observation reste valable même si le test s'est arrêté ensuite. ");
+            if (s?.End == GpuSummary.BadReference) b.Append("Ensuite, la référence calculée par le processeur a varié sans majorité : la suite du test n'a pas pu être jugée, le test est incomplet. ");
             b.Append("Aucun temps de validation n'a été ajouté.");
             return b.ToString();
         }

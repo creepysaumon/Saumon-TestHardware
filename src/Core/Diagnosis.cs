@@ -199,7 +199,7 @@ public sealed class Diagnosis
                 cpu.Evidence.Add(new(2, $"Pendant le test « {r.Name} » du {when}, le calcul de contrôle fait par le processeur et la mémoire s'est contredit : les écarts relevés ne sont pas attribués au disque et les résultats qui en dépendent sont suspendus", r.Start) { Solidity = "Piste à vérifier" });
             // Référence du processeur contredite par lui-même pendant un test de carte : signe contre le processeur, la carte n'est pas en cause.
             if (r.Gpus?.Sum(g => g.CpuDisagreements) is > 0 and var disagree && Counts(cpu, r.Start))
-                cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe d'un processeur ou d'une mémoire vive instable", r.Start));
+                cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe possible d'un processeur ou d'une mémoire vive instable, à confirmer par le test du processeur", r.Start));
             // Parcours carte mère : résumé par chemin, hypothèses vérifiables, aucun crédit à un composant.
             if (r.Board is { Simulated: false } bs && Counts(platform, r.Start))
             {
