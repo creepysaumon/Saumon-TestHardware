@@ -204,13 +204,18 @@ public partial class MainWindow : Window
         int tests = results.Count;
         SubHeadline.Text = (_diag.History.Readable ? $"D'après l'historique de Windows sur {HistoryDays} jours" : "L'historique de Windows est illisible")
             + (tests == 0 ? ", aucun test effectué pour l'instant." : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}.");
+        if (!_showHistory && _diag.Incidents.Count > 0) SubHeadline.Text += $" {Report.Counts(_diag)}.";
         ReportButton.IsEnabled = HistoryButton.IsEnabled = true;
         HistoryButton.Content = _showHistory ? "Retour au diagnostic" : $"Historique des tests ({tests})";
         ClearButton.Visibility = _showHistory && tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateTotal();
         Cards.Children.Clear();
         if (_showHistory) ShowHistory();
-        else foreach (var c in _diag.Components) Cards.Children.Add(Card(c));
+        else
+        {
+            foreach (var i in _diag.Cascades) Cards.Children.Add(IncidentCard(i));
+            foreach (var c in _diag.Components) Cards.Children.Add(Card(c));
+        }
     }
 
     async void History_Click(object sender, RoutedEventArgs e) { _showHistory = !_showHistory; await Diagnose(); }
@@ -414,6 +419,37 @@ public partial class MainWindow : Window
         await Diagnose();
     }
 
+    /// Encadré d'un incident : chronologie, ce qu'on sait, à vérifier en premier, pourquoi ce rapprochement, preuves repliées.
+    /// Mêmes textes que le rapport (IncidentText) : la fenêtre ne refait aucun classement.
+    Border IncidentCard(Incident i)
+    {
+        var body = new StackPanel();
+        TextBlock Text(string t, double top = 4, string brush = "Ink", bool bold = false) => new()
+        { Text = t, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0), Foreground = Res(brush), FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal };
+        string Name(string key) => _diag?.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
+        body.Children.Add(new TextBlock { Text = IncidentText.Title(i), FontWeight = FontWeights.SemiBold, FontSize = 16, TextWrapping = TextWrapping.Wrap, Foreground = VerdictBrush(i.HasProof ? Verdict.Faulty : Verdict.Suspect) });
+        body.Children.Add(Text($"Le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} · solidité de l'attribution : {i.Attribution}", 2, "Muted"));
+        foreach (var l in IncidentText.Timeline(i)) body.Children.Add(Text("• " + l, 4));
+        body.Children.Add(Text("Ce qu'on sait", 12, bold: true));
+        foreach (var l in IncidentText.Known(i, _diag?.Coverage ?? "", Name)) body.Children.Add(Text(l));
+        var checks = IncidentText.Checks(i).ToList();
+        if (checks.Count > 0)
+        {
+            body.Children.Add(Text("À vérifier en premier", 12, bold: true));
+            foreach (var (l, n) in checks.Select((l, n) => (l, n))) body.Children.Add(Text($"{n + 1}. {l}"));
+        }
+        body.Children.Add(new Expander { Header = "Pourquoi ces événements sont-ils rapprochés ?", Margin = new Thickness(0, 10, 0, 0), Content = Lines(IncidentText.Why(i)) });
+        body.Children.Add(new Expander { Header = "Voir les preuves", Margin = new Thickness(0, 6, 0, 0), Content = Lines(IncidentText.Proofs(i)) });
+        return new Border { Background = Res("Panel"), BorderBrush = Res("Line"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 14), Margin = new Thickness(0, 0, 0, 10), Child = body };
+
+        StackPanel Lines(IEnumerable<string> lines)
+        {
+            var p = new StackPanel();
+            foreach (var l in lines) p.Children.Add(Text(l, 4, "Muted"));
+            return p;
+        }
+    }
+
     Border Card(ComponentReport c)
     {
         var body = new StackPanel();
@@ -424,7 +460,7 @@ public partial class MainWindow : Window
         head.Children.Add(new TextBlock { Text = c.Title, FontWeight = FontWeights.SemiBold, FontSize = 16, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(head);
         void Line(string t, Brush b) => body.Children.Add(new TextBlock { Text = t, TextWrapping = TextWrapping.Wrap, Foreground = b, Margin = new Thickness(0, 4, 0, 0) });
-        foreach (var e in c.Evidence.Take(6)) Line(e.Relief == "" ? e.Text : $"{e.Text}\n{e.Relief}", Res(e.Effective == 0 ? "Muted" : "Ink"));
+        foreach (var e in c.Evidence.Take(6)) Line(e.Relief == "" ? e.Display : $"{e.Display}\n{e.Relief}", Res(e.Effective == 0 ? "Muted" : "Ink"));
         if (c.Evidence.Count > 6) Line($"Et {c.Evidence.Count - 6} autres signes, détaillés dans le rapport.", Res("Muted"));
         foreach (var p in c.Passed.TakeLast(3)) Line(p, Res("Muted"));
         if (c.Next != "") Line(c.Next, Res("Accent"));
@@ -503,6 +539,8 @@ public partial class MainWindow : Window
         var runner = new TestRunner(_sys!.Disks);
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
+        string? halted = null;
+        runner.Halted += why => { halted = why; Dispatcher.BeginInvoke(() => AddLog(why)); };
         var token = _stop.Token;
         var results = _results;
         _run = Task.Run(() => runner.RunAsync(tests, results, token));
@@ -512,6 +550,7 @@ public partial class MainWindow : Window
         _showHistory = false;
         await Diagnose();
         SetRunning(false);
+        if (halted != null) ShowBanner(halted);
     }
 
     void SetRunning(bool on)

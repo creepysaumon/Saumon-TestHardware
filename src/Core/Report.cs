@@ -18,7 +18,11 @@ public static class Report
         _ => "Interrompu",
     };
 
-    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results)
+    /// Comptes séparés : incidents, comparaisons fausses vérifiées, sessions de test indépendantes.
+    public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {Diagnosis.Plural((int)Math.Min(d.FalseComparisons, int.MaxValue), "comparaison fausse vérifiée", "comparaisons fausses vérifiées")} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
+
+    /// demo : rapport de démonstration, sur données fictives, marqué comme tel en tête de page.
+    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null)
     {
         var b = new StringBuilder();
         static string E(string s) => WebUtility.HtmlEncode(s);
@@ -31,14 +35,31 @@ public static class Report
             .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}
             </style></head><body>
             """);
+        if (demo != null) b.Append($"<p class=i><b>Démonstration</b> · {E(demo)} Données fictives : aucun matériel réel n'est décrit.</p>");
         b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.</p>");
         if (d.ResetAt is { } reset) b.Append($"<p><b>Période active depuis le {reset:dd/MM/yyyy à HH:mm}</b> (réinitialisation des alertes matérielles). {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")} : consultables, sans effet sur ce diagnostic. Les problèmes encore signalés par les composants restent affichés.</p>");
         if (d.PeriodWarning != "") b.Append($"<p class=i>{E(d.PeriodWarning)}</p>");
+        // Incidents : observations rapprochées, mêmes textes que la fenêtre (IncidentText), tout échappé.
+        var cascades = d.Cascades.ToList();
+        if (cascades.Count > 0)
+        {
+            string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
+            b.Append("<h2>Incidents</h2>").Append($"<p class=m>{E(Counts(d))}</p>");
+            foreach (var i in cascades)
+            {
+                b.Append($"<section><h3>{E(IncidentText.Title(i))}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm}</h3><p class=m>Solidité de l'attribution : {E(i.Attribution)}</p><ul>");
+                foreach (var l in IncidentText.Timeline(i)) b.Append($"<li>{E(l)}</li>");
+                b.Append("</ul><h4>Ce qu'on sait</h4><ul>").Append(string.Concat(IncidentText.Known(i, d.Coverage, Name).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
+                b.Append("<h4>À vérifier en premier</h4><ol>").Append(string.Concat(IncidentText.Checks(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ol>");
+                b.Append("<h4>Pourquoi ces événements sont-ils rapprochés ?</h4><ul>").Append(string.Concat(IncidentText.Why(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
+                b.Append("<details><summary>Voir les preuves</summary><ul>").Append(string.Concat(IncidentText.Proofs(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ul></details></section>");
+            }
+        }
         b.Append("<h2>Composants</h2>");
         foreach (var c in d.Components)
         {
             b.Append($"<section><h3>{E(c.Title)} : <span class='v {c.Verdict}'>{c.VerdictText}</span></h3><ul>");
-            foreach (var e in c.Evidence) b.Append($"<li{(e.Effective == 0 ? " class=m" : "")}>{E(e.Text)}{(e.Relief == "" ? "" : $" <i>({E(e.Relief)})</i>")}</li>");
+            foreach (var e in c.Evidence) b.Append($"<li{(e.Effective == 0 ? " class=m" : "")}>{E(e.Display)}{(e.Relief == "" ? "" : $" <i>({E(e.Relief)})</i>")}</li>");
             foreach (var p in c.Passed) b.Append($"<li class=m>{E(p)}</li>");
             b.Append("</ul>");
             if (c.Next != "") b.Append($"<p>{E(c.Next)}</p>");

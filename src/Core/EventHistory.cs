@@ -12,7 +12,18 @@ namespace Saumon.Core;
 public sealed record RawEvent(DateTime Time, string Provider, int Id, int Level, string[] Values, Dictionary<string, string> Named, long Record = 0);
 
 /// Signe relevé. Weight : 1 = à noter, 2 = suspect, 3 = fortement suspect. Record vaut 0 si le numéro est inconnu.
-public sealed record HwEvent(DateTime Time, string Key, int Weight, string Text, long Record = 0);
+public sealed record HwEvent(DateTime Time, string Key, int Weight, string Text, long Record = 0)
+{
+    // Champs ajoutés en 0.1.3, absents des anciennes copies : identité limitée, rapprochement prudent.
+    /// Source et numéro de l'événement Windows : meilleure identité qu'un numéro d'enregistrement seul, réutilisable après effacement du journal.
+    public string? Provider { get; init; }
+    public int Code { get; init; }
+    /// Disques possibles quand l'événement ne désigne qu'un port partagé : aucun n'est accusé seul.
+    public string[]? Candidates { get; init; }
+}
+
+/// Redémarrage noté par Windows (Kernel-Power 41), avec ou sans code d'écran bleu : sert à rapprocher ce qui vient d'un même redémarrage.
+public sealed record Restart(DateTime Time, long Record, uint BugCheck, bool Button);
 
 public sealed record BugCheck(DateTime Time, uint Code, ulong[] Args, string? Module);
 
@@ -20,8 +31,9 @@ public sealed class EventHistory
 {
     public List<HwEvent> Events { get; } = [];
     public List<BugCheck> BugChecks { get; } = [];
+    public List<Restart> Restarts { get; } = [];
     public bool Readable { get; set; } = true;
-    public DateTime Since { get; private set; }
+    public DateTime Since { get; internal set; }
 
     static readonly string[] Providers =
     [
@@ -66,7 +78,8 @@ public sealed class EventHistory
     public static EventHistory Classify(IEnumerable<RawEvent> raw, List<DiskInfo> disks)
     {
         var h = new EventHistory();
-        string? DiskByPort(RawEvent e) => Find(e, @"RaidPort(\d+)") is { } n ? disks.FirstOrDefault(d => d.ScsiPort == int.Parse(n))?.Key : null;
+        // Un port partagé par plusieurs disques ne désigne aucun d'eux : l'événement reste « à localiser », avec ses candidats.
+        List<DiskInfo> OnPort(RawEvent e) => Find(e, @"RaidPort(\d+)") is { } n ? disks.Where(d => d.ScsiPort == int.Parse(n)).ToList() : [];
         string? DiskByNumber(RawEvent e) => Find(e, @"Harddisk(\d+)") is { } n ? disks.FirstOrDefault(d => d.Number == int.Parse(n))?.Key : null;
         string? DiskByLetter(RawEvent e) => Find(e, @"^\\?\\?\??\\?([A-Z]):") is { } l ? disks.FirstOrDefault(d => d.Letters.Contains(l[0]))?.Key : null;
 
@@ -75,20 +88,29 @@ public sealed class EventHistory
         {
             if (e.Record != 0 && !read.Add((e.Record, e.Time))) continue; // même enregistrement lu deux fois
             if (e.Level is < 1 or > 3) continue; // WHEA écrit aussi des messages purement informatifs
-            void Add(string? key, int weight, string text) { if (key != null) h.Events.Add(new HwEvent(e.Time, key, weight, text, e.Record)); }
+            void Add(string? key, int weight, string text, string[]? candidates = null) { if (key != null) h.Events.Add(new HwEvent(e.Time, key, weight, text, e.Record) { Provider = e.Provider, Code = e.Id, Candidates = candidates }); }
+            void Port(int weight, string text)
+            {
+                var on = OnPort(e);
+                if (on.Count == 1) Add(on[0].Key, weight, text);
+                else if (on.Count > 1) Add("platform", 2, $"{text} : ce contrôleur dessert {on.Count} disques ({string.Join(", ", on.Select(d => d.Title))}), impossible de savoir lequel", [.. on.Select(d => d.Key)]);
+            }
             switch (e.Provider, e.Id)
             {
                 case ("Microsoft-Windows-WHEA-Logger", 18 or 20): Add("cpu", 3, $"Erreur matérielle fatale signalée par le processeur{Apic(e)} (WHEA {e.Id})"); break;
                 case ("Microsoft-Windows-WHEA-Logger", 19): Add("cpu", 3, $"Erreur interne corrigée par le processeur{Apic(e)} (WHEA 19)"); break;
                 case ("Microsoft-Windows-WHEA-Logger", 46 or 47): Add("ram", 3, $"Erreur de mémoire signalée par le matériel (WHEA {e.Id})"); break;
-                case ("Microsoft-Windows-WHEA-Logger", 17): Add("power", 2, "Erreur de bus PCI Express corrigée (WHEA 17)"); break;
-                case ("Microsoft-Windows-WHEA-Logger", 1): Add("power", 3, "Erreur matérielle fatale d'origine non précisée (WHEA 1)"); break;
+                // Erreur corrigée d'une liaison PCI Express : elle désigne un lien, pas l'alimentation. Chaque périphérique reste à part.
+                case ("Microsoft-Windows-WHEA-Logger", 17): Add("platform", 1, $"Erreur PCI Express corrigée (WHEA 17){Device(e)} : liaison entre la carte mère et un périphérique, sans désigner l'alimentation"); break;
+                case ("Microsoft-Windows-WHEA-Logger", 1): Add("platform", 3, "Erreur matérielle fatale d'origine non précisée (WHEA 1)"); break;
 
                 case ("Microsoft-Windows-Kernel-Power", 41):
+                    h.Restarts.Add(new Restart(e.Time, e.Record, (uint)Number(e, "BugcheckCode"), Number(e, "PowerButtonTimestamp") != 0));
                     if (Number(e, "BugcheckCode") != 0) break; // compté comme écran bleu
                     if (Number(e, "SleepInProgress") != 0) Add("power", 1, "Arrêt brutal pendant une mise en veille");
                     else if (Number(e, "PowerButtonTimestamp") != 0) Add("power", 1, "Arrêt forcé au bouton (PC figé ?)");
-                    else Add("power", 2, "Arrêt ou redémarrage brutal sans écran bleu");
+                    // Seul, il ne désigne pas l'alimentation : coupure de courant, PC figé, alimentation ou carte mère restent possibles.
+                    else Add("power", 1, AbruptText);
                     break;
 
                 case ("Microsoft-Windows-WER-SystemErrorReporting", 1001):
@@ -112,8 +134,8 @@ public sealed class EventHistory
                 case ("disk", 51): Add(DiskByNumber(e), 2, "Échec d'une écriture ou lecture de pagination (disk 51)"); break;
                 case ("disk", 52): Add(DiskByNumber(e), 3, "Panne prochaine annoncée par le disque (disk 52)"); break;
                 case ("disk", 153 or 154): Add(DiskByNumber(e), 2, $"Opération disque relancée ou perdue (disk {e.Id})"); break;
-                case ("stornvme" or "storahci" or "iaStorAC" or "iaStorVD", 129): Add(DiskByPort(e), 3, $"Le disque ne répondait plus, Windows l'a réinitialisé ({e.Provider} 129)"); break;
-                case ("stornvme" or "storahci" or "iaStorAC" or "iaStorVD", 11): Add(DiskByPort(e), 3, $"Erreur du contrôleur du disque ({e.Provider} 11)"); break;
+                case ("stornvme" or "storahci" or "iaStorAC" or "iaStorVD", 129): Port(3, $"Le disque ne répondait plus, Windows l'a réinitialisé ({e.Provider} 129)"); break;
+                case ("stornvme" or "storahci" or "iaStorAC" or "iaStorVD", 11): Port(3, $"Erreur du contrôleur du disque ({e.Provider} 11)"); break;
                 case ("Ntfs" or "Microsoft-Windows-Ntfs", 50 or 140): Add(DiskByLetter(e), 2, $"Écriture différée échouée, données perdues (Ntfs {e.Id})"); break;
                 case ("Ntfs" or "Microsoft-Windows-Ntfs", 55): Add(DiskByLetter(e), 2, "Système de fichiers endommagé (Ntfs 55)"); break;
             }
@@ -127,8 +149,22 @@ public sealed class EventHistory
         return h;
     }
 
+    public const string AbruptText = "Arrêt ou redémarrage brutal sans écran bleu, cause indéterminée";
+
+    /// Copies gardées avec les tests par les versions 0.1.0 à 0.1.2 : ramenées aux règles actuelles (mêmes textes, écrits par l'application elle-même).
+    public static HwEvent Normalize(HwEvent e) => (e.Key, e.Text) switch
+    {
+        ("power", "Arrêt ou redémarrage brutal sans écran bleu") => e with { Weight = 1, Text = AbruptText, Provider = e.Provider ?? "Microsoft-Windows-Kernel-Power", Code = 41 },
+        ("power", "Erreur de bus PCI Express corrigée (WHEA 17)") => e with { Key = "platform", Weight = 1, Text = "Erreur PCI Express corrigée (WHEA 17) : liaison entre la carte mère et un périphérique, sans désigner l'alimentation" },
+        ("power", "Erreur matérielle fatale d'origine non précisée (WHEA 1)") => e with { Key = "platform" },
+        _ => e,
+    };
+
     static string? Find(RawEvent e, string pattern) =>
         e.Values.Select(v => Regex.Match(v, pattern)).FirstOrDefault(m => m.Success)?.Groups[1].Value;
     static long Number(RawEvent e, string name) => e.Named.TryGetValue(name, out var v) && long.TryParse(v, out var n) ? n : 0;
+    /// Fabricant et modèle PCI du périphérique (VEN_xxxx&DEV_xxxx), jamais le chemin d'instance complet.
+    static string Device(RawEvent e) => e.Named.Values.Concat(e.Values).Select(v => Regex.Match(v, @"VEN_([0-9A-Fa-f]{4})&DEV_([0-9A-Fa-f]{4})")).FirstOrDefault(m => m.Success) is { } m
+        ? $", périphérique {m.Groups[1].Value.ToUpperInvariant()}:{m.Groups[2].Value.ToUpperInvariant()}" : "";
     static string Apic(RawEvent e) => e.Named.TryGetValue("ApicId", out var v) ? $", APIC {v}" : "";
 }

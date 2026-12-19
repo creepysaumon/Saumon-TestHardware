@@ -18,22 +18,22 @@ public sealed record DiskInfo(int Number, string Model, string Firmware, long Si
 
 public sealed class SystemInfo
 {
-    public string Cpu { get; private set; } = "";
+    public string Cpu { get; internal set; } = "";
     public int CpuFamily { get; private set; }
     public int CpuModel { get; private set; }
     public uint Microcode { get; private set; }
     public int BaseMhz { get; private set; }
     public List<CoreInfo> Cores { get; private set; } = [];
-    public string Board { get; private set; } = "";
-    public string Bios { get; private set; } = "";
+    public string Board { get; internal set; } = "";
+    public string Bios { get; internal set; } = "";
     public ulong RamBytes { get; private set; }
-    public string Ram { get; private set; } = "";
+    public string Ram { get; internal set; } = "";
     public List<string> Gpus { get; private set; } = [];
     public List<DiskInfo> Disks { get; set; } = [];
     /// Cartes vues par le processus d'inventaire OpenCL et DXGI ; null tant qu'il n'a pas répondu.
     public List<GpuDevice>? GpuCards { get; set; }
     public string GpuNote { get; set; } = "";
-    public string Windows { get; private set; } = "";
+    public string Windows { get; internal set; } = "";
     public bool IsAdmin { get; private set; }
 
     public static SystemInfo Read()

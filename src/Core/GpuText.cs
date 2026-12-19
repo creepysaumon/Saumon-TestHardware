@@ -58,7 +58,7 @@ public static class GpuText
             string diff = f.Bits == 1 ? "une différence de 1 bit" : $"une différence de {f.Bits} bits";
             b.Append(n > 1 ? $"{Number(n)} comparaisons fausses ont été relevées. La première : {diff} {Where(f)}. " : $"{(b.Length > 0 ? diff : char.ToUpper(diff[0], Fr) + diff[1..])} a été observée {Where(f)}. ");
             if (f.Kind == "mémoire" && s != null)
-                b.Append($"Le contrôle a porté sur {Size(s.Memory.DistinctBytes)} de mémoire logique distincte" + (s.Target.GlobalBytes > 0 ? $". La carte expose {Size(s.Target.GlobalBytes)}" : "") + ". Le test ne permet pas de localiser une puce physique. ");
+                b.Append($"Le contrôle a porté sur {Size(s.Memory.DistinctBytes)} de mémoire logique distincte" + (s.Target.GlobalBytes > 0 ? $". La carte expose {Size(s.Target.GlobalBytes)}" : "") + ". Le test ne permet pas de localiser une puce physique. " + (s.Target.Shared == true ? "Sur une carte intégrée, cette mémoire est la mémoire vive partagée avec le processeur : l'écart peut venir de la mémoire vive, de la carte ou du pilote, pas d'une mémoire vidéo dédiée. " : ""));
             else if (f.Kind is "transfert" or "copie")
                 b.Append(s?.Target.Shared == true
                     ? "Sur une carte intégrée, ces échanges passent par la mémoire partagée avec le processeur : l'écart peut venir de la carte, de la mémoire vive ou du pilote. "
