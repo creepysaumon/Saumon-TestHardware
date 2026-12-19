@@ -28,6 +28,10 @@ public sealed class ComponentReport
     /// Ce qu'il manque pour lever les soupçons.
     public string Next { get; set; } = "";
     public DateTime? Repaired { get; set; }
+    /// Réinitialisation globale qui s'applique à ce composant (heure locale), si elle est plus récente que sa réparation.
+    public DateTime? Reset { get; set; }
+    /// Limite effective : la plus récente de la réinitialisation globale et de la réparation. Ce qui la précède ne compte plus.
+    public DateTime? Since => Reset is { } r && (Repaired is not { } p || Period.ToUtc(r) >= Period.ToUtc(p)) ? r : Repaired;
     public int Score => Evidence.Sum(e => e.Effective);
 
     public string VerdictText => Verdict switch
@@ -36,7 +40,7 @@ public sealed class ComponentReport
         Verdict.Suspect => "Suspect",
         Verdict.Watch => "À surveiller",
         Verdict.Clean => Proven ? "Sain d'après les tests" : "Aucune erreur trouvée",
-        _ => "Pas encore testé",
+        _ => Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
     };
 }
 
@@ -46,6 +50,12 @@ public sealed class Diagnosis
     public List<ComponentReport> Components { get; } = [];
     public string Headline { get; private set; } = "";
     public EventHistory History { get; private init; } = new();
+    /// Début de la période active (heure locale), ou null sans réinitialisation appliquée.
+    public DateTime? ResetAt { get; private set; }
+    /// Signes et tests antérieurs à la réinitialisation : archivés, consultables, sans effet sur le diagnostic actif.
+    public int Archived { get; private set; }
+    /// Fichier des réinitialisations illisible, d'une version future ou daté après l'heure actuelle : dit à l'utilisateur.
+    public string PeriodWarning { get; private set; } = "";
 
     /// Codes d'écran bleu produits par des données ou instructions corrompues : mémoire, processeur ou pilote.
     static readonly HashSet<uint> Corruption = [0x0A, 0x19, 0x1A, 0x1E, 0x3B, 0x3D, 0x4E, 0x50, 0x7E, 0x7F, 0x8E, 0xBE, 0xC2, 0xC5, 0xD1, 0xFC, 0x109, 0x139, 0x154, 0x20001];
@@ -64,14 +74,17 @@ public sealed class Diagnosis
         _ => null, // les pilotes ne se testent pas directement
     };
 
-    public static Diagnosis Build(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime>? repairs = null, DateTime? at = null)
+    /// period : réinitialisation globale des alertes matérielles. Elle ne touche pas « Pilotes et logiciels », dont les alertes autonomes restent.
+    public static Diagnosis Build(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime>? repairs = null, DateTime? at = null, Period? period = null)
     {
         var now = at ?? DateTime.Now;
         repairs ??= [];
-        var d = new Diagnosis { History = history };
+        period ??= Period.Empty;
+        DateTime? reset = period.StartUtc?.ToLocalTime();
+        var d = new Diagnosis { History = history, ResetAt = reset, PeriodWarning = period.Warning };
         ComponentReport Add(string key, string title)
         {
-            var c = new ComponentReport { Key = key, Title = title, Repaired = repairs.TryGetValue(key, out var t) ? t : null };
+            var c = new ComponentReport { Key = key, Title = title, Repaired = repairs.TryGetValue(key, out var t) ? t : null, Reset = key == "software" ? null : reset };
             d.Components.Add(c);
             return c;
         }
@@ -96,8 +109,12 @@ public sealed class Diagnosis
         var power = Add("power", "Alimentation et carte mère");
         var soft = Add("software", "Pilotes et logiciels");
         ComponentReport? Get(string key) => d.Components.FirstOrDefault(c => c.Key == key);
-        // Ce qui précède une réparation ne concerne plus le composant actuel.
-        static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Repaired == null || t > c.Repaired);
+        // Ce qui précède une réparation ou la réinitialisation ne concerne plus le diagnostic actif. Comparaison en UTC : changement d'heure sans effet.
+        static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Since is not { } s || Period.ToUtc(t) > Period.ToUtc(s));
+        // Éléments archivés par la seule réinitialisation globale, pour l'annoncer (jamais pour un verdict).
+        d.Archived = period.StartUtc == null ? 0
+            : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time))
+              + history.Events.Concat(results.SelectMany(r => r.Windows ?? [])).Where(e => period.Archived(e.Time)).Select(e => (e.Record, e.Time, e.Text)).Distinct().Count();
 
         // 1. Tests de l'application.
         var passes = new List<TestResult>();
@@ -140,7 +157,7 @@ public sealed class Diagnosis
             var last = g.Max(e => e.Time);
             Get(g.Key.Key)!.Evidence.Add(new(g.First().Weight, $"{g.Key.Text} : {Plural(g.Count(), "fois", "fois")}, la dernière le {last:dd/MM/yyyy HH:mm}", last));
         }
-        AnalyseBugChecks(history.BugChecks, sys, cpu, ram, gpu, soft, Get, (c, t) => Counts(c, t));
+        AnalyseBugChecks(history.BugChecks, sys, cpu, ram, gpu, soft, Get, (c, t) => Counts(c, t), period.Archived);
 
         // 3. Caractéristiques connues du matériel.
         if (sys.CpuFamily == 6 && sys.CpuModel is 0xB7 or 0xBF && Regex.IsMatch(sys.Cpu, @"i[79]-1[34]\d{3}|i5-1[34]6\d{2}K"))
@@ -154,9 +171,35 @@ public sealed class Diagnosis
         {
             var c = Get(disk.Key)!;
             if (disk.Health is 1 or 2) c.Evidence.Add(new(5, "Windows déclare ce disque en mauvaise santé"));
-            if (disk.Nvme is not { } n) continue;
+            // Compteur cumulatif après une réinitialisation : seule une hausse mesurée sur le même disque est une nouvelle erreur.
+            bool sinceReset = c.Reset != null && c.Since == c.Reset;
+            var baseline = sinceReset ? period.Baseline(disk.Key) : null;
+            if (disk.Nvme is not { } n)
+            {
+                if (baseline?.MediaErrors > 0) c.Evidence.Add(new(0, $"{baseline.MediaErrors} erreur(s) d'intégrité relevée(s) au moment de la réinitialisation ; compteur illisible actuellement : évolution inconnue"));
+                continue;
+            }
             if (n.CriticalWarning != 0) c.Evidence.Add(new(5, $"Alerte critique du disque (code {n.CriticalWarning})"));
-            if (n.MediaErrors > 0) c.Evidence.Add(new(5, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque"));
+            if (!sinceReset) { if (n.MediaErrors > 0) c.Evidence.Add(new(5, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque")); }
+            else
+            {
+                string? unknown = baseline == null ? "le disque n'a pas été relevé au moment de la réinitialisation"
+                    : disk.Serial == "" || baseline.Serial != disk.Serial ? "identité du disque non garantie"
+                    : baseline.MediaErrors is not { } read ? "le compteur était illisible au moment de la réinitialisation"
+                    : n.MediaErrors < read ? $"le compteur a baissé depuis la réinitialisation ({read} → {n.MediaErrors}), ce qui ne signifie pas une réparation"
+                    : null;
+                if (unknown != null)
+                {
+                    if (n.MediaErrors > 0 || baseline?.MediaErrors > n.MediaErrors)
+                        c.Evidence.Add(new(1, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque depuis sa mise en service ; évolution inconnue depuis la réinitialisation : {unknown}"));
+                }
+                else
+                {
+                    ulong before = baseline!.MediaErrors!.Value, fresh = n.MediaErrors - before;
+                    if (fresh > 0) c.Evidence.Add(new(5, $"{Plural((int)Math.Min(fresh, int.MaxValue), "nouvelle erreur d'intégrité", "nouvelles erreurs d'intégrité")} depuis la réinitialisation ({before} → {n.MediaErrors})"));
+                    if (before > 0) c.Evidence.Add(new(0, $"{before} erreur(s) d'intégrité enregistrée(s) avant la réinitialisation : contexte, sans effet sur le diagnostic actif"));
+                }
+            }
             if (n.SparePct < n.SpareThreshold) c.Evidence.Add(new(5, $"Réserve de secours épuisée ({n.SparePct} %)"));
             if (n.UsedPct >= 100) c.Evidence.Add(new(2, $"Usure au-delà de la durée prévue ({n.UsedPct} %)"));
             if (n.TemperatureC >= 75) c.Evidence.Add(new(2, $"Température élevée ({n.TemperatureC} °C)"));
@@ -181,7 +224,7 @@ public sealed class Diagnosis
         DateTime? lastGlobal = gpu.Evidence.Where(e => e.Last != null).Select(e => e.Last).Max();
         foreach (var c in cardReports.Where(c => results.Any(r => r.Key == c.Key)))
         {
-            var since = new[] { c.Evidence.Where(e => e.Last != null).Select(e => e.Last).Max(), lastGlobal, c.Repaired }.Max() ?? DateTime.MinValue;
+            var since = new[] { c.Evidence.Where(e => e.Last != null).Select(e => e.Last).Max(), lastGlobal, c.Since }.Max() ?? DateTime.MinValue;
             var mine = passes.Where(p => p.Key == c.Key && After(p, since)).ToList();
             string profiles = mine.Count == 0 ? "aucun profil terminé" : "profils terminés : " + string.Join(", ", mine.GroupBy(p => p.Profile ?? "?").Select(g => g.Count() > 1 ? $"{g.Key} ×{g.Count()}" : g.Key));
             c.Passed.Add($"Depuis le dernier incident pertinent : {Duration(mine.Sum(Earned))} validées, plus longue session complète {Duration(mine.Select(Earned).DefaultIfEmpty(0).Max())}, {profiles}");
@@ -215,6 +258,7 @@ public sealed class Diagnosis
         d.Headline = bad.Count > 0 ? $"Erreurs constatées : {string.Join(", ", bad)}"
             : sus.Count > 0 ? $"{Plural(sus.Count, "composant suspect", "composants suspects")}, en tête : {sus[0]}"
             : watch > 0 ? $"{Plural(watch, "composant")} à surveiller, aucun suspect"
+            : reset is { } start && order.Any(c => c.Verdict == Verdict.Untested) ? $"Depuis la réinitialisation du {start:dd/MM/yyyy à HH:mm} : aucun nouveau signe, composants à tester"
             : order.Any(c => c.Verdict == Verdict.Untested) ? "Aucun signe d'instabilité pour l'instant, il reste des composants à tester"
             : order.Where(c => c != soft).All(c => c.Proven) ? "Tous les composants sont sains d'après les tests"
             : "Aucune erreur trouvée";
@@ -260,7 +304,8 @@ public sealed class Diagnosis
         c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
         foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add("Non testable directement : déduit des écrans bleus");
-        if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
+        if (c.Since is { } since && since == c.Reset) c.Passed.Add($"Réinitialisation du {since:dd/MM/yyyy à HH:mm} : les signes et les tests antérieurs sont archivés, consultables dans l'historique");
+        else if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
 
         if (max > 0 && missing > 0) c.Next = $"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.";
         else if (max > 0 && c.Evidence.Any(e => e.Effective > 0 && e.Weight >= 10)) c.Next = "Ce composant a déjà produit des erreurs : il reste à surveiller tant qu'il n'est pas réparé ou remplacé.";
@@ -268,7 +313,7 @@ public sealed class Diagnosis
     }
 
     static void AnalyseBugChecks(List<BugCheck> everything, SystemInfo sys, ComponentReport cpu, ComponentReport ram, ComponentReport gpu, ComponentReport soft,
-        Func<string, ComponentReport?> get, Func<ComponentReport?, DateTime, bool> counts)
+        Func<string, ComponentReport?> get, Func<ComponentReport?, DateTime, bool> counts, Func<DateTime, bool> archived)
     {
         void Group(Func<BugCheck, bool> match, ComponentReport? c, int weight, string what)
         {
@@ -283,13 +328,13 @@ public sealed class Diagnosis
 
         // Une même adresse à l'intérieur d'une page mémoire (12 bits bas) revient si le même code plante : piste logicielle.
         static ulong Place(BugCheck b) => b.Code is 0x3B or 0x1E or 0x7E && b.Args.Length > 1 ? b.Args[1] & 0xFFF : 0;
-        var repeated = everything.Where(b => Place(b) != 0).GroupBy(b => (b.Code, b.Args[0], Place(b))).Where(g => g.Count() >= 2).SelectMany(g => g).ToHashSet();
+        var repeated = everything.Where(b => Place(b) != 0).GroupBy(b => (b.Code, b.Args[0], Place(b), archived(b.Time))).Where(g => g.Count() >= 2).SelectMany(g => g).ToHashSet();
         var softRepeated = repeated.Where(b => counts(soft, b.Time)).ToList();
         if (softRepeated.Count > 0)
             soft.Evidence.Add(new(2, $"{Plural(softRepeated.Count, "écran bleu", "écrans bleus")} au même endroit du code, le dernier le {softRepeated.Max(b => b.Time):dd/MM/yyyy} : cela oriente vers un pilote plutôt que vers une panne aléatoire", softRepeated.Max(b => b.Time)));
-        foreach (var m in everything.Where(b => b.Module != null && counts(soft, b.Time)).GroupBy(b => b.Module!, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() >= 2).OrderByDescending(g => g.Count()))
-            soft.Evidence.Add(new(2, $"Windows cite {m.Key} dans {m.Count()} écrans bleus, le dernier le {m.Max(b => b.Time):dd/MM/yyyy}" +
-                (m.Key.Equals("FLTMGR.SYS", StringComparison.OrdinalIgnoreCase) ? ". Ce composant sert de passage aux antivirus et aux outils de sauvegarde" : ""), m.Max(b => b.Time)));
+        foreach (var m in everything.Where(b => b.Module != null && counts(soft, b.Time)).GroupBy(b => (Module: b.Module!.ToUpperInvariant(), Old: archived(b.Time))).Where(g => g.Count() >= 2).OrderByDescending(g => g.Count()))
+            soft.Evidence.Add(new(2, $"Windows cite {m.First().Module} dans {m.Count()} écrans bleus, le dernier le {m.Max(b => b.Time):dd/MM/yyyy}" +
+                (m.Key.Module == "FLTMGR.SYS" ? ". Ce composant sert de passage aux antivirus et aux outils de sauvegarde" : ""), m.Max(b => b.Time)));
 
         foreach (var c in new[] { cpu, ram })
         {

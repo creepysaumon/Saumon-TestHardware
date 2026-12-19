@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Saumon.Core;
 using Saumon.Workers;
+using Period = Saumon.Core.Period;
 
 namespace Saumon;
 
@@ -19,6 +20,9 @@ public partial class MainWindow : Window
     Diagnosis? _diag;
     List<TestResult> _results = [];
     Dictionary<string, DateTime> _repairs = [];
+    Period _period = Period.Empty;
+    /// Une seule écriture à la fois, jamais pendant une campagne, un rejeu ou la reprise après coupure ; écarte les analyses dépassées.
+    readonly ResetGuard _guard = new();
     bool _showHistory;
     List<TestDef> _plan = [];
     readonly HashSet<string> _unchecked = [];
@@ -48,6 +52,7 @@ public partial class MainWindow : Window
     {
         _results = Store.LoadResults();
         _repairs = Store.LoadRepairs();
+        _period = Store.LoadPeriod();
         if (Store.RecoverInterrupted() is { } crash)
         {
             _results.Add(crash);
@@ -75,7 +80,9 @@ public partial class MainWindow : Window
         }
         BuildPlan();
         await Diagnose();
-        StartButton.IsEnabled = true;
+        _guard.Loading = false;
+        if (_period.Warning != "") ShowBanner(Banner.Visibility == Visibility.Visible ? BannerText.Text + "\n\n" + _period.Warning : _period.Warning);
+        UpdateTotal();
     }
 
     Depth SelectedDepth => Quick.IsChecked == true ? Depth.Quick : Deep.IsChecked == true ? Depth.Deep : Depth.Standard;
@@ -173,7 +180,9 @@ public partial class MainWindow : Window
     {
         int s = Selected.Sum(t => t.Seconds);
         TotalTime.Text = s == 0 ? "Choisissez au moins un composant." : $"Durée totale : environ {(s < 5400 ? $"{s / 60} min" : $"{s / 3600.0:F1} h")}";
-        StartButton.IsEnabled = s > 0 && _run == null;
+        StartButton.IsEnabled = s > 0 && _guard.Idle;
+        ResetButton.IsEnabled = _guard.Idle && _sys != null;
+        ResetButton.ToolTip = _guard.Idle ? "Repartir de zéro : les anciens incidents et tests restent consultables, seuls les nouveaux résultats comptent." : $"Indisponible pour l'instant : {_guard.Why.ToLowerInvariant()}.";
     }
 
     async Task Diagnose()
@@ -181,14 +190,24 @@ public partial class MainWindow : Window
         var sys = _sys!;
         var results = _results.ToList();
         var repairs = new Dictionary<string, DateTime>(_repairs);
-        _diag = await Task.Run(() => Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks), results, repairs));
+        var period = _period;
+        int generation = _guard.NextGeneration();
+        // Lecture du journal hors du fil de l'interface. Une analyse plus récente a pu être lancée entre-temps : la plus ancienne est écartée.
+        var diag = await Task.Run(() => Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks), results, repairs, null, period));
+        if (!_guard.IsCurrent(generation)) return;
+        _diag = diag;
         Headline.Text = _diag.Headline;
+        PeriodText.Visibility = _diag.ResetAt != null ? Visibility.Visible : Visibility.Collapsed;
+        PeriodText.Text = _diag.ResetAt is { } reset
+            ? $"Nouvelle période depuis le {reset:dd/MM/yyyy à HH:mm}. {Diagnosis.Plural(_diag.Archived, "élément antérieur est archivé", "éléments antérieurs sont archivés")} : consultables dans l'historique, ils ne comptent plus. Les problèmes encore signalés par les composants restent affichés."
+            : "";
         int tests = results.Count;
         SubHeadline.Text = (_diag.History.Readable ? $"D'après l'historique de Windows sur {HistoryDays} jours" : "L'historique de Windows est illisible")
             + (tests == 0 ? ", aucun test effectué pour l'instant." : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}.");
         ReportButton.IsEnabled = HistoryButton.IsEnabled = true;
         HistoryButton.Content = _showHistory ? "Retour au diagnostic" : $"Historique des tests ({tests})";
         ClearButton.Visibility = _showHistory && tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTotal();
         Cards.Children.Clear();
         if (_showHistory) ShowHistory();
         else foreach (var c in _diag.Components) Cards.Children.Add(Card(c));
@@ -200,29 +219,87 @@ public partial class MainWindow : Window
     {
         Headline.Text = "Historique des tests";
         SubHeadline.Text = "Supprimez un test s'il ne reflète pas l'état du PC, par exemple après une fausse manœuvre. Le diagnostic est recalculé aussitôt.";
+        bool Old(DateTime t) => _period.Archived(t);
+        var latest = _period.Latest;
         var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Name, r.Start,
-                $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}", StatusBrush(r.Status),
+                $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}" + (Old(r.Start) ? " · archivé (avant la réinitialisation)" : ""), StatusBrush(r.Status),
                 CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
                 "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r))))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
                 "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
+            .Concat(_period.File.Resets.Select(x => (When: x.At.ToLocalTime(), Row: HistoryRow("Réinitialisation des alertes matérielles", x.At.ToLocalTime(),
+                x.Undone is { } u ? $"Annulée le {u.ToLocalTime():dd/MM/yyyy à HH:mm}" : x == latest ? (_period.State == PeriodState.Future ? "Ignorée : datée après l'heure actuelle" : "Période active") : "Remplacée par une réinitialisation plus récente",
+                Res(x.Undone == null && x == latest ? "Accent" : "Muted"),
+                x.Undone == null && x == latest ? ["Les incidents et tests antérieurs restent consultables mais ne comptent plus. Annuler les fait compter de nouveau, avec tout ce qui a été observé depuis."] : [],
+                x.Undone == null && x == latest ? "Annuler la dernière réinitialisation" : null, UndoReset))))
             .OrderByDescending(x => x.When).ToList();
         foreach (var r in rows) Cards.Children.Add(r.Row);
         if (rows.Count == 0) Cards.Children.Add(new TextBlock { Text = "Aucun test pour l'instant. Choisissez une durée et des composants à gauche, puis lancez les tests.", TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted") });
     }
 
-    Border HistoryRow(string title, DateTime when, string status, Brush color, IEnumerable<string> details, string action, Action undo, UIElement? more = null)
+    /// action null : ligne sans bouton.
+    Border HistoryRow(string title, DateTime when, string status, Brush color, IEnumerable<string> details, string? action, Action undo, UIElement? more = null)
     {
         var body = new StackPanel();
         body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        body.Children.Add(new TextBlock { Text = $"{when:dd/MM/yyyy HH:mm}  {status}", Foreground = color, Margin = new Thickness(0, 2, 0, 0) });
+        body.Children.Add(new TextBlock { Text = $"{when:dd/MM/yyyy HH:mm}  {status}", Foreground = color, Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap });
         foreach (var d in details) body.Children.Add(new TextBlock { Text = d, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 4, 0, 0) });
         if (more != null) body.Children.Add(more);
-        var button = new Button { Content = action, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 0, 0, 0) };
-        System.Windows.Automation.AutomationProperties.SetName(button, $"{action} : {title}, {when:dd/MM HH:mm}");
-        button.Click += async (_, _) => { undo(); await Diagnose(); };
-        DockPanel.SetDock(button, Dock.Right);
-        return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8), Child = new DockPanel { Children = { button, body } } };
+        var dock = new DockPanel();
+        if (action != null)
+        {
+            var button = new Button { Content = new TextBlock { Text = action, TextWrapping = TextWrapping.Wrap, MaxWidth = 220 }, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 0, 0, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(button, $"{action} : {title}, {when:dd/MM HH:mm}");
+            button.Click += async (_, _) => { undo(); await Diagnose(); };
+            DockPanel.SetDock(button, Dock.Right);
+            dock.Children.Add(button);
+        }
+        dock.Children.Add(body);
+        return new Border { Background = Res("Panel"), CornerRadius = new CornerRadius(8), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(0, 0, 0, 8), Child = dock };
+    }
+
+    /// Réinitialiser : la limite est fixée à la confirmation. Le nouveau diagnostic n'apparaît qu'après un enregistrement réussi.
+    async void Reset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_sys == null || _diag == null) return;
+        var sys = _sys;
+        // Ce qui restera visible : état actuel des composants et alertes logicielles autonomes.
+        var stays = Diagnosis.Build(sys, _diag.History, _results.ToList(), new(_repairs), null, Period.Resolve(_period.WithReset(DateTime.UtcNow, sys.Disks, "aperçu"), PeriodState.Active, DateTime.UtcNow));
+        var remaining = stays.Components.SelectMany(c => c.Evidence.Where(x => x.Effective > 0).Select(x => $"{c.Title} : {x.Text}")).Take(6).ToList();
+        int active = _diag.Components.Where(c => c.Key != "software").Sum(c => c.Evidence.Count(x => x.Last != null && x.Effective > 0));
+        var details = new List<string> { active == 0 ? "Aucun incident matériel actif à archiver." : $"{Diagnosis.Plural(active, "signe matériel actif sera archivé", "signes matériels actifs seront archivés")}." };
+        details.AddRange(remaining.Count == 0 ? ["Aucun avertissement ne restera affiché."] : remaining.Select(r => "Restera affiché · " + r));
+        var outcome = ResetFlow.Run(_guard,
+            () => ConfirmWindow.Ask(this, "Réinitialiser toutes les alertes matérielles",
+                "Repartir de zéro pour le diagnostic matériel ?\n\nLes anciens incidents et les anciens tests resteront consultables. Seuls les nouveaux résultats compteront pour évaluer le matériel. Les problèmes toujours signalés par les composants resteront visibles. Vous pourrez annuler cette action depuis l'historique.",
+                details, "Réinitialiser", "Ce n'est ni une réparation, ni une validation : aucun journal de Windows n'est effacé, aucun test n'est supprimé."),
+            () => _period.WithReset(DateTime.UtcNow, sys.Disks, Guid.NewGuid().ToString("N")[..12]),
+            Store.SavePeriod);
+        await AfterPeriodChange(outcome, "La réinitialisation");
+    }
+
+    void UndoReset()
+    {
+        var outcome = ResetFlow.Run(_guard,
+            () => ConfirmWindow.Ask(this, "Annuler la dernière réinitialisation", "Annuler la dernière réinitialisation des alertes matérielles ?",
+                ["Les incidents et tests d'avant cette réinitialisation compteront de nouveau.", "Tout ce qui a été observé depuis reste pris en compte."], "Annuler la réinitialisation"),
+            () => _period.WithUndo(DateTime.UtcNow), Store.SavePeriod);
+        _ = AfterPeriodChange(outcome, "L'annulation");
+    }
+
+    async Task AfterPeriodChange((ResetOutcome Outcome, string Detail, PeriodFile? Saved) r, string what)
+    {
+        switch (r.Outcome)
+        {
+            case ResetOutcome.Busy: ShowBanner($"{what} attendra : {r.Detail.ToLowerInvariant()}."); break;
+            case ResetOutcome.Failed: ShowBanner($"{what} n'a pas pu être enregistrée ({r.Detail}). Rien n'a changé : le diagnostic affiché reste celui d'avant."); break;
+            case ResetOutcome.Done:
+                _period = Period.Resolve(r.Saved, PeriodState.Active, DateTime.UtcNow);
+                Banner.Visibility = Visibility.Collapsed;
+                await Diagnose();
+                break;
+        }
+        UpdateTotal();
     }
 
     /// Incidents avec leur rejeu, puis détail par phase, famille et cœur.
@@ -295,27 +372,31 @@ public partial class MainWindow : Window
     /// Le rejeu reprend la même carte dans une nouvelle allocation ; il n'entre ni dans l'historique, ni dans le diagnostic.
     async Task ReplayGpu(GpuFault f, Button button)
     {
-        if (_run != null || MessageBox.Show(this, $"Refaire ce cas pendant 20 secondes sur la même carte ?\n\n{GpuText.Incident(f).First()}\n\nUne nouvelle allocation ne garantit pas les mêmes cellules. Enregistrez votre travail : une carte instable peut faire planter le pilote. Le résultat ne change pas le diagnostic.",
+        if (!_guard.Idle || MessageBox.Show(this, $"Refaire ce cas pendant 20 secondes sur la même carte ?\n\n{GpuText.Incident(f).First()}\n\nUne nouvelle allocation ne garantit pas les mêmes cellules. Enregistrez votre travail : une carte instable peut faire planter le pilote. Le résultat ne change pas le diagnostic.",
             "Refaire un cas", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         var label = button.Content;
-        button.IsEnabled = StartButton.IsEnabled = false;
+        _guard.Replay = true;
+        button.IsEnabled = false;
+        UpdateTotal();
         button.Content = "Rejeu en cours…";
         try { ShowBanner(await TestRunner.ReplayAsync(f)); }
         catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
-        finally { button.Content = label; button.IsEnabled = true; UpdateTotal(); }
+        finally { _guard.Replay = false; button.Content = label; button.IsEnabled = true; UpdateTotal(); }
     }
 
     /// Le rejeu charge un seul cœur et n'entre ni dans l'historique, ni dans le diagnostic.
     async Task Replay(CpuFault f, Button button)
     {
-        if (_run != null || MessageBox.Show(this, $"Refaire ce calcul pendant 12 secondes sur la même cible ?\n\n{f.Where}\n\nLe PC peut planter si ce cœur est instable : enregistrez votre travail. Le résultat ne change pas le diagnostic.",
+        if (!_guard.Idle || MessageBox.Show(this, $"Refaire ce calcul pendant 12 secondes sur la même cible ?\n\n{f.Where}\n\nLe PC peut planter si ce cœur est instable : enregistrez votre travail. Le résultat ne change pas le diagnostic.",
             "Refaire un calcul", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
         var label = button.Content;
-        button.IsEnabled = StartButton.IsEnabled = false;
+        _guard.Replay = true;
+        button.IsEnabled = false;
+        UpdateTotal();
         button.Content = "Calcul en cours…";
         try { ShowBanner(await TestRunner.ReplayAsync(f)); }
         catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
-        finally { button.Content = label; button.IsEnabled = true; UpdateTotal(); }
+        finally { _guard.Replay = false; button.Content = label; button.IsEnabled = true; UpdateTotal(); }
     }
 
     static Brush StatusBrush(TestStatus s) => VerdictBrush(s switch
@@ -409,7 +490,7 @@ public partial class MainWindow : Window
 
     async Task RunTests(List<TestDef> tests)
     {
-        if (tests.Count == 0 || _run != null) return;
+        if (tests.Count == 0 || !_guard.Idle) return;
         if (MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
             "Avant de commencer", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
 
@@ -417,6 +498,7 @@ public partial class MainWindow : Window
         _badCores.Clear();
         Log.Items.Clear();
         foreach (var i in _cores.Keys) PaintCore(i, "");
+        _guard.Campaign = true;
         SetRunning(true);
         var runner = new TestRunner(_sys!.Disks);
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
@@ -425,7 +507,7 @@ public partial class MainWindow : Window
         var results = _results;
         _run = Task.Run(() => runner.RunAsync(tests, results, token));
         try { await _run; }
-        finally { _run = null; _stop.Dispose(); _stop = null; }
+        finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; }
         if (_closeWhenDone) { Close(); return; }
         _showHistory = false;
         await Diagnose();
@@ -522,8 +604,18 @@ public partial class MainWindow : Window
 
     void Clear_Click(object sender, RoutedEventArgs e)
     {
-        if (MessageBox.Show(this, "Effacer tous les tests et les réparations déclarées ? L'historique de Windows reste pris en compte.", "Tout effacer",
-            MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        // Destructif et distinct de « Réinitialiser » : la limite de réinitialisation reste, aucune alerte archivée ne revient en silence.
+        if (!_guard.Idle) { ShowBanner($"« Tout effacer » attendra : {_guard.Why.ToLowerInvariant()}."); return; }
+        var details = new List<string>
+        {
+            $"{Diagnosis.Plural(_results.Count, "résultat de test sera supprimé", "résultats de test seront supprimés")} définitivement, y compris les preuves détaillées.",
+            _repairs.Count == 0 ? "Aucune réparation déclarée." : $"{Diagnosis.Plural(_repairs.Count, "réparation déclarée sera oubliée", "réparations déclarées seront oubliées")} : les incidents de Windows qu'elles masquaient compteront de nouveau, sauf s'ils précèdent la réinitialisation.",
+            "L'historique de Windows n'est pas effacé et reste pris en compte.",
+            _period.Latest != null ? "La réinitialisation en cours reste en place : les alertes antérieures restent archivées." : "Aucune réinitialisation n'est en place.",
+        };
+        if (!ConfirmWindow.Ask(this, "Tout effacer", "Effacer définitivement tous les tests et les réparations déclarées ?", details, "Tout effacer",
+            "Pour repartir de zéro sans rien supprimer, utilisez plutôt « Réinitialiser toutes les alertes matérielles »."))
+            return;
         _results.Clear();
         Store.SaveResults(_results);
         _repairs.Clear();

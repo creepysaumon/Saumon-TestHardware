@@ -18,21 +18,34 @@ public static class SelfTest
         var results = Store.LoadResults();
         Store.MigrateDiskKeys(results, sys.Disks);
         Store.MigrateWindowsErrors(results);
-        var d = Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs());
-        File.WriteAllText(path, Report.Html(sys, d, results));
-        Out.WriteLine(d.Headline);
+        // Même période et mêmes règles que l'application : rapport, ligne de commande et interface concordent.
+        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs(), Store.LoadPeriod());
+        File.WriteAllText(path, html);
+        Out.Write(text);
+        return 0;
+    }
+
+    /// Diagnostic, page HTML et résumé texte de « --report », à partir de données fournies : la recette l'appelle avec des données synthétiques.
+    public static (Diagnosis D, string Html, string Text) Compose(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime> repairs, Period period, DateTime? at = null)
+    {
+        var d = Diagnosis.Build(sys, history, results, repairs, at, period);
+        var t = new StringBuilder();
+        t.AppendLine(d.Headline);
+        if (d.ResetAt is { } reset) t.AppendLine($"Période active depuis le {reset:dd/MM/yyyy à HH:mm} ; {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")}.");
+        if (d.PeriodWarning != "") t.AppendLine(d.PeriodWarning);
         foreach (var c in d.Components)
         {
-            Out.WriteLine($"[{c.VerdictText}] {c.Title}");
-            foreach (var e in c.Evidence) Out.WriteLine($"   ({e.Weight}→{e.Effective}) {e.Text} {e.Relief}");
+            t.AppendLine($"[{c.VerdictText}] {c.Title}");
+            foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Text} {e.Relief}");
         }
-        return 0;
+        return (d, Report.Html(sys, d, results), t.ToString());
     }
 
     public static int Run(string only = "")
     {
         int failed = 0;
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
+        if (only == "periode") { PeriodSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "gpu") { GpuSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
 
         var now = DateTime.Now;
@@ -92,6 +105,7 @@ public static class SelfTest
         Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
         var bare = new TestResult();
         Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
+        PeriodSelfTest.Run(Check);
         CpuSelfTest.Run(Check);
         GpuSelfTest.Run(Check);
         Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");

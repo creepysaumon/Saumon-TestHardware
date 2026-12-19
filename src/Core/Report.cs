@@ -32,6 +32,8 @@ public static class Report
             </style></head><body>
             """);
         b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.</p>");
+        if (d.ResetAt is { } reset) b.Append($"<p><b>Période active depuis le {reset:dd/MM/yyyy à HH:mm}</b> (réinitialisation des alertes matérielles). {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")} : consultables, sans effet sur ce diagnostic. Les problèmes encore signalés par les composants restent affichés.</p>");
+        if (d.PeriodWarning != "") b.Append($"<p class=i>{E(d.PeriodWarning)}</p>");
         b.Append("<h2>Composants</h2>");
         foreach (var c in d.Components)
         {
@@ -49,7 +51,7 @@ public static class Report
         {
             b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
             foreach (var r in Enumerable.Reverse(results))
-                b.Append($"<tr><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{StatusText(r.Status)}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
+                b.Append($"<tr{(d.ResetAt is { } rs && Period.ToUtc(r.Start) <= Period.ToUtc(rs) ? " class=m" : "")}><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{StatusText(r.Status)}{(d.ResetAt is { } ra && Period.ToUtc(r.Start) <= Period.ToUtc(ra) ? " (archivé)" : "")}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
                  .Append(string.Join("<br>", r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [$"Et {r.Errors.Count(e => e.Gpu == null) - 20} autres"] : []).Concat(r.Notes.Select(E)))).Append("</td></tr>");
             b.Append("</table>");
         }

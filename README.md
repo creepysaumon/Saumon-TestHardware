@@ -117,6 +117,26 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
 - « J'ai réparé ou remplacé ce composant » fait ignorer tout ce qui précède.
 
+### Réinitialiser, « J'ai réparé », « Tout effacer »
+
+| Bouton | Ce qu'il fait | Ce qu'il ne fait pas |
+|---|---|---|
+| **Réinitialiser toutes les alertes matérielles** | Ouvre une nouvelle période pour tout le matériel. Les anciens incidents et tests restent consultables, mais seuls les nouveaux résultats comptent. Les composants passent à « À tester depuis la réinitialisation » tant que rien de récent ne permet de conclure. | Ni réparation, ni validation : rien ne devient vert. Aucun journal de Windows n'est effacé, aucun test n'est supprimé. |
+| **J'ai réparé ou remplacé ce composant** | Même effet, pour un seul composant. | Ne touche pas aux autres composants. |
+| **Tout effacer** (dans l'historique) | Supprime définitivement les résultats de test et les réparations déclarées. | N'efface pas le journal de Windows et laisse la réinitialisation en place : rien d'archivé ne revient sans le dire. |
+
+Détail des règles de la réinitialisation :
+
+- La limite est fixée au moment de la confirmation, enregistrée en UTC dans `periode.json` (fichier distinct de `reparations.json`), et affichée en heure locale. Tout ce qui est daté **au plus tard** à la limite est archivé, ce qui la suit compte ; deux éléments à la même heure ont le même sort.
+- Dates : une date UTC est prise telle quelle, une date locale (résultats, journal de Windows) est convertie par le fuseau de Windows, une date sans fuseau (anciens fichiers) est lue comme une heure locale. Les comparaisons se font en UTC : le changement d'heure n'a pas d'effet.
+- Pour chaque composant, la limite la plus récente l'emporte : réinitialisation globale ou réparation déclarée. Les observations sont filtrées avant de compter les récidives et les tests réussis : un ancien et un nouvel écran bleu au même endroit ne forment pas une récidive, et les compteurs de tests repartent de zéro.
+- Les copies d'événements gardées avec un test suivent la date de l'événement : une copie antérieure à la limite ne ressurgit pas, même après redémarrage ou relecture. Un événement écrit par Windows après la limite compte, même s'il peut décrire un incident un peu antérieur : il vaut mieux l'afficher que le cacher.
+- Restent affichés : l'état actuel des composants (alerte critique NVMe, réserve épuisée, mauvaise santé déclarée par Windows), les alertes logicielles autonomes (par exemple un écran bleu 0x9F de gestion d'énergie d'un pilote). Une hypothèse logicielle tirée seulement d'anciens incidents matériels part dans l'archive avec eux.
+- Compteur d'erreurs d'intégrité d'un disque NVMe : la valeur totale reste visible comme contexte. Avec un relevé fiable du même disque au moment de la réinitialisation, 12 → 13 donne « 1 nouvelle erreur d'intégrité depuis la réinitialisation », 12 → 12 ne donne rien de nouveau. Disque sans numéro de série, remplacé, compteur plus bas ou relevé absent : « évolution inconnue », jamais une réparation ni une bonne santé.
+- « Annuler la dernière réinitialisation », dans l'historique, rétablit la précédente (ou aucune). Ce qui a été observé entre-temps reste pris en compte.
+- Le bouton est indisponible pendant les tests, un rejeu, la lecture de l'historique et un enregistrement. Le nouveau diagnostic n'apparaît qu'après un enregistrement réussi ; en cas d'échec, rien ne change et la raison est affichée.
+- Fichier `periode.json` illisible ou d'une version plus récente : il est gardé tel quel (une copie `periode.illisible-….json` est faite avant tout remplacement), les alertes s'affichent comme sans réinitialisation, et un message le dit. Une limite postérieure à l'heure du PC (horloge reculée) est ignorée et signalée, pour ne jamais masquer un incident récent.
+
 ## Construire
 
 ```powershell
@@ -128,6 +148,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 ## Vérifier
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
+  `--selftest periode` ne vérifie que la réinitialisation, dans un dossier temporaire ; `--selftest gpu` que le test graphique.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
 - `--report fichier.html` écrit le rapport sans ouvrir l'interface.
