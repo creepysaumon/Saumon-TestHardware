@@ -27,9 +27,29 @@ L'application n'est pas signée : si SmartScreen s'affiche, cliquez sur **Inform
 > **Attention :** les tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu.
 > Sauvegardez vos données et enregistrez votre travail avant de commencer.
 
+## Utiliser
+
+1. **Regardez d'abord ce que l'écran dit.** Si des faits demandent votre attention (disque qui a cessé de répondre, donnée fausse, risque pour vos fichiers), l'application propose de les lire avant de lancer une charge. Sinon, le parcours Standard est prêt.
+2. **Choisissez.** Un profil de durée, ou un seul composant avec « Choisir ce test seul ». Le résumé près du bouton dit combien de tests vont tourner, combien de temps, s'il y a une charge combinée et si une écriture sera à autoriser. Consulter l'état d'un disque prend environ 5 s et n'écrit aucun fichier de test ; tester son intégrité écrit un fichier temporaire.
+3. **Lancez, arrêtez quand vous voulez.** L'écran montre le composant, l'étape, le rang du test et le temps restant quand il est connu. Une durée écoulée n'est jamais présentée comme un résultat. Si vous remontez dans le journal, il cesse de défiler ; « Revenir au direct » reprend la suite.
+4. **Lisez le résultat dans l'ordre** : le fait le plus important, la première précaution, les autres risques, puis quatre lignes distinctes.
+
+| Ligne | Ce qu'elle dit |
+|---|---|
+| Exécution | Ce qui a tourné, été arrêté ou été coupé |
+| Couverture | Ce qui a été testé jusqu'au bout, en partie, ou pas du tout |
+| Preuve | Ce qui a été vérifié par une comparaison, et ce qui n'est qu'une piste |
+| Portée | Les dates et les tests réellement pris en compte |
+
+**Conseils.** « Préparer le test… » montre la cible exacte, l'opération, la durée et les conséquences. Rien n'est lancé ni autorisé à ce moment ; « Retour » ou Échap vous ramène où vous étiez, avec la même sélection. Si le test n'est pas possible, la raison est donnée et une simple consultation est proposée.
+
+**Refus.** « Non » à une écriture l'exclut pour ce disque, parcours carte mère compris. S'il ne reste rien à faire, l'application écrit « Aucun test lancé » et pourquoi.
+
+**Petit écran ou affichage agrandi.** Quand deux colonnes ne tiennent pas, la préparation devient l'onglet « Préparer » et la barre de lancement reste visible en bas. Les couleurs de Windows remplacent celles de l'application si le contraste élevé est actif.
+
 ## Test du processeur
 
-La liste sous la ligne « Processeur » choisit sa durée sans toucher aux autres tests. « Selon le profil » suit le choix général.
+La liste sous la ligne « Processeur » choisit sa durée sans toucher aux autres tests. « Durée du profil » suit le choix général.
 
 | Phase | Rapide, 2 min | Standard, 12 min | Étendu, 30 min | Approfondi, 60 min |
 |---|---|---|---|---|
@@ -59,7 +79,7 @@ Un calcul refait avec succès n'efface pas l'erreur : il montre qu'elle est inte
 
 Chaque carte est testée à part, l'une après l'autre : un succès sur une carte ne vaut rien pour une autre. Au-dessus des lignes
 « Carte graphique », une liste choisit **la carte** (ou toutes) et une autre **la durée par carte**, sans toucher aux autres tests.
-« Selon le profil » donne 1, 8 ou 30 min selon le choix général. Avec « Toutes », la durée totale affichée est le nombre de cartes
+« Durée du profil » donne 1, 8 ou 30 min selon le choix général. Avec « Toutes », la durée totale affichée est le nombre de cartes
 multiplié par cette durée. Une carte que Windows voit mais qu'OpenCL ne voit pas reste listée, avec la raison.
 
 | Phase | Rapide, 1 min | Standard, 8 min | Étendu, 30 min | Approfondi, 60 min |
@@ -214,21 +234,23 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 ### Deux onglets : « Maintenant » et « Historique »
 
 - **Maintenant** ne parle que du présent : les tests lancés depuis l'ouverture de l'application, les alertes de Windows survenues depuis, et l'état actuel
-  des composants (par exemple un SSD en alerte critique). À l'ouverture, l'écran dit « Prêt à tester ». Les anciennes erreurs n'y changent ni le titre ni les fiches ;
+  des composants (par exemple un SSD en alerte critique). Les anciennes erreurs ne changent pas ses fiches. À l'ouverture, l'écran dit « Prêt à tester », ou « Avant de tester, regardez ce qui a déjà été relevé »
+  si l'historique contient un fait à lire avant une nouvelle charge ;
   les compteurs que les disques gardent depuis leur mise en service restent un simple contexte, seule leur hausse compte.
 - Si le PC ou l'application s'est arrêté pendant un test, la campagne coupée reste dans « Maintenant » à la réouverture, dans les 24 heures.
   Application laissée ouverte : une campagne lancée plus de 12 heures après le dernier test repart d'un écran vierge.
 - **Historique** garde tout le reste : anciens tests, incidents de Windows sur 60 jours, réparations, réinitialisations, et le bilan par composant qui en découle.
   Les règles ci-dessus (minutes cumulées, soupçons atténués) et ci-dessous ne concernent que cet onglet et le rapport complet.
-- Chaque onglet a son rapport : celui des tests en cours, ou le rapport complet. `--report` écrit le rapport complet.
+- Chaque onglet a son rapport : « Exporter la session » pour les tests en cours, « Exporter le rapport complet » pour l'historique. Même fait, même priorité et mêmes réserves que l'écran, avec leurs dates. `--report` écrit le rapport complet. Rien n'est envoyé.
+- L'historique montre les 30 éléments les plus récents ; les plus anciens s'affichent à la demande.
 
-### Réinitialiser, « J'ai réparé », « Tout effacer »
+### Réinitialiser, « J'ai réparé », « Supprimer les tests et réparations »
 
 | Bouton | Ce qu'il fait | Ce qu'il ne fait pas |
 |---|---|---|
 | **Réinitialiser toutes les alertes matérielles** | Ouvre une nouvelle période pour tout le matériel. Les anciens incidents et tests restent consultables, mais seuls les nouveaux résultats comptent. Les composants passent à « À tester depuis la réinitialisation » tant que rien de récent ne permet de conclure. | Ni réparation, ni validation : rien ne devient vert. Aucun journal de Windows n'est effacé, aucun test n'est supprimé. |
-| **J'ai réparé ou remplacé ce composant** | Même effet, pour un seul composant. | Ne touche pas aux autres composants. |
-| **Tout effacer** (dans l'historique) | Supprime définitivement les résultats de test et les réparations déclarées. | N'efface pas le journal de Windows et laisse la réinitialisation en place : rien d'archivé ne revient sans le dire. |
+| **J'ai réparé ou remplacé ce composant** | Même effet, pour un seul composant. La date retenue est annoncée avant ; « Annuler cette réparation » revient en arrière. | Ne touche pas aux autres composants. |
+| **Supprimer les tests et réparations** (en bas de l'historique) | Supprime définitivement les résultats de test et les réparations déclarées. | N'efface pas le journal de Windows et laisse la réinitialisation en place : rien d'archivé ne revient sans le dire. |
 
 Détail des règles de la réinitialisation :
 
@@ -238,7 +260,7 @@ Détail des règles de la réinitialisation :
 - Les copies d'événements gardées avec un test suivent la date de l'événement : une copie antérieure à la limite ne ressurgit pas, même après redémarrage ou relecture. Un événement écrit par Windows après la limite compte, même s'il peut décrire un incident un peu antérieur : il vaut mieux l'afficher que le cacher.
 - Restent affichés : l'état actuel des composants (alerte critique NVMe, réserve épuisée, mauvaise santé déclarée par Windows), les alertes logicielles autonomes (par exemple un écran bleu 0x9F de gestion d'énergie d'un pilote). Une hypothèse logicielle tirée seulement d'anciens incidents matériels part dans l'archive avec eux.
 - Compteur d'erreurs d'intégrité d'un disque NVMe : la valeur totale reste visible comme contexte. Avec un relevé fiable du même disque au moment de la réinitialisation, 12 → 13 donne « 1 nouvelle erreur d'intégrité depuis la réinitialisation », 12 → 12 ne donne rien de nouveau. Disque sans numéro de série, remplacé, compteur plus bas ou relevé absent : « évolution inconnue », jamais une réparation ni une bonne santé.
-- « Annuler la dernière réinitialisation », dans l'historique, rétablit la précédente (ou aucune). Ce qui a été observé entre-temps reste pris en compte.
+- « Annuler cette réinitialisation », à côté de la période affichée, rétablit la précédente (ou aucune). Ce qui a été observé entre-temps reste pris en compte.
 - Le bouton est indisponible pendant les tests, un rejeu, la lecture de l'historique et un enregistrement. Le nouveau diagnostic n'apparaît qu'après un enregistrement réussi ; en cas d'échec, rien ne change et la raison est affichée.
 - Fichier `periode.json` illisible ou d'une version plus récente : il est gardé tel quel (une copie `periode.illisible-….json` est faite avant tout remplacement), les alertes s'affichent comme sans réinitialisation, et un message le dit. Une limite postérieure à l'heure du PC (horloge reculée) est ignorée et signalée, pour ne jamais masquer un incident récent.
 
@@ -305,8 +327,9 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
+- `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
 - `--report fichier.html` écrit le rapport sans ouvrir l'interface ; `--help` rappelle les commandes et leurs limites.
@@ -370,6 +393,7 @@ Exemple : essai court sur F:, avec erreur volontaire (exemple de recette : posit
 
 ## Limites
 
+- Interface : les tailles d'écran, le focus et le contraste sont contrôlés sur une fenêtre dessinée hors de l'écran. Un vrai écran agrandi, Narrateur et le contraste élevé réel restent à essayer par une personne (voir `docs/ux`).
 - Un test réussi ne prouve pas qu'un composant est sain.
 - Un rejeu reproduit les données et le cœur, pas la fréquence, la température ni l'état électrique d'origine.
 - Le test du processeur ne règle ni tension, ni fréquence, et n'utilise pas AVX-512.
