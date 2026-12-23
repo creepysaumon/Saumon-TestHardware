@@ -31,6 +31,10 @@ public static class SelfTest
         var d = Diagnosis.Build(sys, history, results, repairs, at, period);
         var t = new StringBuilder();
         t.AppendLine(d.Headline);
+        var top = Summary.Of(d, sys, results);
+        if (top.First != "") t.AppendLine($"{top.Fact} {top.Detail} {top.First}");
+        foreach (var a in top.Also) t.AppendLine("Aussi : " + a);
+        t.AppendLine($"Exécution : {top.Execution}\nCouverture : {top.Coverage}\nPreuve : {top.Proof}\nPortée : {top.Scope}");
         if (d.ResetAt is { } reset) t.AppendLine($"Période active depuis le {reset:dd/MM/yyyy à HH:mm} ; {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")}.");
         if (d.PeriodWarning != "") t.AppendLine(d.PeriodWarning);
         foreach (var i in d.Cascades)
@@ -58,7 +62,7 @@ public static class SelfTest
             ("regles", () => Rules(Check)), ("programmes", () => ProgramSelfTest.Run(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("campagnes", () => DiskSelfTest.RunCampaigns(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("processus", () => ProcessSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))),
-            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)),
+            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];
         if (only != "" && parts.All(p => p.Name != only)) { Out.WriteLine($"Partie inconnue : {only}. Parties : {string.Join(", ", parts.Select(p => p.Name))}."); return 3; }

@@ -11,15 +11,18 @@ using Saumon.Core;
 namespace Saumon;
 
 /// La vraie fenêtre, hors de l'écran, conduite par ses propres boutons : supports simulés, processus factices, aucun moteur réel, journal de Windows jamais lu.
-public static class WindowSelfTest
+public static partial class WindowSelfTest
 {
     const int No = 7, Cancel = 2;
 
-    sealed class Host(string dir, Func<string, FakeScript> script, params DiskSelfTest.SimDisk[] disks) : DiskSelfTest.SimHost(dir, disks)
+    class Host(string dir, Func<string, FakeScript> script, params DiskSelfTest.SimDisk[] disks) : DiskSelfTest.SimHost(dir, disks)
     {
         readonly string _dir = dir;
         readonly DiskSelfTest.SimDisk[] _disks = disks;
         public readonly List<string> Loads = [];
+        public Func<List<DiskInfo>, EventHistory> Log = _ => new();
+        public (List<GpuDevice> Cards, string Note) Gpus = ([], "Recette : aucune carte.");
+        public int CoreCount;
         public override (string File, IReadOnlyList<string> Args) Command(IReadOnlyList<string> args)
         {
             if (args[1] == "disk") return base.Command(args);
@@ -29,9 +32,9 @@ public static class WindowSelfTest
             return (Environment.ProcessPath!, ["--faux-worker", file, args[1], .. args.Skip(2)]);
         }
         public override double StopSeconds => 1;
-        public override SystemInfo ReadSystem() => new() { Cpu = "Processeur simulé", Ram = "Mémoire simulée", Disks = [.. _disks.Select(d => d.Info)] };
-        public override Task<(List<GpuDevice> Cards, string Note)> CardsAsync() => Task.FromResult<(List<GpuDevice>, string)>(([], "Recette : aucune carte."));
-        public override EventHistory History(DateTime since, List<DiskInfo> d) => new();
+        public override SystemInfo ReadSystem() => new() { Cpu = "Processeur simulé", Ram = "Mémoire simulée", Disks = [.. _disks.Select(d => d.Info)], Cores = [.. Enumerable.Range(0, CoreCount).Select(i => new CoreInfo(i, 0, (ushort)(i / 64), 1UL << i % 64))] };
+        public override Task<(List<GpuDevice> Cards, string Note)> CardsAsync() => Task.FromResult(Gpus);
+        public override EventHistory History(DateTime since, List<DiskInfo> d) => Log(d);
         public override Saumon.Workers.DiskSession.CleanReport CleanLeftovers() => new(0, []);
     }
 
@@ -48,25 +51,30 @@ public static class WindowSelfTest
         return true;
     }
 
-    static MainWindow Open(Host host, Func<Ask, Answer>? ask)
+    static MainWindow Open(Host host, Func<Ask, Answer>? ask, Func<Confirm, bool>? confirm = null)
     {
-        var w = new MainWindow(host, ask) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+        var w = new MainWindow(host, ask, confirm) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
         w.Show();
         Until(() => w.ResetButton.IsEnabled);
         return w;
     }
 
     static void Click(Button b) => b.Dispatcher.Invoke(() => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)));
-    static string Banner(MainWindow w) => w.Banner.Visibility == Visibility.Visible ? w.BannerText.Text : "";
+    /// Messages affichés, repérés par leur rôle, quel que soit leur emplacement.
+    static string Banner(MainWindow w) => w.NoticeScroll.Visibility == Visibility.Visible ? string.Join("\n", Ui.Find<TextBlock>(w.Notices).Where(t => Id(t).StartsWith("Notice-", StringComparison.Ordinal)).Select(t => t.Text)) : "";
+    static string Id(DependencyObject o) => System.Windows.Automation.AutomationProperties.GetAutomationId(o);
     static string Name(DependencyObject o) => System.Windows.Automation.AutomationProperties.GetName(o);
-    static void Choose(MainWindow w, params string[] titles) { foreach (var b in w.TestList.Children.OfType<CheckBox>().ToList()) b.IsChecked = titles.Any(t => Name(b).StartsWith(t, StringComparison.Ordinal)); }
-    static ComboBox Combo(MainWindow w, string name) => w.TestList.Children.OfType<Panel>().SelectMany(p => p.Children.OfType<ComboBox>()).Concat(w.TestList.Children.OfType<ComboBox>()).First(c => Name(c).StartsWith(name, StringComparison.Ordinal));
+    static void Choose(MainWindow w, params string[] titles) { foreach (var b in Ui.Find<CheckBox>(w.TestList).ToList()) b.IsChecked = titles.Any(t => Name(b).StartsWith(t, StringComparison.Ordinal)); }
+    static ComboBox Combo(MainWindow w, string name) => Ui.Find<ComboBox>(w.TestList).First(c => Name(c).StartsWith(name, StringComparison.Ordinal));
     static bool Idle(MainWindow w) => w.StartButton.Visibility == Visibility.Visible && w.ResetButton.IsEnabled;
     static string Texts(DependencyObject o) => o is TextBlock t ? t.Text : string.Join("\n", LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().Select(Texts));
 
-    public static void Run(Action<string, bool> check)
+    public static void Run(Action<string, bool> check) => Isolated(check, "Fenêtre : ", Recovery, Crashes, Closing, Writes);
+
+    /// Données privées et neuves pour chaque cas, effacées à la fin ; celles de l'utilisateur ne sont jamais ouvertes.
+    static void Isolated(Action<string, bool> check, string prefix, params Action<Action<string, bool>, Func<string>>[] cases)
     {
-        void C(string name, bool ok) => check("Fenêtre : " + name, ok);
+        void C(string name, bool ok) => check(prefix + name, ok);
         string? saved = Environment.GetEnvironmentVariable("SAUMON_DATA");
         string root = Path.Combine(Path.GetTempPath(), "saumon-fenetre-" + Guid.NewGuid().ToString("N")[..8]);
         int n = 0;
@@ -76,14 +84,10 @@ public static class WindowSelfTest
             Environment.SetEnvironmentVariable("SAUMON_DATA", Path.Combine(d, "donnees"));
             return d;
         }
-        var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-        app.InitializeComponent();
+        Application();
         try
         {
-            Recovery(C, Data);
-            Crashes(C, Data);
-            Closing(C, Data);
-            Writes(C, Data);
+            foreach (var run in cases) run(C, Data);
         }
         finally
         {
@@ -91,6 +95,13 @@ public static class WindowSelfTest
             Environment.SetEnvironmentVariable("SAUMON_DATA", saved);
             try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
+    }
+
+    /// Une seule application par processus : les deux parties de la recette la partagent.
+    static void Application()
+    {
+        if (System.Windows.Application.Current != null) return;
+        new App { ShutdownMode = ShutdownMode.OnExplicitShutdown }.InitializeComponent();
     }
 
     static FakeScript Short() => new() { DoneAt = DateTime.UtcNow.AddSeconds(0.4) };
@@ -166,8 +177,8 @@ public static class WindowSelfTest
         var w = Open(host, a => { asked.Add(a); return a.Kind == AskKind.Write ? answer : Answer.Yes; });
         void Pick(MainWindow win)
         {
-            Combo(win, "Niveau de test du disque").SelectedIndex = 1;
-            Until(() => win.TestList.Children.OfType<Panel>().Any(p => p.Children.OfType<ComboBox>().Any(c => Name(c).StartsWith("Durée du test du disque", StringComparison.Ordinal))));
+            Combo(win, "Que faire avec le disque").SelectedIndex = 1;
+            Until(() => Ui.Find<ComboBox>(win.TestList).Any(c => Name(c).StartsWith("Durée de chaque test de disque", StringComparison.Ordinal)));
             Combo(win, "Durée du parcours carte mère").SelectedIndex = 1;
             Until(() => Combo(win, "Durée du parcours carte mère").SelectedIndex == 1 && win.TestList.IsLoaded, 1);
             Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);

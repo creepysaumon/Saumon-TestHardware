@@ -18,6 +18,7 @@ public static class Program
         if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
         if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
         if (args.Length >= 2 && args[0] == "--demo") return DemoReports.Write(args[1]);
+        if (args.Length >= 2 && args[0] == "--captures") return WindowShots.Write(args[1]);
         if (args.Length >= 1 && args[0] is "--help" or "-h" or "/?") return Help();
 
         using var mutex = new Mutex(true, "Saumon-TestHardware-UI", out bool first);
@@ -37,7 +38,8 @@ public static class Program
             Sans argument : ouvre l'interface.
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|reprise|fenetre|cpu|gpu]
+              --captures dossier             images de la fenêtre sur données fictives
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|reprise|fenetre|parcours|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
