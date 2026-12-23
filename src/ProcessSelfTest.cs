@@ -117,6 +117,18 @@ public static class ProcessSelfTest
         info($"poignées ouvertes après chaque passage : {string.Join(", ", held)}");
         C("poignées rendues : 21 processus de plus n'en laissent pas une par processus", held[2] - held[1] <= 5);
 
+        // Le coordinateur lui-même échoue en plein parcours : les processus voient leur entrée se fermer et s'arrêtent d'eux-mêmes.
+        var left = new List<int>();
+        bool threw = false;
+        IBoardLauncher owner = new TestRunner.ProcessLauncher(new ScriptHost(dir, _ => new()), _ => { });
+        using (owner)
+        {
+            var camp = new BoardCampaign(owner, new TestRunner.RealClock(CancellationToken.None)) { Tick = 0.1, Watch = () => throw new FormatException("défaut simulé du coordinateur") };
+            try { camp.Run([new("cpu", "Processeur et mémoire", 3, ["cpu", "ram"])], "recette"); } catch (FormatException) { threw = true; }
+            left = camp.Started.Select(w => w.Pid).ToList();
+        }
+        C("défaut du coordinateur en plein parcours, aucun processus laissé derrière", threw && left.Count == 2 && SpinWait.SpinUntil(() => left.All(p => !Living(p)), 5000));
+
         double Delay(string path, string from, string to) => ok.Steps.First(s => s.Step.Path == path && s.Step.What == to).At - ok.Steps.First(s => s.Step.Path == path && s.Step.What == from).At;
         double swap = ok.Steps.First(s => s.Step is { Path: "gpu", What: "lancé" }).At - ok.Steps.First(s => s.Step.What == BoardCampaign.Requested).At;
         info($"passage processeur et mémoire → carte graphique, processus factices : {swap:0.00} s entre la demande d'arrêt et le lancement suivant ; réponse à l'arrêt : cpu {Delay("cpu", BoardCampaign.Requested, "terminé"):0.00} s, ram {Delay("ram", BoardCampaign.Requested, "terminé"):0.00} s, gpu {Delay("gpu", BoardCampaign.Requested, "terminé"):0.00} s");

@@ -301,6 +301,7 @@ public sealed partial class TestRunner
             if (_disposed) return;
             _ = Exited;
             _disposed = true;
+            try { _p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } // un processus encore en vie y voit la demande d'arrêt
             _p.Dispose();
         }
     }
