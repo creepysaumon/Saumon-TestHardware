@@ -20,6 +20,12 @@ public static class Report
         _ => "Interrompu",
     };
 
+    /// Un test réussi sans journal lisible ne dit rien des incidents : les deux constats restent séparés dès le titre.
+    public static string StatusText(TestResult r) => r is { Status: TestStatus.Ok, WindowsReadable: false }
+        ? $"{(r.Disk == null && r.Board == null ? "Calculs réussis" : "Réussi")} · incidents Windows non vérifiables" : StatusText(r.Status);
+    /// Même texte à l'intérieur d'une phrase.
+    public static string StatusInline(TestResult r) => StatusText(r) is var t ? char.ToLowerInvariant(t[0]) + t[1..] : "";
+
     /// Comptes séparés : incidents, comparaisons fausses vérifiées, sessions de test indépendantes.
     public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {Diagnosis.Plural((int)Math.Min(d.FalseComparisons, int.MaxValue), "comparaison fausse vérifiée", "comparaisons fausses vérifiées")} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
 
@@ -84,8 +90,8 @@ public static class Report
         {
             b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
             foreach (var r in Enumerable.Reverse(results))
-                b.Append($"<tr{(d.ResetAt is { } rs && Period.ToUtc(r.Start) <= Period.ToUtc(rs) ? " class=m" : "")}><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{StatusText(r.Status)}{(d.ResetAt is { } ra && Period.ToUtc(r.Start) <= Period.ToUtc(ra) ? " (archivé)" : "")}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
-                 .Append(string.Join("<br>", r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [$"Et {r.Errors.Count(e => e.Gpu == null) - 20} autres"] : []).Concat(r.Notes.Select(E)))).Append("</td></tr>");
+                b.Append($"<tr{(d.ResetAt is { } rs && Period.ToUtc(r.Start) <= Period.ToUtc(rs) ? " class=m" : "")}><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{E(StatusText(r))}{(d.ResetAt is { } ra && Period.ToUtc(r.Start) <= Period.ToUtc(ra) ? " (archivé)" : "")}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
+                 .Append(string.Join("<br>", r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [$"Et {r.Errors.Count(e => e.Gpu == null) - 20} autres"] : []).Concat(CpuText.Notes(r).Select(E)))).Append("</td></tr>");
             b.Append("</table>");
         }
         var cpu = results.Where(r => r.Cpu != null || r.Errors.Any(e => e.Fault != null)).TakeLast(10).Reverse().ToList();
@@ -98,7 +104,7 @@ public static class Report
         if (disk.Count > 0) b.Append("<h2>Détail des supports de stockage</h2>");
         foreach (var r in disk)
         {
-            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r.Status))}</h3><ul>");
+            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>");
             foreach (var l in DiskText.Lines(r)) b.Append($"<li>{E(l)}</li>");
             b.Append("</ul>");
         }
@@ -106,7 +112,7 @@ public static class Report
         if (board.Count > 0) b.Append("<h2>Carte mère et interconnexions</h2><p class=m>Aucune mesure de tension, d'étage d'alimentation ou de piste : seuls les chemins observables par le système sont décrits ou sollicités.</p>");
         foreach (var r in board)
         {
-            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r.Status))}</h3><ul>");
+            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>");
             foreach (var l in BoardText.Lines(r.Board!)) b.Append($"<li>{E(l)}</li>");
             b.Append("</ul>");
         }

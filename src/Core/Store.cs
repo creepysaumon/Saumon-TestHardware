@@ -48,6 +48,8 @@ public sealed class TestResult
     public CpuSummary? Cpu { get; set; }
     /// Incidents relevés par Windows pendant le test. Ils gardent leur gravité : ce ne sont pas des écarts de calcul.
     public List<HwEvent>? Windows { get; set; }
+    /// Journal de Windows lisible pour toute la durée du test (ajouté en 0.2.1). Null : non enregistré, aucune conclusion possible.
+    public bool? WindowsReadable { get; set; }
 
     // Champs ajoutés en 0.1.2. Absents : test d'une version précédente, couverture inconnue.
     /// Un bilan par carte testée par ce processus (une seule pour un test de carte, plusieurs pour l'alimentation).

@@ -149,8 +149,8 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(PastFact.Focus, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Ui.Sign(Ui.Of(r.Status))} {Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}{suffix}", Ui.Brush(Ui.Of(r.Status)),
-        CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+    Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Ui.Sign(Ui.Of(r.Status))} {Report.StatusText(r)}, {Diagnosis.Duration(r.Seconds)}{suffix}", Ui.Brush(Ui.Of(r.Status)),
+        CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(CpuText.Notes(r)).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
         action, () =>
         {
             if (!_confirm(new("Supprimer un test", $"Supprimer définitivement le résultat « {r.Name} » du {r.Start:dd/MM/yyyy à HH:mm} ?", ["Ses preuves détaillées seront perdues.", "Le journal de Windows n'est pas modifié."], "Supprimer ce test"))) return false;

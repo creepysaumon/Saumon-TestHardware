@@ -405,6 +405,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     {
         var events = seen.Events.Where(e => e.Weight >= 2 && e.Time >= res.Start && e.Time <= end).ToList();
         if (events.Count > 0) res.Windows = events;
+        res.WindowsReadable = seen.Readable;
         foreach (var g in events.GroupBy(e => e.Text)) res.Notes.Add($"Signalé par Windows pendant le test : {g.Key}" + (g.Count() > 1 ? $", {g.Count()} fois" : ""));
         bool gpuTest = test.Workers.All(w => w.Kind == "gpu");
         if (!seen.Readable) res.Notes.Add(gpuTest ? "Journal de Windows illisible : seuls les calculs ont été vérifiés, une réinitialisation du pilote n'aurait pas pu être vue"

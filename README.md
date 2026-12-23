@@ -449,7 +449,8 @@ Exemple : essai court sur F:, avec erreur volontaire (exemple de recette : posit
 - Un test réussi ne prouve pas qu'un composant est sain.
 - Un rejeu reproduit les données et le cœur, pas la fréquence, la température ni l'état électrique d'origine.
 - Le test du processeur ne règle ni tension, ni fréquence, et n'utilise pas AVX-512.
-- La température du processeur n'est pas mesurée (il faudrait un pilote noyau). Les mesures en direct de la carte
+- Quand le journal de Windows est illisible, un test réussi est affiché « Calculs réussis · incidents Windows non vérifiables ». Cet état est gardé avec le résultat ; pour un résultat d'une version précédente, il est dit non enregistré.
+- La température du processeur n'est pas mesurée (il faudrait un pilote noyau) : chaque test du processeur l'écrit, sans supposer qu'elle était normale. Les mesures en direct de la carte
   graphique ne concernent que NVIDIA.
 - L'usage mémoire de Windows lui-même ne peut pas être testé : MemTest86 complète ce point.
 - Le regroupement des incidents repose sur l'heure, la session, le redémarrage et les identifiants que Windows donne. Il ne désigne jamais une cause : un incident « cause à isoler » se lève par des tests séparés, pas par le texte du rapport.

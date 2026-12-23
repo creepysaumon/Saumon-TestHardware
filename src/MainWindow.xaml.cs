@@ -205,7 +205,7 @@ public partial class MainWindow : Window
     {
         TestStatus.AppCrash => $"L'application s'est arrêtée pendant le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}, à l'étape « {r.LastStep} ». Windows n'a pas redémarré. Cela ne désigne aucun composant, et le résultat de ce test reste inconnu. Rien n'est relancé : vous pouvez refaire ce test quand vous le souhaitez.",
         TestStatus.PcCrash => $"Le PC s'est arrêté le {r.Start.AddSeconds(r.Seconds):dd/MM à HH:mm} pendant le test « {r.Name} », à l'étape « {r.LastStep} ». La cause reste inconnue : aucun composant n'est désigné. Rien n'est relancé. Vérifiez d'abord vos derniers fichiers, puis refaites ce test seul pour voir si l'arrêt se reproduit.",
-        _ => $"L'application s'est fermée juste après le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}. Son résultat a été retrouvé : {Report.StatusText(r.Status).ToLowerInvariant()}.",
+        _ => $"L'application s'est fermée juste après le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}. Son résultat a été retrouvé : {Report.StatusInline(r)}.",
     }) + (r.Status is TestStatus.AppCrash or TestStatus.PcCrash ? string.Concat(r.Notes.Select(n => " " + n)) : "");
 
     /// Enregistrement demandé par un bouton : un échec est dit, jamais passé sous silence.

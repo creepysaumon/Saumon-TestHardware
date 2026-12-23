@@ -82,7 +82,7 @@ public partial class MainWindow
         var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host };
         runner.Started += (t, i) => Dispatcher.BeginInvoke(() => Begin(t, i));
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
-        runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
+        runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusInline(r)}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
         string? halted = null;
         runner.Halted += why => { halted = why; Dispatcher.BeginInvoke(() => AddLog(why)); };
         var token = _stop.Token;

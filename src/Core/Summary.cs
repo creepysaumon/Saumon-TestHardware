@@ -181,7 +181,9 @@ public sealed class Summary
         if (full.Count > 0) parts.Add("test mené au bout : " + List(full.Select(c => c.Title)));
         if (part.Count > 0) parts.Add("test incomplet ou en erreur : " + List(part.Select(c => c.Title)));
         if (none.Count > 0) parts.Add("pas testé : " + List(none.Select(c => c.Title)));
-        return string.Join(" ; ", parts) + "." + (d.Coverage == "" ? "" : " " + d.Coverage);
+        // Le journal peut être lisible maintenant et ne pas l'avoir été pendant un test : le résultat garde ce qu'il savait.
+        int blind = l.Count(r => r is { Status: TestStatus.Ok, WindowsReadable: false });
+        return string.Join(" ; ", parts) + "." + (blind == 0 ? "" : $" Incidents Windows non vérifiables pour {Diagnosis.Plural(blind, "test réussi", "tests réussis")}.") + (d.Coverage == "" ? "" : " " + d.Coverage);
     }
 
     static string Proven(Diagnosis d, List<TestResult> l)
