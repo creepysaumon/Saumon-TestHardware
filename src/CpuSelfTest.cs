@@ -341,7 +341,7 @@ static class CpuSelfTest
         check("Protocole : code 0 et résumé complet", A(ok, 0) == TestRunner.Outcome.Finished && ok.Notes.Count == 0);
         var silent = new TestResult { Cpu = Good };
         check("Protocole : code 2 sans détail, ni réussite ni panne inventée", A(silent, 2) == TestRunner.Outcome.Skipped && silent.Errors.Count == 0 && silent.Notes[0].Contains("Anomalie de protocole"));
-        check("Protocole : code 2 sans détail, autres tests aussi ; carte graphique sans bilan refusée", A(new(), 2, true, 0, "gpu") == TestRunner.Outcome.Skipped && A(new(), 0, true, 0, "disk") == TestRunner.Outcome.Finished && A(new(), 0, true, 0, "gpu") == TestRunner.Outcome.Skipped);
+        check("Protocole : code 2 sans détail, autres tests aussi ; carte graphique et disque sans bilan refusés (disque, était : accepté)", A(new(), 2, true, 0, "gpu") == TestRunner.Outcome.Skipped && A(new(), 0, true, 0, "disk") == TestRunner.Outcome.Skipped && A(new(), 0, true, 0, "gpu") == TestRunner.Outcome.Skipped);
         check("Protocole : code 0 avec une erreur", A(new() { Cpu = Good }, 0, true, 1) == TestRunner.Outcome.Skipped);
         check("Protocole : résumé absent ou flux tronqué", A(new(), 0) == TestRunner.Outcome.Skipped && A(new() { Cpu = Good }, 0, false) == TestRunner.Outcome.Skipped);
         check("Protocole : code 3, non concluant", A(new(), 3) == TestRunner.Outcome.Skipped);
@@ -372,7 +372,7 @@ static class CpuSelfTest
         check("Verdict : WHEA hors de la fenêtre du test, sans effet", End(def[0], TestRunner.Outcome.Finished, false, H(W("cpu", -5), W("cpu", 45))).Status == TestStatus.Ok);
         check("Verdict : WHEA PCI Express pendant le test du processeur, noté sans l'accuser", End(def[0], TestRunner.Outcome.Finished, false, H(W("power", 5))) is { Status: TestStatus.Ok, Windows.Count: 1, Notes.Count: 1 });
         check("Verdict : journal illisible, mention visible", End(def[0], TestRunner.Outcome.Finished, false, new() { Readable = false }).Notes.Any(n => n.Contains("illisible")));
-        check("Verdict : test combiné, crédit à l'alimentation seulement", End(def.Last(), TestRunner.Outcome.Finished, false, H()) is { Key: "power", Status: TestStatus.Ok, Credit: 360 });
+        check("Verdict : test combiné, crédit à l'alimentation seulement", End(def.First(t => t.Id == "power"), TestRunner.Outcome.Finished, false, H()) is { Key: "power", Status: TestStatus.Ok, Credit: 360 });
     }
 
     // ---- Historique et état de santé.

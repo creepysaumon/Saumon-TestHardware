@@ -225,9 +225,11 @@ public static class IncidentText
         if (kinds.Contains("ralentissement")) yield return "Un ralentissement seul n'est pas une corruption : surveiller s'il se répète, et vérifier l'espace libre et la température du disque.";
     }
 
-    public static IEnumerable<string> Why(Incident i) => i.Why.Count == 0
-        ? [i.Members.Count == 1 ? "Observation isolée : rien ne la rattache à une autre." : "Rapprochement direct."]
-        : i.Why.Select(w => char.ToUpperInvariant(w[0]) + w[1..] + ".").Concat(i.Possible.Select(p => char.ToUpperInvariant(p[0]) + p[1..] + "."));
+    /// Les rapprochements possibles (non retenus) sont toujours montrés, même pour une observation seule dans son incident.
+    public static IEnumerable<string> Why(Incident i) => (i.Why.Count == 0
+        ? [i.Members.Count == 1 ? (i.Possible.Count == 0 ? "Observation isolée : rien ne la rattache à une autre." : "Observation seule dans cet incident, mais proche d'autres incidents.") : "Rapprochement direct."]
+        : i.Why.Select(w => char.ToUpperInvariant(w[0]) + w[1..] + "."))
+        .Concat(i.Possible.Select(p => char.ToUpperInvariant(p[0]) + p[1..] + "."));
 
     public static IEnumerable<string> Proofs(Incident i) => i.Members.Select(m =>
         $"#{m.Id} {m.Source switch { ObservationSource.Test => "Test", ObservationSource.Windows => "Journal de Windows", ObservationSource.BlueScreen => "Écran bleu", _ => "Redémarrage noté par Windows" }}"

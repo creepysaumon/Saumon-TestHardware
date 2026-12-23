@@ -56,6 +56,51 @@ public static class DemoReports
         var d3 = Diagnosis.Build(worn, h3, [cpu], [], at);
         File.WriteAllText(Path.Combine(dir, "3-double-panne-possible.html"), Report.Html(worn, d3, [cpu], "Double panne possible : deux alertes indépendantes, gardées séparées."));
         Out.WriteLine($"3-double-panne-possible.html : {d3.Headline}");
+
+        // Pages suivantes : disque B sans erreur d'intégrité, pour que chaque page ne montre que son sujet.
+        sys.Disks[1] = sys.Disks[1] with { Nvme = new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 0, 3100) { Returned = 512 } };
+        // 4. SSD : consultation de l'état du support, sans écriture.
+        var nvme = sys.Disks[0];
+        var state = new TestResult { Id = nvme.Key, Key = nvme.Key, Title = $"Disque {nvme.Title} · état du support", Profile = "état", Status = TestStatus.Inventory, Start = at.AddMinutes(-20), Seconds = 1, Credit = 0,
+            Disk = new DiskSummary { Target = @"C:\", Mode = "state", End = "consultation", Before = nvme.Nvme, After = nvme.Nvme }, Notes = ["Consultation de l'état du support : aucune écriture, aucun fichier d'essai. Ce n'est pas un test d'intégrité des données.", .. DiskText.State(nvme, nvme.Nvme)] };
+        Page("4-ssd-etat-du-support.html", "SSD : état déclaré consulté, sans écriture ni test d'intégrité (données fictives).", [], [state], Period.Empty, at);
+
+        // 5. SSD : test d'intégrité sur fichier temporaire, complet, puis un écart relu.
+        LatencyStat L(string op, int size, int depth, int count, double med, double p95, double p99, double max, double mbps) =>
+            new() { Op = op, Size = size, Depth = depth, Count = count, Bytes = (long)count * size, Seconds = (double)count * size / 1e6 / mbps, MedianMs = med, P95Ms = p95, P99Ms = p99, MaxMs = max };
+        var full = new DiskSummary
+        {
+            Target = @"C:\", Mode = "full", Pattern = "v2", Seed = 0x5EED5EED5EED5EED, Profile = "Standard", LogicalSector = 512, PhysicalSector = 4096, IoMode = "sans cache de Windows, écriture immédiate ; le cache interne du SSD n'est pas contourné",
+            Budget = 8L << 30, Planned = 8L << 30, WritesPlanned = 1024, Submitted = 8L << 30, Written = 8L << 30, Verified = 8L << 30, ReadTotal = 56L << 30, Passes = 7, End = DiskSummary.Done, Complete = true,
+            Latency = [L("écriture séquentielle", 8 << 20, 1, 1024, 4.1, 6.3, 9.8, 41, 1950), L("lecture séquentielle", 8 << 20, 1, 7168, 2.6, 3.4, 5.1, 18, 3100), L("lecture aléatoire", 4096, 1, 41000, 0.07, 0.11, 0.19, 2.4, 58), L("lecture aléatoire", 4096, 4, 52000, 0.09, 0.15, 0.31, 3.1, 170)],
+            Before = nvme.Nvme, After = nvme.Nvme! with { DataUnitsWritten = 16_800 }, MaxTempC = 52, Limits = ["les relectures peuvent venir du cache interne du SSD"],
+        };
+        var okDisk = new TestResult { Id = nvme.Key, Key = nvme.Key, Title = "Disque " + nvme.Title, Profile = "Standard", Status = TestStatus.Ok, Start = at.AddHours(-3), Seconds = 180, Planned = 180, Credit = 180, Disk = full };
+        Page("5-ssd-test-integrite.html", "SSD : test d'intégrité complet sur fichier temporaire, couverture réelle et latences (données fictives).", [], [okDisk], Period.Empty, at);
+        var fault = new DiskFault { Id = 1, Kind = DiskFault.Data, Target = @"D:\", Offset = 3L << 30, Block = 384, Requested = 8 << 20, Received = 8 << 20, Pattern = "v2", Seed = 0x5EED5EED5EED5EED,
+            ByteOffset = (3L << 30) + 1_234_567, Expected = 0x9C, Read = 0x1C, BitsDiffering = 1, BytesDiffering = 1, FoundBlock = -1, Reread = "identique : écart persistant" };
+        var bad = new TestResult { Id = sys.Disks[1].Key, Key = sys.Disks[1].Key, Title = "Disque " + sys.Disks[1].Title, Profile = "Standard", Status = TestStatus.Errors, Start = at.AddHours(-1), Seconds = 64, Planned = 180, Credit = 0,
+            Errors = [new(sys.Disks[1].Key, DiskText.Fault(fault)) { Kind = DiskFault.Data, Disk = fault }],
+            Disk = new DiskSummary { Target = @"D:\", Mode = "full", Pattern = "v2", Seed = 0x5EED5EED5EED5EED, Profile = "Standard", LogicalSector = 512, PhysicalSector = 4096, Budget = 8L << 30, Planned = 8L << 30, WritesPlanned = 1024,
+                Submitted = 4L << 30, Written = 4L << 30, Verified = 3L << 30, ReadTotal = 3L << 30, Passes = 0, Complete = false, End = DiskSummary.Integrity, DataFaults = 1, Missing = ["arrêt après une donnée fausse : écritures de test arrêtées"] } };
+        Page("5b-ssd-donnee-fausse.html", "SSD : donnée relue différente, écritures arrêtées, sauvegarde conseillée (données fictives).", [], [bad], Period.Empty, at);
+
+        // 6 et 7. Carte mère et interconnexions : inventaire passif, puis parcours de 8 min simulé.
+        var passive = new TestResult { Id = "board", Key = "platform", Title = "Carte mère et interconnexions", Profile = "analyse passive", Status = TestStatus.Inventory, Start = at.AddMinutes(-30), Seconds = 2, Credit = 0,
+            Board = new BoardSummary { Profile = "analyse passive", Topology = Topology.Describe(sys.Devices, sys.Disks), Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité",
+                Paths = [new("Processeur, mémoire, carte graphique, SSD", "non exercés", "choisissez une durée pour les solliciter"), new("USB, réseau, audio", "observés passivement, non exercés")] } };
+        Page("6-carte-mere-passive.html", "Carte mère et interconnexions : inventaire passif des liaisons (données fictives).", [], [passive], Period.Empty, at);
+        var board = BoardSelfTest.Simulate(480, contention: true);
+        board.Topology = Topology.Describe(sys.Devices, sys.Disks);
+        board.Simulated = false; // page de démonstration : tout y est fictif, comme sur les autres pages ; dit explicitement ci-dessous
+        board.Limits.Add("parcours produit par le coordinateur avec des processus simulés, pour la démonstration : aucun matériel sollicité");
+        var run = new TestResult { Id = "board", Key = "platform", Title = "Carte mère et interconnexions", Profile = "8 min", Status = TestStatus.Ok, Start = at.AddHours(-2), Seconds = board.Actual, Planned = 480, Credit = 0, Board = board };
+        Page("7-carte-mere-parcours.html", "Carte mère et interconnexions : parcours de 8 min entièrement simulé, contention possible entre la carte graphique et le SSD.", [], [run], Period.Empty, at);
+
+        // 8. Cas guide : gel en jeu pendant un chargement ; contrôleur de stockage réinitialisé, erreur PCI Express, pilote graphique redémarré.
+        var g0 = at.AddHours(-4);
+        RawEvent[] guide = [Ev(g0, "stornvme", 129, 3, @"\Device\RaidPort0"), Ev(g0.AddSeconds(12), "Microsoft-Windows-WHEA-Logger", 17, 3, "PCI\\VEN_10DE&DEV_2684"), Ev(g0.AddSeconds(25), "Display", 4101, 3)];
+        Page("8-cas-guide-gel-en-jeu.html", "Cas guide : gel pendant le chargement d'une zone. Quelles observations sont liées, vos données sont-elles en danger, que vérifier d'abord ?", guide, [state], Period.Empty, at);
         return 0;
     }
 
@@ -63,8 +108,21 @@ public static class DemoReports
     {
         var s = new SystemInfo
         {
-            Disks = [new(0, "NVMe fictif A", "1.0", 1_000_000_000_000, "C", @"C:\", 0, 0, new Native.NvmeHealth(0, 38, 100, 10, 4, 3, 0, 1200), "DEMO-A"),
-                     new(1, "NVMe fictif B", "1.0", 2_000_000_000_000, "D", @"D:\", 1, 0, new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 2, 3100), "DEMO-B")],
+            Disks = [new(0, "NVMe fictif A", "1.0", 1_000_000_000_000, "C", @"C:\", 0, 0, new Native.NvmeHealth(0, 38, 100, 10, 4, 3, 0, 1200) { DataUnitsWritten = 0, Returned = 512 }, "DEMO-A") { Bus = 17, Media = "SSD", Pnp = @"SCSI\DISK&VEN_NVME&PROD_A\5&1" },
+                     new(1, "NVMe fictif B", "1.0", 2_000_000_000_000, "D", @"D:\", 1, 0, new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 2, 3100) { Returned = 512 }, "DEMO-B") { Bus = 17, Media = "SSD", Pnp = @"SCSI\DISK&VEN_NVME&PROD_B\5&2" }],
+            Devices =
+            [
+                new(@"ACPI\PNP0A08\0", null, "System", "Complexe racine PCI Express fictif"),
+                new(@"PCI\VEN_8086&DEV_A70D\3&1", @"ACPI\PNP0A08\0", "System", "Port racine PCIe 1 (fictif)", Speed: 4, Width: 16, MaxSpeed: 5, MaxWidth: 16),
+                new(@"PCI\VEN_10DE&DEV_2684\4&1", @"PCI\VEN_8086&DEV_A70D\3&1", "Display", "Carte graphique fictive", Speed: 4, Width: 16, MaxSpeed: 4, MaxWidth: 16),
+                new(@"PCI\VEN_8086&DEV_A74D\3&2", @"ACPI\PNP0A08\0", "System", "Port racine PCIe 2 (fictif)"),
+                new(@"PCI\VEN_144D&DEV_A80A\4&2", @"PCI\VEN_8086&DEV_A74D\3&2", "SCSIAdapter", "Contrôleur NVMe fictif A", Speed: 3, Width: 4, MaxSpeed: 4, MaxWidth: 4),
+                new(@"SCSI\DISK&VEN_NVME&PROD_A\5&1", @"PCI\VEN_144D&DEV_A80A\4&2", "DiskDrive", "NVMe fictif A"),
+                new(@"PCI\VEN_8086&DEV_7A84\3&3", @"ACPI\PNP0A08\0", "System", "Pont du chipset (fictif)"),
+                new(@"PCI\VEN_144D&DEV_A80B\4&3", @"PCI\VEN_8086&DEV_7A84\3&3", "SCSIAdapter", "Contrôleur NVMe fictif B", Speed: 4, Width: 4, MaxSpeed: 4, MaxWidth: 4),
+                new(@"SCSI\DISK&VEN_NVME&PROD_B\5&2", @"PCI\VEN_144D&DEV_A80B\4&3", "DiskDrive", "NVMe fictif B"),
+                new(@"PCI\VEN_8086&DEV_7AE0\3&4", @"PCI\VEN_8086&DEV_7A84\3&3", "USB", "Contrôleur hôte USB xHCI fictif"),
+            ],
         };
         s.Cpu = "Processeur fictif 8 cœurs"; s.Board = "Carte mère fictive"; s.Bios = "1.00"; s.Ram = "2 × 16 Go fictifs"; s.Windows = "10.0.26100";
         return s;

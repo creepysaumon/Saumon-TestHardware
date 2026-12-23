@@ -17,11 +17,40 @@ public static class Program
         if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
         if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
         if (args.Length >= 2 && args[0] == "--demo") return DemoReports.Write(args[1]);
+        if (args.Length >= 1 && args[0] is "--help" or "-h" or "/?") return Help();
 
         using var mutex = new Mutex(true, "Saumon-TestHardware-UI", out bool first);
         if (!first && !args.Contains("--restart")) return 0;
         var app = new App();
         app.InitializeComponent();
         return app.Run(new MainWindow());
+    }
+
+    /// Aide intégrée : mêmes commandes et mêmes limites que le README.
+    static int Help()
+    {
+        using var o = new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false));
+        o.Write("""
+            Saumon-TestHardware : cherche les composants instables d'un PC.
+
+            Sans argument : ouvre l'interface.
+              --report fichier.html          rapport sans ouvrir l'interface
+              --demo dossier                 rapports de démonstration sur données fictives
+              --selftest [periode|incidents|gpu|disque|carte-mere]
+                                             recette simulée, sans charge réelle
+              --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
+
+            Disques (aucune écriture sans votre choix ; vos fichiers ne servent jamais de jeu d'essai) :
+              --worker disk path=F:\ sizegb=1 seconds=30 standalone inject
+                fichier temporaire neuf sur F:, relu et comparé, erreur volontaire à retrouver
+              Options : folder=F:\Essais  maxgb=8  pattern=v1|v2  seed=0x5EED5EED5EED5EED  depth=1|4  rest=60  mode=replay
+              Refusé : chemin réseau, relatif ou de périphérique ; taille hors de 0 à 64 Gio ; option inconnue.
+
+            Carte mère et interconnexions : depuis l'interface (analyse passive, ou 2, 8, 30, 60 min).
+            Aucune mesure de tension, d'étage d'alimentation ou de piste.
+
+            Codes de sortie d'un test : 0 complet sans erreur, 2 erreurs trouvées, 3 non concluant ou refusé.
+            """);
+        return 0;
     }
 }

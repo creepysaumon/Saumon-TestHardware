@@ -26,6 +26,8 @@ public sealed class Msg
     public string? Kind { get; set; }            // pour error : nature (stall, data, io), si le test la connaît
     public List<GpuSummary>? Gpus { get; set; }  // pour done : un bilan par carte testée
     public List<GpuDevice>? Inventory { get; set; } // pour inventory : cartes vues
+    public DiskSummary? Disk { get; set; }       // pour done : bilan du test disque
+    public DiskFault? DiskFault { get; set; }    // pour error et replay : preuve d'un écart du test disque
     /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
     public long Beat { get; set; }
 
@@ -103,10 +105,10 @@ public sealed class WorkerContext : IDisposable
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
-    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null, string? kind = null)
+    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null, string? kind = null, DiskFault? disk = null)
     {
         if (Interlocked.Increment(ref _errors) <= MaxReported)
-            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu, Kind = kind });
+            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu, Kind = kind, DiskFault = disk });
     }
 }
 
@@ -122,7 +124,8 @@ public static class WorkerHost
         Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
 
         // L'application tient l'entrée standard ouverte : si elle se ferme, le test s'arrête proprement.
-        if (ctx.Arg("standalone", "non") == "non")
+        // Le disque en mode serve lit lui-même ses commandes (read, rest, stop) sur cette entrée.
+        if (ctx.Arg("standalone", "non") == "non" && !(kind == "disk" && ctx.Arg("mode", "full") == "serve"))
             new Thread(() =>
             {
                 using var r = new StreamReader(Console.OpenStandardInput());
@@ -133,6 +136,7 @@ public static class WorkerHost
         using var timer = new Timer(_ => ctx.Progress(), null, 250, 250);
         CpuSummary? cpu = null;
         List<GpuSummary>? gpus = null;
+        DiskSummary? disk = null;
         try
         {
             switch (kind)
@@ -140,7 +144,7 @@ public static class WorkerHost
                 case "cpu": cpu = CpuTest.Run(ctx); break;
                 case "ram": MemoryTest.Run(ctx); break;
                 case "gpu": gpus = GpuTest.Run(ctx); break;
-                case "disk": DiskTest.Run(ctx); break;
+                case "disk": disk = DiskTest.Run(ctx); break;
                 default: throw new NotSupportedException($"Test inconnu : {kind}");
             }
         }
@@ -151,16 +155,19 @@ public static class WorkerHost
         }
         if (cpu is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = "Test processeur incomplet. " + string.Join(". ", cpu.Missing) });
         if (kind == "gpu" && ctx.Arg("mode", "full") == "list") { ctx.Send(new Msg { T = "done" }); return 0; }
-        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu, Gpus = gpus });
+        if (disk is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = $"Test disque incomplet : {string.Join(" ; ", disk.Missing)}" });
+        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu, Gpus = gpus, Disk = disk });
         // Carte graphique : 0 seulement si chaque carte demandée a terminé son plan. Un rejeu n'est jamais un plan complet.
-        return Code(ctx.Errors, cpu, gpus);
+        return Code(ctx.Errors, cpu, gpus, disk);
     }
 
     /// 0 : plan demandé complet sans écart ; 2 : écarts détectés ; 3 : essai impossible, incohérent ou incomplet. Un rejeu terminé sans écart vaut 0.
-    public static int Code(int errors, CpuSummary? cpu, List<GpuSummary>? gpus)
+    public static int Code(int errors, CpuSummary? cpu, List<GpuSummary>? gpus, DiskSummary? disk = null)
     {
         bool gpuIncomplete = gpus != null && (gpus.Count == 0 || gpus.Any(g => g.Mode == "replay" ? g.End != GpuSummary.Done : !g.Complete));
-        return errors > 0 ? 2 : cpu is { Complete: false } || gpuIncomplete ? 3 : 0;
+        // Disque : un écart observé avec une référence de l'hôte douteuse n'est pas une erreur démontrée du disque.
+        int real = errors - (disk?.ReferenceFaults ?? 0);
+        return real > 0 ? 2 : cpu is { Complete: false } || gpuIncomplete || disk is { Complete: false } || disk?.ReferenceFaults > 0 ? 3 : 0;
     }
 
     static int Refuse(string why)

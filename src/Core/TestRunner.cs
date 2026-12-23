@@ -15,13 +15,21 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
 {
     /// Profil du test processeur ou de la carte graphique, gardé dans l'historique et le rapport.
     public string? Profile { get; init; }
+    /// Parcours carte mère : disque dont l'utilisateur a autorisé l'écriture d'un fichier temporaire (clé), carte graphique (repère) ; null si non exercé.
+    public string? BoardDisk { get; init; }
+    public string? BoardGpu { get; init; }
+    public string BoardDiskWhy { get; init; } = "";
+    public string BoardGpuWhy { get; init; } = "";
 
     /// Durées proposées pour la carte graphique, en plus de « Selon le profil » (1, 8 ou 30 min selon la profondeur choisie).
     public static readonly int[] GpuDurations = [60, 480, 1800, 3600];
 
     /// cpuSeconds et gpuSeconds remplacent la durée de leur seul test ; null suit le profil choisi. Aucune autre durée ne change.
     /// gpuCard : repère d'une carte, ou null pour toutes. Chaque carte est un test séparé, lancé après la précédente.
-    public static List<TestDef> Plan(SystemInfo sys, Depth depth, int? cpuSeconds = null, int? gpuSeconds = null, string? gpuCard = null)
+    /// diskLevels : niveau choisi par disque (« État du support » par défaut, sans écriture) ; diskSeconds : profil SSD choisi (1, 3, 12, 30 ou 60 min).
+    /// boardSeconds : parcours « Carte mère et interconnexions » (0 : analyse passive seule ; 120, 480, 1 800 ou 3 600 s).
+    public static List<TestDef> Plan(SystemInfo sys, Depth depth, int? cpuSeconds = null, int? gpuSeconds = null, string? gpuCard = null,
+        IReadOnlyDictionary<string, DiskLevel>? diskLevels = null, int? diskSeconds = null, int boardSeconds = 0)
     {
         int S(int quick, int standard, int deep) => 60 * (depth switch { Depth.Quick => quick, Depth.Standard => standard, _ => deep });
         int cpu = cpuSeconds ?? S(2, 12, 60);
@@ -40,11 +48,26 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
             foreach (var c in cards)
                 list.Add(new(c.Key, c.Key, CardTitle(c, all), "Transferts, mémoire vidéo, calculs vérifiés hors de la carte, alternances de charge", gpu, [("gpu", $"device={c.Id}")]) { Profile = GpuPlan.ProfileName(gpu) });
         }
-        string gb = depth switch { Depth.Quick => "2", Depth.Standard => "8", _ => "24" };
+        var dp = diskSeconds is { } ds ? DiskProfile.For(ds) : DiskProfile.For(depth);
         foreach (var d in sys.Disks)
-            list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Écrit {gb} Go, relit et compare", S(1, 3, 12), [("disk", $"path={d.TestPath} sizegb={gb}")]));
-        list.Add(new("power", "power", "Alimentation et carte mère", "Processeur, mémoire et carte graphique ensemble", S(1, 6, 30),
+        {
+            // Consultation de l'état par défaut : aucune écriture tant que l'utilisateur n'a pas choisi le test sur fichier temporaire.
+            if ((diskLevels?.GetValueOrDefault(d.Key) ?? DiskLevel.State) == DiskLevel.State || !d.Testable)
+                list.Add(new(d.Key, d.Key, $"Disque {d.Title} · état du support", d.Testable ? "Santé déclarée et journal de Windows, sans écriture ni fichier d'essai" : $"État seulement : {d.Untestable}", 5, []) { Profile = "état" });
+            else
+                list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Fichier temporaire écrit, relu et comparé ({dp.Label})", dp.Seconds, [("disk", dp.Args(d.TestPath, dp.Cap))]) { Profile = dp.Name });
+        }
+        list.Add(new("power", "power", "Alimentation et stabilité sous charge combinée", "Processeur, mémoire et carte graphique ensemble. Ne localise pas un défaut de carte mère", S(1, 6, 30),
             [("cpu", "mode=all"), ("gpu", "mode=burn"), ("ram", "maxgb=8")]));
+        // Le SSD n'est exercé que sur un disque dont l'utilisateur a choisi le test sur fichier temporaire ; la carte, seulement si OpenCL la voit.
+        var boardDisk = sys.Disks.FirstOrDefault(d => d.Testable && diskLevels?.GetValueOrDefault(d.Key) == DiskLevel.File && d.Media != "HDD");
+        var boardGpu = sys.GpuCards?.FirstOrDefault(c => c.Available && (gpuCard == null || c.Id == gpuCard));
+        list.Add(new("board", "platform", "Carte mère et interconnexions", boardSeconds == 0 ? "Inventaire des contrôleurs et des liaisons, sans charge" : "Chemins sollicités séparément puis ensemble, puis contrôle final", boardSeconds == 0 ? 10 : boardSeconds, [])
+        {
+            Profile = boardSeconds == 0 ? "analyse passive" : Diagnosis.Duration(boardSeconds), BoardDisk = boardDisk?.Key, BoardGpu = boardGpu?.Id,
+            BoardDiskWhy = boardDisk != null ? "" : sys.Disks.Any(d => d.Testable && d.Media != "HDD") ? "écriture non autorisée : choisissez le test sur fichier temporaire d'un SSD" : "aucun SSD testable",
+            BoardGpuWhy = boardGpu != null ? "" : "aucune carte graphique vue par OpenCL",
+        });
         return list;
     }
 
@@ -57,7 +80,7 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
     }
 }
 
-public sealed class TestRunner(List<DiskInfo> disks)
+public sealed partial class TestRunner(List<DiskInfo> disks)
 {
     /// Appelés depuis des fils d'arrière-plan.
     public event Action<TestDef, Msg>? Message;
@@ -73,7 +96,7 @@ public sealed class TestRunner(List<DiskInfo> disks)
         for (int i = 0; i < tests.Count; i++)
         {
             if (stop.IsCancellationRequested) break;
-            var r = await RunOne(tests[i], stop);
+            var r = await RunOne(tests[i], stop, results);
             results.Add(r);
             Store.SaveResults(results);
             Store.ClearRunning();
@@ -86,7 +109,7 @@ public sealed class TestRunner(List<DiskInfo> disks)
     /// Une dépendance cassée (référence du processeur inutilisable) ne rend que son étape non concluante : la campagne continue.
     public static string? SafetyStop(TestResult r, IReadOnlyList<TestDef> next)
     {
-        bool injected = r.Errors.Count > 0 && r.Errors.All(e => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection);
+        bool injected = r.Errors.Count > 0 && r.Errors.All(e => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection || e.Disk?.Origin == CpuFault.Injection);
         string? cause = r.Status == TestStatus.Crashed ? "le processus de test s'est arrêté anormalement"
             : !injected && r.Errors.Any(e => e.Fault != null || e.Gpu != null) ? "un écart de calcul a été vérifié"
             : !injected && r.Status == TestStatus.Errors && r.Errors.Any(e => e.Kind != "stall") ? "des erreurs ont été trouvées"
@@ -97,19 +120,47 @@ public sealed class TestRunner(List<DiskInfo> disks)
             + "Rien n'est relancé automatiquement : vous pourrez reprendre ces tests quand vous le souhaitez.";
     }
 
-    async Task<TestResult> RunOne(TestDef test, CancellationToken stop)
+    /// Budget d'écriture de la campagne, par support : partagé par le test SSD et le parcours carte mère.
+    public WriteBudget Budget { get; } = new();
+
+    async Task<TestResult> RunOne(TestDef test, CancellationToken stop, List<TestResult> history)
     {
         var res = new TestResult { Id = test.Id, Key = test.Key, Title = test.Title, Start = DateTime.Now, Profile = test.Profile, Planned = test.Seconds };
+        if (test.Id == "board" && test.Seconds > 10) return await Task.Run(() => RunBoard(test, res, history, stop));
+        if (test.Workers.Length == 0) return await Task.Run(() => Observe(test, res, history));
+        // Disque : garde-fous et budget avant tout lancement ; relevés de santé avant et après, pris par l'application.
+        var disk = test.Workers is [("disk", _)] ? disks.FirstOrDefault(d => d.Key == test.Key) : null;
+        Native.NvmeHealth? before = null;
+        long granted = 0;
+        if (disk != null)
+        {
+            before = await Task.Run(() => Native.ReadNvmeHealth(disk.Number));
+            var last = history.LastOrDefault(r => r.Key == test.Key && r.Disk?.After != null)?.Disk?.After ?? disk.Nvme;
+            if (DiskSafety.WriteBlock(disk, before ?? disk.Nvme, last) is { } why) return Blocked(res, test, why, before);
+            long cap = DiskProfile.For(test.Seconds).Cap;
+            Budget.Cap(disk.Key, cap);
+            granted = Budget.Reserve(disk.Key, cap);
+            if (granted < Saumon.Workers.DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); return Blocked(res, test, "budget d'écriture de la campagne épuisé pour ce support", before); }
+            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted))] };
+        }
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Démarrage", Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();
         var sensors = Target(test) is { } target ? Task.Run(() => Sample(target, sampling.Token)) : Task.FromResult<GpuSensors?>(null);
+        var temps = disk != null && before?.TemperatureC != null ? Task.Run(() => DiskTemps(disk.Number, sampling.Token)) : Task.FromResult<int?>(null);
         var codes = await Task.WhenAll(test.Workers.Select(w => RunWorker(test, w.Kind, w.Args, res, running, stop)));
         sampling.Cancel();
         res.Sensors = await sensors;
         res.Seconds = sw.Elapsed.TotalSeconds;
         res.LastStep = running.Step;
+        if (disk != null)
+        {
+            // Une écriture d'issue inconnue (pas de bilan) reste décomptée du budget.
+            Budget.Settle(disk.Key, granted, res.Disk?.Submitted);
+            var after = await Task.Run(() => Native.ReadNvmeHealth(disk.Number));
+            if (res.Disk != null) { res.Disk.Before = before; res.Disk.After = after; res.Disk.MaxTempC = await temps; }
+        }
 
         // Windows a-t-il relevé des erreurs matérielles pendant ce test ?
         await Task.Delay(500, CancellationToken.None);
@@ -117,6 +168,60 @@ public sealed class TestRunner(List<DiskInfo> disks)
         Conclude(test, res, codes, stop.IsCancellationRequested, seen, DateTime.Now);
         return res;
     }
+
+    /// Écritures de test refusées : rien n'est lancé, la raison est gardée. Ce n'est ni un succès ni une panne.
+    static TestResult Blocked(TestResult res, TestDef test, string why, Native.NvmeHealth? health)
+    {
+        res.Status = TestStatus.Skipped;
+        res.Credit = 0;
+        res.Notes.Add($"Aucune écriture de test : {why}.");
+        res.Disk = new DiskSummary { Target = DiskPath(test.Workers[0].Args) ?? "", End = DiskSummary.Refused, Missing = [why], Before = health };
+        return res;
+    }
+
+    /// Consultation sans charge : état d'un support, ou analyse passive de la carte mère. Jamais une validation, jamais un crédit.
+    TestResult Observe(TestDef test, TestResult res, List<TestResult> history)
+    {
+        res.Status = TestStatus.Inventory;
+        res.Credit = 0;
+        if (disks.FirstOrDefault(d => d.Key == test.Key) is { } d)
+        {
+            var now = Native.ReadNvmeHealth(d.Number);
+            res.Disk = new DiskSummary { Target = d.TestPath, Mode = "state", End = "consultation", Before = now, After = now, MaxTempC = now?.TemperatureC };
+            res.Notes.Add("Consultation de l'état du support : aucune écriture, aucun fichier d'essai. Ce n'est pas un test d'intégrité des données.");
+            res.Notes.AddRange(DiskText.State(d, now));
+        }
+        else if (test.Id == "board")
+        {
+            var nodes = Topology.Read();
+            res.Board = new BoardSummary { Profile = "analyse passive", Topology = Topology.Describe(nodes, disks), Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité" };
+            res.Board.Paths.Add(new("Processeur, mémoire, carte graphique, SSD", "non exercés", "choisissez une durée pour les solliciter"));
+            res.Board.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));
+            if (nodes.Count == 0) res.Board.Limits.Add("arbre des périphériques illisible");
+        }
+        res.Seconds = (DateTime.Now - res.Start).TotalSeconds;
+        res.LastStep = "Consultation";
+        return res;
+    }
+
+    /// Température du disque toutes les 10 s pendant l'essai, si la source la donne ; null sinon.
+    static async Task<int?> DiskTemps(int number, CancellationToken stop)
+    {
+        int? max = null;
+        try
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                if (Native.ReadNvmeHealth(number)?.TemperatureC is { } t) max = Math.Max(max ?? t, t);
+                await Task.Delay(10_000, stop);
+            }
+        }
+        catch (OperationCanceledException) { }
+        return max;
+    }
+
+    /// Volume visé par un test disque (paramètre path), ou null.
+    public static string? DiskPath(string args) => args.Split(' ').FirstOrDefault(a => a.StartsWith("path=", StringComparison.Ordinal))?[5..];
 
     /// Carte visée par un test de carte graphique, ou null.
     public static string? Target(TestDef test) =>
@@ -171,13 +276,15 @@ public sealed class TestRunner(List<DiskInfo> disks)
         res.Credit = res.Status != TestStatus.Ok ? 0
             : test.Id == "cpu" ? res.Cpu!.Credit
             : gpuTest ? (res.Gpus is [{ Complete: true, Mode: "full" } one] && one.Problems(Target(test), 0).Count == 0 ? one.Credit : 0)
+            // Disque : seuls les essais autonomes, complets et attribuables au volume demandé valent une durée ; la seule durée écoulée ne prouve rien.
+            : test.Workers is [("disk", _)] ? (res.Disk is { Complete: true, Mode: "full", Simulated: false } ds && DiskPath(test.Workers[0].Args) is { } p && ds.Problems(p, 0).Count == 0 ? test.Seconds : 0)
             : res.Seconds >= test.Seconds - 2 ? test.Seconds : res.Seconds;
     }
 
     /// Recoupe le code de sortie d'un processus de test avec ce qu'il a réellement transmis.
     /// dones : messages finaux reçus ; gpuTarget : carte demandée ; gpuMode : full, burn ou replay.
     public static Outcome Assess(string kind, string key, int code, bool killed, bool stopped, bool ended, int errors, string step, TestResult res,
-        int dones = 1, string? gpuTarget = null, string gpuMode = "full", bool stalled = false, string crashLog = "")
+        int dones = 1, string? gpuTarget = null, string gpuMode = "full", bool stalled = false, string crashLog = "", string? diskTarget = null)
     {
         Outcome Odd(string why) { res.Notes.Add($"Anomalie de protocole, test non validé : {why}. Cela seul ne prouve aucune panne"); return Outcome.Skipped; }
         if (killed)
@@ -195,6 +302,13 @@ public sealed class TestRunner(List<DiskInfo> disks)
             int gpuErrors = res.Errors.Count(e => e.Gpu != null);
             if (gpuTarget != null && gpus[0].Problems(gpuTarget, gpuErrors) is { Count: > 0 } p) return Odd(p[0]);
             if (gpuTarget == null && gpus.Count == 1 && gpus[0].Problems(null, gpuErrors) is { Count: > 0 } q) return Odd(q[0]);
+        }
+        // Disque : un bilan structuré, unique, du volume demandé. Le parent recoupe le plan et la couverture lui-même.
+        if (kind == "disk" && code is 0 or 2)
+        {
+            if (res.Disk is not { } ds) return Odd("le bilan du test disque manque");
+            if (diskTarget != null && ds.Problems(diskTarget, res.Errors.Count(e => e.Disk is { Kind: DiskFault.Data })) is { Count: > 0 } dp) return Odd(dp[0]);
+            if (code == 0 && !stopped && !ds.Complete) return Odd("le bilan du test disque reste incomplet");
         }
         switch (code)
         {
@@ -254,7 +368,10 @@ public sealed class TestRunner(List<DiskInfo> disks)
                         errors++;
                         // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.
                         string where = kind == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : key;
-                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind });
+                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault });
+                        break;
+                    case "replay" when m.DiskFault is { } df:
+                        foreach (var e in res.Errors) if (e.Disk?.Id == df.Id && e.Key == key) e.Disk = df; // relecture indépendante : complète la première observation sans la remplacer
                         break;
                     case "replay" when m.Fault is { } f:
                         foreach (var e in res.Errors) if (e.Fault?.Id == f.Id && e.Fault.Session == f.Session) e.Fault = f;
@@ -265,6 +382,7 @@ public sealed class TestRunner(List<DiskInfo> disks)
                         ended = true;
                         dones++;
                         if (m.Gpus != null) (res.Gpus ??= []).AddRange(m.Gpus);
+                        if (m.Disk != null) res.Disk = m.Disk;
                         if (m.Cpu == null) break;
                         res.Cpu = m.Cpu;
                         res.Notes.RemoveAll(n => n.StartsWith("Test processeur incomplet", StringComparison.Ordinal)); // le résumé le dit déjà, en détail
@@ -277,7 +395,7 @@ public sealed class TestRunner(List<DiskInfo> disks)
         string crashLog; lock (tail) crashLog = tail.ToString();
 
         string gpuMode = args.Contains("mode=burn") ? "burn" : "full";
-        lock (res) return Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog);
+        lock (res) return Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog, kind == "disk" ? DiskPath(args) : null);
     }
 
     /// Arguments d'un processus de test : les mêmes que ceux à taper en ligne de commande.
@@ -332,6 +450,30 @@ public sealed class TestRunner(List<DiskInfo> disks)
             _ => $"Le rejeu s'est interrompu anormalement (code {(uint)p.ExitCode:X8}).",
         };
     }
+
+    /// Refait un motif disque sur un fichier temporaire neuf (256 Mio, 30 s), après un nouveau consentement. Affiché, jamais enregistré : n'efface pas l'écart, ne donne aucun crédit.
+    public static async Task<string> ReplayAsync(DiskFault fault, DiskInfo disk)
+    {
+        if (DiskSafety.WriteBlock(disk, Native.ReadNvmeHealth(disk.Number) ?? disk.Nvme, disk.Nvme) is { } why0) return $"Rejeu refusé : {why0}.";
+        using var p = Launch(ReplayArgs(fault, disk.TestPath));
+        DiskSummary? sum = null;
+        int faults = 0;
+        string why = "";
+        while (await p.StandardOutput.ReadLineAsync() is { } line)
+            if (Msg.Parse(line) is { } m) { if (m.T == "done") sum = m.Disk; else if (m.T == "error" && m.DiskFault?.Kind == DiskFault.Data) faults++; else if (m.T == "skip") why = m.Text; }
+        await p.WaitForExitAsync();
+        const string keep = " L'écart d'origine reste dans l'historique ; ce rejeu ne donne aucune durée acquise.";
+        return p.ExitCode switch
+        {
+            0 when sum != null => $"Motif refait sur un fichier neuf sans écart ({sum.Coverage}). Un nouveau fichier n'occupe pas forcément les mêmes cellules.{keep}",
+            2 when faults > 0 => $"L'écart s'est reproduit sur un fichier neuf ({faults} donnée(s) fausse(s)). {DiskText.DataFirst}{keep}",
+            3 or 2 => $"Le rejeu n'a pas pu être mené : {(why != "" ? why : sum?.Missing.FirstOrDefault() ?? "raison inconnue")}.{keep}",
+            _ => $"Le rejeu s'est interrompu anormalement (code {(uint)p.ExitCode:X8}).{keep}",
+        };
+    }
+
+    public static List<string> ReplayArgs(DiskFault f, string root) =>
+        ["--worker", "disk", "seconds=30", $"path={root}", "sizegb=0.25", "maxgb=0.25", "mode=replay", $"pattern={f.Pattern}", $"seed=0x{f.Seed:X16}"];
 
     /// Rejoue un motif ou un calcul d'une carte graphique dans une nouvelle allocation. Affiché, jamais enregistré.
     public static async Task<string> ReplayAsync(GpuFault fault)

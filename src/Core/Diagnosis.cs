@@ -36,6 +36,10 @@ public sealed class ComponentReport
     public bool Proven { get; set; }
     /// Ce qu'il manque pour lever les soupçons.
     public string Next { get; set; } = "";
+    /// Résumé par chemin (carte mère et interconnexions) : exercé, non exercé, observé passivement. Jamais un crédit.
+    public List<string> Paths { get; } = [];
+    /// Meilleur constat possible sans crédit (« Aucune anomalie observée sur les chemins testés »), affiché à la place de « Pas encore testé ».
+    public string Observed { get; set; } = "";
     public DateTime? Repaired { get; set; }
     /// Réinitialisation globale qui s'applique à ce composant (heure locale), si elle est plus récente que sa réparation.
     public DateTime? Reset { get; set; }
@@ -50,7 +54,7 @@ public sealed class ComponentReport
         Verdict.Suspect => "Suspect",
         Verdict.Watch => "À surveiller",
         Verdict.Clean => Proven ? "Sain d'après les tests" : "Aucune erreur trouvée",
-        _ => Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
+        _ => Observed != "" ? Observed : Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
     };
 }
 
@@ -125,9 +129,9 @@ public sealed class Diagnosis
                 cardReports.Add(Add(key, $"Carte graphique · {name} (non détectée actuellement)"));
             }
         foreach (var disk in sys.Disks) Add(disk.Key, "Disque " + disk.Title);
-        var power = Add("power", "Alimentation et carte mère");
+        var power = Add("power", "Alimentation et stabilité sous charge combinée");
         // Signes matériels qui ne désignent aucun composant précis : jamais rangés d'office sous le processeur ou l'alimentation.
-        var platform = Add("platform", "Matériel à localiser (carte mère, liaisons, contrôleurs)");
+        var platform = Add("platform", "Carte mère et interconnexions");
         var soft = Add("software", "Pilotes et logiciels");
         ComponentReport? Get(string key) => d.Components.FirstOrDefault(c => c.Key == key);
         // Ce qui précède une réparation ou la réinitialisation ne concerne plus le diagnostic actif. Comparaison en UTC : changement d'heure sans effet.
@@ -144,7 +148,9 @@ public sealed class Diagnosis
             string when = $"{r.Start:dd/MM HH:mm}";
             if (r.Cpu is { Simulated: true } or { Mode: "replay" }) continue; // simulation ou rejeu : jamais un signe de santé
             if (r.Gpus?.Any(g => g.Simulated || g.Mode == "replay") == true) continue;
-            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection).GroupBy(e => e.Key))
+            if (r.Disk is { Simulated: true } or { Mode: "sim" }) continue; // disque simulé : jamais un signe de santé
+            // Injection volontaire et écart dû à la référence de l'hôte : jamais imputés au composant testé.
+            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection && e.Disk?.Origin is not (CpuFault.Injection or DiskFault.Reference)).GroupBy(e => e.Key))
                 if (Get(g.Key) is { } c && Counts(c, r.Start))
                 {
                     // Disque figé plus de 3 s : ralentissement, distinct d'une donnée fausse et d'une erreur d'entrée-sortie.
@@ -156,10 +162,11 @@ public sealed class Diagnosis
                     long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count())
                         : card ? Math.Max(g.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == g.Key).Sum(x => x.Faults) ?? 0) : g.Count();
                     if (!card && g.Key.StartsWith("disk", StringComparison.Ordinal)) exact -= stalls.Count;
-                    bool proof = g.Any(e => e.Fault != null || e.Gpu != null); // un écart vérifié reste une preuve, même si le test plante ensuite
+                    var data = g.FirstOrDefault(e => e.Disk is { Kind: DiskFault.Data })?.Disk;
+                    bool proof = g.Any(e => e.Fault != null || e.Gpu != null) || data != null; // un écart vérifié reste une preuve, même si le test plante ensuite
                     c.Evidence.Add(new(r.Status == TestStatus.Crashed && !proof ? 5 : 10,
-                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null && !card ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : proof && card ? GpuText.Conclusion(r) : g.First(e => !Stall(e)).Text)}", r.Start)
-                        { Solidity = proof ? "Écart reproduit sur ce chemin de test" : "" });
+                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null && !card ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : proof && card ? GpuText.Conclusion(r) : data != null ? $"Donnée relue différente de celle écrite. {DiskText.Fault(data)} {DiskText.DataFirst}" : g.First(e => !Stall(e)).Text)}", r.Start)
+                        { Solidity = !proof ? "" : data == null || data.Reread.StartsWith("identique", StringComparison.Ordinal) ? "Écart reproduit sur ce chemin de test" : "Écart vérifié une fois, non reproduit à la relecture" });
                     // Carte intégrée : sa mémoire est la mémoire vive. Un écart de mémoire n'invente pas une panne de mémoire vidéo dédiée.
                     if (card && g.Any(e => e.Gpu is { Kind: "mémoire" }) && (r.Gpus?.FirstOrDefault(x => x.Target.Key == g.Key)?.Target.Shared ?? cards.FirstOrDefault(x => x.Key == g.Key)?.Shared) == true && Counts(ram, r.Start))
                         ram.Evidence.Add(new(1, $"Test « {r.Name} » du {when} : écart dans la mémoire d'une carte intégrée, qui utilise la mémoire vive. Piste à vérifier par le test de la mémoire", r.Start) { Solidity = "Piste à vérifier" });
@@ -170,9 +177,21 @@ public sealed class Diagnosis
                 cpu.Evidence.Add(new(2, $"Pendant le test « {r.Name} » du {when}, la référence de contrôle calculée par le processeur est devenue inutilisable : les comparaisons qui en dépendaient ne sont pas concluantes, la carte n'en reçoit aucun crédit. Piste à vérifier : processeur, mémoire vive ou chemin mémoire de l'hôte", r.Start) { Solidity = "Piste à vérifier" });
                 if (Counts(ram, r.Start)) ram.Evidence.Add(new(1, $"Référence du processeur inutilisable pendant le test « {r.Name} » du {when} : la mémoire vive reste une piste", r.Start) { Solidity = "Piste à vérifier" });
             }
+            // Test du disque : la référence calculée par l'hôte s'est contredite. Le disque n'est pas mis en cause, ses résultats dépendants sont suspendus.
+            if (r.Errors.Any(e => e.Disk?.Origin == DiskFault.Reference) && Counts(cpu, r.Start))
+                cpu.Evidence.Add(new(2, $"Pendant le test « {r.Name} » du {when}, le calcul de contrôle fait par le processeur et la mémoire s'est contredit : les écarts relevés ne sont pas attribués au disque et les résultats qui en dépendent sont suspendus", r.Start) { Solidity = "Piste à vérifier" });
             // Référence du processeur contredite par lui-même pendant un test de carte : signe contre le processeur, la carte n'est pas en cause.
             if (r.Gpus?.Sum(g => g.CpuDisagreements) is > 0 and var disagree && Counts(cpu, r.Start))
                 cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe d'un processeur ou d'une mémoire vive instable", r.Start));
+            // Parcours carte mère : résumé par chemin, hypothèses vérifiables, aucun crédit à un composant.
+            if (r.Board is { Simulated: false } bs && Counts(platform, r.Start))
+            {
+                platform.Paths.Clear();
+                platform.Paths.AddRange(bs.Paths.Select(p => $"{p.Name} : {p.State}" + (p.Detail != "" ? $" ({p.Detail})" : "")));
+                foreach (var h in bs.Hypotheses) platform.Evidence.Add(new(1, $"Parcours du {when} : {h}", r.Start) { Solidity = "Piste à vérifier" });
+                if (bs.Halt != "") platform.Evidence.Add(new(1, $"Parcours du {when} arrêté par sécurité : {bs.Halt}. Cause non localisée", r.Start) { Solidity = "Piste à vérifier" });
+                platform.Observed = bs.Complete && !bs.Anomaly ? BoardSummary.Best : platform.Observed;
+            }
             if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
             // Charge combinée : le nom du test (« Alimentation ») n'est pas une cause. Un seul composant chargé : piste à vérifier, sans preuve de calcul faux.
             if (r.Status == TestStatus.PcCrash && own == power)
@@ -224,7 +243,16 @@ public sealed class Diagnosis
         foreach (var disk in sys.Disks)
         {
             var c = Get(disk.Key)!;
-            if (disk.Health is 1 or 2) c.Evidence.Add(new(5, "Windows déclare ce disque en mauvaise santé"));
+            if (disk.Health == 2) c.Evidence.Add(new(5, $"Windows déclare ce disque en mauvaise santé. {DiskText.DataFirst}") { Solidity = "État déclaré par Windows" });
+            else if (disk.Health == 1) c.Evidence.Add(new(3, "Windows signale un avertissement sur l'état de ce disque") { Solidity = "État déclaré par Windows" });
+            if (disk.Mapping != "") c.Evidence.Add(new(0, $"Portée limitée : {disk.Mapping}"));
+            if (disk.Counters is { } rc)
+            {
+                // Compteurs de Windows, sans interprétation propre à un fabricant.
+                ulong uncorrected = (rc.ReadErrors ?? 0) + (rc.WriteErrors ?? 0);
+                if (uncorrected > 0) c.Evidence.Add(new(3, $"Windows compte {uncorrected} erreur(s) de lecture ou d'écriture non corrigée(s) sur ce disque. {DiskText.DataFirst}") { Solidity = "Compteur de Windows" });
+                if (disk.Media != "HDD" && disk.Nvme == null && rc.WearPct >= 100) c.Evidence.Add(new(2, $"Usure déclarée au-delà de la durée prévue ({rc.WearPct} %) : à surveiller, ce n'est pas une preuve de panne") { Solidity = "Compteur de Windows" });
+            }
             // Compteur cumulatif après une réinitialisation : seule une hausse mesurée sur le même disque est une nouvelle erreur.
             bool sinceReset = c.Reset != null && c.Since == c.Reset;
             var baseline = sinceReset ? period.Baseline(disk.Key) : null;
@@ -233,31 +261,42 @@ public sealed class Diagnosis
                 if (baseline?.MediaErrors > 0) c.Evidence.Add(new(0, $"{baseline.MediaErrors} erreur(s) d'intégrité relevée(s) au moment de la réinitialisation ; compteur illisible actuellement : évolution inconnue"));
                 continue;
             }
-            if (n.CriticalWarning != 0) c.Evidence.Add(new(5, $"Alerte critique du disque (code {n.CriticalWarning})"));
+            // Alerte active : visible quelle que soit la réinitialisation.
+            if (n.CriticalWarning != 0) c.Evidence.Add(new(n.ReadOnly ? 8 : 5, $"Le disque déclare une alerte critique : {string.Join(", ", n.Warnings)}. Les écritures de test sont bloquées. {DiskText.DataFirst}") { Solidity = "État déclaré par le disque" });
             if (!sinceReset) { if (n.MediaErrors > 0) c.Evidence.Add(new(5, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque")); }
             else
             {
                 string? unknown = baseline == null ? "le disque n'a pas été relevé au moment de la réinitialisation"
                     : disk.Serial == "" || baseline.Serial != disk.Serial ? "identité du disque non garantie"
                     : baseline.MediaErrors is not { } read ? "le compteur était illisible au moment de la réinitialisation"
+                    : n.MediaErrors == null ? "le compteur est illisible actuellement"
                     : n.MediaErrors < read ? $"le compteur a baissé depuis la réinitialisation ({read} → {n.MediaErrors}), ce qui ne signifie pas une réparation"
                     : null;
                 if (unknown != null)
                 {
-                    if (n.MediaErrors > 0 || baseline?.MediaErrors > n.MediaErrors)
+                    if (n.MediaErrors == null)
+                        c.Evidence.Add(new(0, $"Erreurs d'intégrité : compteur illisible actuellement ({(baseline?.MediaErrors is { } was ? $"{was} au moment de la réinitialisation" : "aucun relevé antérieur")}) : évolution inconnue"));
+                    else if (n.MediaErrors > 0 || baseline?.MediaErrors > n.MediaErrors)
                         c.Evidence.Add(new(1, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque depuis sa mise en service ; évolution inconnue depuis la réinitialisation : {unknown}"));
                 }
                 else
                 {
-                    ulong before = baseline!.MediaErrors!.Value, fresh = n.MediaErrors - before;
-                    if (fresh > 0) c.Evidence.Add(new(5, $"{Plural((int)Math.Min(fresh, int.MaxValue), "nouvelle erreur d'intégrité", "nouvelles erreurs d'intégrité")} depuis la réinitialisation ({before} → {n.MediaErrors})"));
+                    UInt128 before = baseline!.MediaErrors!.Value, fresh = n.MediaErrors!.Value - before;
+                    if (fresh > 0) c.Evidence.Add(new(5, $"{Plural((int)UInt128.Min(fresh, int.MaxValue), "nouvelle erreur d'intégrité", "nouvelles erreurs d'intégrité")} depuis la réinitialisation ({before} → {n.MediaErrors})"));
                     if (before > 0) c.Evidence.Add(new(0, $"{before} erreur(s) d'intégrité enregistrée(s) avant la réinitialisation : contexte, sans effet sur le diagnostic actif"));
                 }
             }
             if (n.SparePct < n.SpareThreshold) c.Evidence.Add(new(5, $"Réserve de secours épuisée ({n.SparePct} %)"));
-            if (n.UsedPct >= 100) c.Evidence.Add(new(2, $"Usure au-delà de la durée prévue ({n.UsedPct} %)"));
+            if (n.UsedPct >= 100) c.Evidence.Add(new(2, $"Endurance consommée au-delà de la durée prévue ({n.UsedPct} %) : à surveiller, ce n'est pas une preuve de panne") { Solidity = "État déclaré par le disque" });
             if (n.TemperatureC >= 75) c.Evidence.Add(new(2, $"Température élevée ({n.TemperatureC} °C)"));
         }
+
+        // Erreur PCI Express désignant un périphérique : candidats derrière le même port, d'après l'arbre des périphériques. Aucune propagation.
+        if (sys.Devices.Count > 0)
+            for (int i = 0; i < platform.Evidence.Count; i++)
+                if (Regex.Match(platform.Evidence[i].Text, @"WHEA 17\), périphérique ([0-9A-F]{4}):([0-9A-F]{4})") is { Success: true } m
+                    && Topology.Candidates(sys.Devices, m.Groups[1].Value, m.Groups[2].Value) is { Count: > 0 } cand)
+                    platform.Evidence[i] = platform.Evidence[i] with { Text = platform.Evidence[i].Text + $". Candidats à vérifier : {string.Join(", ", cand)} ; aucun n'est déclaré défaillant" };
 
         // 3 bis. Observations actives, regroupées en incidents par une seule fonction pure, partagée par la fenêtre et les rapports.
         var obs = new List<Observation>();
@@ -381,7 +420,7 @@ public sealed class Diagnosis
                 c.Advice.Add(new($"Ce signe fait partie d'un incident qui touche aussi : {string.Join(", ", others.Select(x => x.Title))}. Il n'est pas compté comme une panne indépendante : commencez par « À vérifier en premier » dans l'encadré de l'incident."));
                 if (Core.Advice.For(c, sys).FirstOrDefault(a => a.Fixes.Any(x => x.Kind == FixKind.RunTest)) is { } test) c.Advice.Add(test);
             }
-        if (platform.Evidence.Count == 0) d.Components.Remove(platform);
+        if (platform.Evidence.Count == 0 && platform.Paths.Count == 0) d.Components.Remove(platform);
         if (soft.Evidence.Count == 0) d.Components.Remove(soft);
         else if (soft.Verdict == Verdict.Untested) soft.Verdict = Verdict.Clean;
         if (cards.Count > 0 && gpu.Evidence.Count == 0 && legacy.Count == 0) d.Components.Remove(gpu);

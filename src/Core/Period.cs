@@ -4,7 +4,7 @@
 namespace Saumon.Core;
 
 /// Compteur cumulatif d'un disque relevé au moment d'une réinitialisation. MediaErrors null : illisible à ce moment.
-public sealed record DiskBaseline(string Key, string Serial, ulong? MediaErrors);
+public sealed record DiskBaseline(string Key, string Serial, UInt128? MediaErrors);
 
 /// Une réinitialisation des alertes matérielles. Dates en UTC ; Undone : annulée depuis l'historique.
 public sealed class ResetEntry

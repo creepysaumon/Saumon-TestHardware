@@ -126,6 +126,113 @@ public static unsafe partial class Native
         return raw.Select((r, i) => new CoreInfo(i, r.Eff, r.Group, r.Mask) { Class = Name(r.Eff) }).ToList();
     }
 
+    // Volumes et fichiers : lecture seule, aucun droit particulier.
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] // FILETIME n'est aligné que sur 4 octets
+    public struct FileInfoByHandle
+    {
+        public uint Attributes;
+        public long Created, Accessed, Written;
+        public uint VolumeSerial, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        public readonly ulong FileId => (ulong)IndexHigh << 32 | IndexLow;
+    }
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetFileInformationByHandle(SafeFileHandle h, FileInfoByHandle* info);
+    [LibraryImport("kernel32", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true)] private static partial uint GetFinalPathNameByHandle(SafeFileHandle h, char* buf, uint len, uint flags);
+    [LibraryImport("kernel32", EntryPoint = "GetVolumeNameForVolumeMountPointW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)] private static partial int GetVolumeNameForVolumeMountPoint(string mount, char* buf, uint len);
+    [LibraryImport("kernel32", EntryPoint = "GetVolumePathNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)] private static partial int GetVolumePathName(string path, char* buf, uint len);
+    [LibraryImport("kernel32", EntryPoint = "QueryDosDeviceW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)] private static partial uint QueryDosDevice(string name, char* buf, uint len);
+    [LibraryImport("kernel32", EntryPoint = "GetVolumeInformationByHandleW", SetLastError = true)]
+    private static partial int GetVolumeInformationByHandle(SafeFileHandle h, char* name, uint nameLen, uint* serial, uint* maxComp, uint* flags, char* fs, uint fsLen);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int SetFileInformationByHandle(SafeFileHandle h, int infoClass, void* info, uint size);
+
+    public static FileInfoByHandle? FileInfo(SafeFileHandle h)
+    {
+        FileInfoByHandle i;
+        return GetFileInformationByHandle(h, &i) != 0 ? i : null;
+    }
+
+    /// Chemin réel du fichier ouvert, exprimé par le GUID du volume (\\?\Volume{…}\…) : indépendant de la lettre.
+    public static string? FinalPathByGuid(SafeFileHandle h)
+    {
+        char* b = stackalloc char[1024];
+        uint n = GetFinalPathNameByHandle(h, b, 1024, 1); // VOLUME_NAME_GUID
+        return n is > 0 and < 1024 ? new string(b, 0, (int)n) : null;
+    }
+
+    /// \\?\Volume{…}\ monté sur la racine donnée, ou null.
+    public static string? VolumeGuid(string root)
+    {
+        char* b = stackalloc char[64];
+        return GetVolumeNameForVolumeMountPoint(root, b, 64) != 0 ? new string(b) : null;
+    }
+
+    public static string? VolumePath(string path)
+    {
+        char* b = stackalloc char[1024];
+        return GetVolumePathName(path, b, 1024) != 0 ? new string(b) : null;
+    }
+
+    /// Cible d'une lettre de lecteur (\Device\HarddiskVolumeN normalement, \??\C:\dossier pour une lettre substituée).
+    public static string? DosDevice(char letter)
+    {
+        char* b = stackalloc char[1024];
+        return QueryDosDevice($"{letter}:", b, 1024) > 0 ? new string(b) : null;
+    }
+
+    public static (uint Serial, string FileSystem)? VolumeInfo(SafeFileHandle h)
+    {
+        uint serial, max, flags;
+        char* fs = stackalloc char[64];
+        return GetVolumeInformationByHandle(h, null, 0, &serial, &max, &flags, fs, 64) != 0 ? (serial, new string(fs)) : null;
+    }
+
+    /// Marque pour suppression le fichier ouvert par ce handle : seul l'objet vérifié disparaît, jamais un autre fichier du même nom.
+    public static bool DeleteOpened(SafeFileHandle h)
+    {
+        byte delete = 1;
+        return SetFileInformationByHandle(h, 4, &delete, 1) != 0; // FileDispositionInfo
+    }
+
+    [LibraryImport("kernel32", EntryPoint = "CreateHardLinkW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)] private static partial int CreateHardLinkW(string link, string existing, nint sec);
+    /// Lien physique (recette seulement : simuler un fichier substitué).
+    public static bool CreateHardLink(string link, string existing) => CreateHardLinkW(link, existing, 0) != 0;
+
+    /// Ouvre un dossier (racine de volume comprise) pour en lire les attributs.
+    public static SafeFileHandle OpenDirectory(string path) => CreateFile(path, 0x80, 7, 0, 3, 0x02000000, 0);
+
+    /// Ouvre un objet sans suivre un lien ou un point de réanalyse (FILE_FLAG_OPEN_REPARSE_POINT), pour l'examiner puis éventuellement le supprimer.
+    public static SafeFileHandle OpenForInspection(string path) =>
+        CreateFile(path, 0x00010000 | 0x80, 0, 0, 3, 0x00200000 | 0x02000000, 0); // DELETE | FILE_READ_ATTRIBUTES, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS
+
+    /// Tailles de secteur logique et physique du volume (StorageAccessAlignmentProperty), et décalage de la partition par rapport au secteur physique.
+    public static (int Logical, int Physical, int Offset)? Alignment(char letter)
+    {
+        using var h = CreateFile($@"\\.\{letter}:", 0, 3, 0, 3, 0, 0);
+        if (h.IsInvalid) return null;
+        int* query = stackalloc int[3];
+        query[0] = 6; query[1] = 0; query[2] = 0; // StorageAccessAlignmentProperty, requête standard
+        int* d = stackalloc int[8];
+        new Span<int>(d, 8).Clear();
+        int ret;
+        if (DeviceIoControl(h, 0x2D1400, query, 12, d, 32, &ret, 0) == 0 || ret < 28) return null;
+        return (d[4], d[5], d[6]);
+    }
+
+    /// Volume réparti sur plusieurs disques (miroir, agrégat) : sa cible physique n'est pas unique.
+    public static List<(int Disk, long Offset, long Length)>? Extents(char letter)
+    {
+        using var h = CreateFile($@"\\.\{letter}:", 0, 3, 0, 3, 0, 0);
+        if (h.IsInvalid) return null;
+        const int size = 8 + 24 * 16;
+        byte* b = stackalloc byte[size];
+        int ret;
+        if (DeviceIoControl(h, 0x560000, null, 0, b, size, &ret, 0) == 0 || ret < 8) return null; // IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS
+        int n = *(int*)b;
+        if (n < 0 || 8 + n * 24 > ret) return null;
+        var l = new List<(int, long, long)>();
+        for (int i = 0; i < n; i++) l.Add((*(int*)(b + 8 + i * 24), *(long*)(b + 16 + i * 24), *(long*)(b + 24 + i * 24)));
+        return l;
+    }
+
     public sealed record DiskId(int Number, string Model, string Firmware, int BusType, string Serial);
 
     /// Disque physique portant un volume. Ne demande aucun droit particulier.
@@ -136,29 +243,53 @@ public static unsafe partial class Native
         int ret;
         int* num = stackalloc int[3];
         if (DeviceIoControl(h, 0x2D1080, null, 0, num, 12, &ret, 0) == 0) return null; // GET_DEVICE_NUMBER
-        int* query = stackalloc int[3];
-        query[0] = query[1] = query[2] = 0; // StorageDeviceProperty
-        byte* d = stackalloc byte[1024];
-        new Span<byte>(d, 1024).Clear();
-        if (DeviceIoControl(h, 0x2D1400, query, 12, d, 1024, &ret, 0) == 0) return null;
-        return new DiskId(num[1], (Text(d, 12) + " " + Text(d, 16)).Trim(), Text(d, 20), *(int*)(d + 28), Text(d, 24));
-
-        static string Text(byte* d, int field)
-        {
-            int o = *(int*)(d + field);
-            return o is > 0 and < 1024 ? (Marshal.PtrToStringAnsi((nint)(d + o)) ?? "").Trim() : "";
-        }
+        return Describe(h, num[1]);
     }
 
-    public sealed record NvmeHealth(byte CriticalWarning, int TemperatureC, byte SparePct, byte SpareThreshold, byte UsedPct,
-        ulong UnsafeShutdowns, ulong MediaErrors, ulong PowerOnHours);
+    /// Journal de santé NVMe (page 0x02). Une valeur absente ou hors de la réponse reste nulle : jamais zéro par substitution.
+    /// Les compteurs sont gardés sur 128 bits, comme le disque les donne.
+    public sealed record NvmeHealth(byte CriticalWarning, int? TemperatureC, byte? SparePct, byte? SpareThreshold, byte? UsedPct,
+        UInt128? UnsafeShutdowns, UInt128? MediaErrors, UInt128? PowerOnHours)
+    {
+        /// Unités de 1 000 × 512 octets, arrondies par le disque.
+        public UInt128? DataUnitsRead { get; init; }
+        public UInt128? DataUnitsWritten { get; init; }
+        public UInt128? HostReads { get; init; }
+        public UInt128? HostWrites { get; init; }
+        public UInt128? PowerCycles { get; init; }
+        public UInt128? ErrorLogEntries { get; init; }
+        public uint? WarningTempMinutes { get; init; }
+        public uint? CriticalTempMinutes { get; init; }
+        /// Octets du journal réellement rendus par le disque (512 attendus).
+        public int Returned { get; init; } = 512;
 
-    /// Journal de santé NVMe (page 0x02). Renvoie null si le disque n'est pas NVMe ou si l'accès est refusé.
+        /// Bits de l'avertissement critique (NVMe, page 0x02, octet 0).
+        [System.Text.Json.Serialization.JsonIgnore]
+        public IEnumerable<string> Warnings
+        {
+            get
+            {
+                if ((CriticalWarning & 0x01) != 0) yield return "réserve de secours sous le seuil";
+                if ((CriticalWarning & 0x02) != 0) yield return "température hors des limites";
+                if ((CriticalWarning & 0x04) != 0) yield return "fiabilité dégradée (erreurs internes)";
+                if ((CriticalWarning & 0x08) != 0) yield return "support passé en lecture seule";
+                if ((CriticalWarning & 0x10) != 0) yield return "mémoire de secours du contrôleur défaillante";
+                if ((CriticalWarning & 0x20) != 0) yield return "zone de journal persistante en lecture seule ou défaillante";
+                if ((CriticalWarning & 0xC0) != 0) yield return $"bit réservé (0x{CriticalWarning & 0xC0:X2})";
+            }
+        }
+        [System.Text.Json.Serialization.JsonIgnore] public bool ReadOnly => (CriticalWarning & 0x08) != 0;
+        /// Données écrites par l'hôte depuis la mise en service, en octets (unités × 512 000), ou null.
+        [System.Text.Json.Serialization.JsonIgnore] public UInt128? BytesWritten => DataUnitsWritten * 512_000;
+        [System.Text.Json.Serialization.JsonIgnore] public UInt128? BytesRead => DataUnitsRead * 512_000;
+    }
+
+    /// Journal de santé NVMe (page 0x02), avec les droits minimaux d'abord ; jamais d'accès en écriture. Null si le disque n'est pas NVMe ou refuse la lecture.
     public static NvmeHealth? ReadNvmeHealth(int disk)
     {
         const int header = 8, proto = 40, total = header + proto + 512;
         byte* b = stackalloc byte[total];
-        foreach (uint access in (uint[])[0xC0000000, 0])
+        foreach (uint access in (uint[])[0, 0x80000000])
         {
             using var h = CreateFile($@"\\.\PhysicalDrive{disk}", access, 3, 0, 3, 0, 0);
             if (h.IsInvalid) continue;
@@ -168,12 +299,58 @@ public static unsafe partial class Native
             q[2] = 3; q[3] = 2; q[4] = 2;   // NVMe, page de journal, SMART / Health
             q[6] = proto; q[7] = 512;
             int ret;
-            if (DeviceIoControl(h, 0x2D1400, b, total, b, total, &ret, 0) == 0 || ret < total) continue;
-            byte* s = b + header + proto;
-            int temp = s[1] | s[2] << 8;
-            if (temp == 0) continue;
-            return new NvmeHealth(s[0], temp - 273, s[3], s[4], s[5], *(ulong*)(s + 144), *(ulong*)(s + 160), *(ulong*)(s + 128));
+            if (DeviceIoControl(h, 0x2D1400, b, total, b, total, &ret, 0) == 0) continue;
+            if (ParseNvmeHealth(new ReadOnlySpan<byte>(b, total), ret) is { } n) return n;
         }
         return null;
+    }
+
+    /// Décode la réponse (en-tête de 8 octets, descripteur de protocole, page de santé). returned : octets rendus par le pilote.
+    /// Le décalage et la longueur annoncés sont vérifiés ; un champ hors des octets reçus reste inconnu, les autres restent valides.
+    public static NvmeHealth? ParseNvmeHealth(ReadOnlySpan<byte> b, int returned)
+    {
+        const int header = 8;
+        if (returned > b.Length) returned = b.Length;
+        if (returned < header + 24) return null;
+        int off = BinaryPrimitives.ReadInt32LittleEndian(b[(header + 16)..]), len = BinaryPrimitives.ReadInt32LittleEndian(b[(header + 20)..]);
+        if (off < 40 || len <= 0) return null; // décalage relatif au descripteur de protocole (40 octets)
+        long start = header + (long)off;
+        int avail = (int)Math.Min(Math.Min(len, 512), returned - start);
+        if (avail < 1) return null;
+        var p = b.Slice((int)start, avail).ToArray();
+        byte? B(int i) => i < avail ? p[i] : null;
+        uint? D(int i) => i + 4 <= avail ? BinaryPrimitives.ReadUInt32LittleEndian(p.AsSpan(i)) : null;
+        UInt128? U(int i) => i + 16 <= avail ? BinaryPrimitives.ReadUInt128LittleEndian(p.AsSpan(i)) : null;
+        // Température composite en kelvins ; 0 ou une valeur impossible : inconnue.
+        int? temp = avail >= 3 && (p[1] | p[2] << 8) is int k and > 200 and < 500 ? k - 273 : null;
+        return new NvmeHealth(p[0], temp, B(3), B(4), B(5), U(144), U(160), U(128))
+        {
+            DataUnitsRead = U(32), DataUnitsWritten = U(48), HostReads = U(64), HostWrites = U(80), PowerCycles = U(112), ErrorLogEntries = U(176),
+            WarningTempMinutes = D(192), CriticalTempMinutes = D(196), Returned = avail,
+        };
+    }
+
+    /// Identité d'un disque physique (avec ou sans volume), sans droit particulier.
+    public static DiskId? DiskOfPhysical(int number)
+    {
+        using var h = CreateFile($@"\\.\PhysicalDrive{number}", 0, 3, 0, 3, 0, 0);
+        return h.IsInvalid ? null : Describe(h, number);
+    }
+
+    static DiskId? Describe(SafeFileHandle h, int number)
+    {
+        int ret;
+        int* query = stackalloc int[3];
+        query[0] = query[1] = query[2] = 0; // StorageDeviceProperty
+        byte* d = stackalloc byte[1024];
+        new Span<byte>(d, 1024).Clear();
+        if (DeviceIoControl(h, 0x2D1400, query, 12, d, 1024, &ret, 0) == 0) return null;
+        return new DiskId(number, (Text(d, 12) + " " + Text(d, 16)).Trim(), Text(d, 20), *(int*)(d + 28), Text(d, 24));
+
+        static string Text(byte* d, int field)
+        {
+            int o = *(int*)(d + field);
+            return o is > 0 and < 1024 ? (Marshal.PtrToStringAnsi((nint)(d + o)) ?? "").Trim() : "";
+        }
     }
 }
