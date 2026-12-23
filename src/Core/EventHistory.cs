@@ -35,6 +35,17 @@ public sealed class EventHistory
     public bool Readable { get; set; } = true;
     public DateTime Since { get; internal set; }
 
+    /// Même journal, limité à ce qui suit une date.
+    public EventHistory After(DateTime start)
+    {
+        var h = new EventHistory { Readable = Readable, Since = start };
+        bool Later(DateTime t) => Period.ToUtc(t) > Period.ToUtc(start);
+        h.Events.AddRange(Events.Where(e => Later(e.Time)));
+        h.BugChecks.AddRange(BugChecks.Where(b => Later(b.Time)));
+        h.Restarts.AddRange(Restarts.Where(r => Later(r.Time)));
+        return h;
+    }
+
     static readonly string[] Providers =
     [
         "Microsoft-Windows-WHEA-Logger", "Microsoft-Windows-Kernel-Power", "Microsoft-Windows-WER-SystemErrorReporting",

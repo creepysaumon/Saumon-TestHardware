@@ -51,6 +51,7 @@ public static class SelfTest
     {
         int failed = 0;
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
+        if (only == "maintenant") { SessionSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "periode") { PeriodSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "incidents") { IncidentSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "carte-mere") { BoardSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
@@ -118,6 +119,7 @@ public static class SelfTest
         Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
         var bare = new TestResult();
         Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
+        SessionSelfTest.Run(Check);
         PeriodSelfTest.Run(Check);
         IncidentSelfTest.Run(Check);
         DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t));

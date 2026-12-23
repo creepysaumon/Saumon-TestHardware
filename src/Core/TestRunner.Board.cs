@@ -13,7 +13,7 @@ public sealed partial class TestRunner
     /// Parcours carte mère sollicité : un coordinateur, des processus bornés, un seul processus disque. Jamais de crédit individuel.
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Préparation", Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
         var nodes = Topology.Read();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
@@ -48,6 +48,7 @@ public sealed partial class TestRunner
         var campaign = new BoardCampaign(launcher, new RealClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
+            Entering = phase => { running.Step = phase; Store.SaveRunning(running); },
         };
         running.Step = "Parcours carte mère et interconnexions";
         Store.SaveRunning(running);

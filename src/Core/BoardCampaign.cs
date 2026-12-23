@@ -45,6 +45,8 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     public string? DiskArgs { get; init; }
     /// Contrôle de sécurité appelé à chaque pas : alerte critique, support disparu… null si rien à signaler.
     public Func<string?> Watch { get; init; } = () => null;
+    /// Appelé au début de chaque phase : l'étape est écrite sur le disque avant la charge, pour être retrouvée après un plantage.
+    public Action<string> Entering { get; init; } = _ => { };
     /// Tous les processus lancés, pour vérifier qu'aucun ne survit.
     public List<IBoardWorker> Started { get; } = [];
     /// Messages d'erreur reçus, avec le chemin qui les a émis.
@@ -70,6 +72,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 if (ph.Excluded != "") { r.State = $"exclue : {ph.Excluded}"; continue; }
                 if (ph.Paths.FirstOrDefault(_faulty.Contains) is { } bad) { r.State = $"non lancée : chemin {Name(bad)} en défaut, pas de charge plus forte"; continue; }
                 if (ph.Paths.Contains("disk") && _diskLost) { r.State = "contrôle de stockage non exécuté : jeu de données invalidé, il n'est pas recréé"; continue; }
+                Entering(ph.Name);
                 halt = RunPhase(ph, r, s);
             }
             if (halt != null)
@@ -288,7 +291,8 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             var excluded = mine.FirstOrDefault(p => p.State.StartsWith("exclue", StringComparison.Ordinal) || p.State.StartsWith("contrôle de stockage", StringComparison.Ordinal));
             s.Paths.Add(mine.Count == 0 ? new(label, "non exercé")
                 : _faulty.Contains(path) ? new(label, "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
-                : active > 0 ? new(label, $"exercé, {Diagnosis.Duration((int)active)} de charge effective", excluded != null ? excluded.State : "")
+                // La raison d'une exclusion appartient au chemin qui manque : ici, seulement le nom de la phase non faite.
+                : active > 0 ? new(label, $"exercé, {Diagnosis.Duration((int)active)} de charge effective", excluded != null ? $"sans la phase « {excluded.Name} »" : "")
                 : new(label, "non exercé", excluded?.State ?? mine.Select(p => p.Detail).FirstOrDefault(d => d != "") ?? "aucune phase menée à terme"));
         }
         s.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));

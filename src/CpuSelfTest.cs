@@ -416,7 +416,20 @@ static class CpuSelfTest
         check("Nouveau fichier : profil, crédit, couverture et preuve relus", kept is [{ Credit: 1800, Name: "Processeur (Étendu · 30 min)", Cpu.Complete: true }] && kept[0].Errors[0].Fault is { Seed: 42, Command.Length: > 40 });
 
         var running = new RunningTest { Id = "cpu", Key = "cpu", Title = "Processeur", Profile = "Étendu · 30 min", Planned = 1800, Step = "Un cœur à la fois : Cœur 3", Start = now, Updated = now.AddMinutes(4) };
-        check("Redémarrage simulé pendant un test : dernière étape gardée, rien d'acquis", Store.Recover(running, now.AddMinutes(5)) is { Status: TestStatus.PcCrash, Credit: 0, LastStep: "Un cœur à la fois : Cœur 3", Profile: "Étendu · 30 min" } && Store.Recover(running, now.AddMinutes(-5)) == null);
+        check("Redémarrage simulé pendant un test : dernière étape gardée, rien d'acquis", Store.Recover(running, now.AddMinutes(5)) is { Status: TestStatus.PcCrash, Credit: 0, LastStep: "Un cœur à la fois : Cœur 3", Profile: "Étendu · 30 min" });
+        // L'application s'est arrêtée seule : Windows n'a pas redémarré. Trace gardée, sans accuser une pièce ni le PC.
+        var alone = Store.Recover(running, now.AddMinutes(-5));
+        check("Application arrêtée seule pendant un test : trace gardée avec son étape, rien d'acquis, pas un arrêt du PC", alone is { Credit: 0, Boot: null, LastStep: "Un cœur à la fois : Cœur 3", Profile: "Étendu · 30 min" } && alone.Status.ToString() == "AppCrash");
+        if (alone != null)
+        {
+            var again = Store.Decode(Store.Encode([alone]))[0];
+            var seen = Diagnosis.Build(new SystemInfo(), new(), [again], null, now.AddMinutes(10));
+            var own = seen.Components.Single(c => c.Key == "cpu");
+            check("Application arrêtée seule : visible sur la fiche, aucun composant suspect", own.Evidence.Any(e => e.Weight == 0 && e.Text.Contains("L'application s'est arrêtée") && e.Text.Contains("Un cœur à la fois")) && seen.Components.All(c => c.Verdict == Verdict.Untested));
+            check("Application arrêtée seule : observation gardée, sans charge contre une pièce", seen.Incidents.Any(i => i.Members.Any(m => m.Kind == "appli-plantee" && m.Weight == 0)));
+            string page = System.Net.WebUtility.HtmlDecode(Report.Html(new SystemInfo(), seen, [again]));
+            check("Application arrêtée seule : dite clairement dans le rapport", page.Contains("Application arrêtée") && !page.Contains("Le PC s'est arrêté"));
+        }
     }
 
     // ---- Rejeu et arguments.

@@ -122,6 +122,15 @@ static class BoardSelfTest
         var nodisk = Run(120, disk: "écriture non autorisée : choisissez le test sur fichier temporaire d'un SSD");
         C("écriture refusée : relectures du SSD non exécutées, raison donnée", nodisk.Sum.Phases.Where(p => p.Paths.Contains("disk")).All(p => p.State.Contains("écriture non autorisée")) && nodisk.Camp.Started.All(w => w.Kind != "disk"));
 
+        C("SSD non autorisé : la raison reste sur la ligne du SSD, celle de la carte cite seulement la phase commune manquante",
+            nodisk.Sum.Paths.Single(p => p.Name == "Carte graphique") is { } card && card.State.StartsWith("exercé") && !card.Detail.Contains("écriture") && card.Detail.Contains("Carte graphique et SSD ensemble")
+            && nodisk.Sum.Paths.Single(p => p.Name.StartsWith("SSD")).Detail.Contains("écriture non autorisée"));
+
+        var entered = new List<string>();
+        var clk = new SimClock();
+        new BoardCampaign(new SimLauncher(clk, _ => new Script()), clk) { DiskArgs = "mode=serve", Entering = entered.Add }.Run(BoardPlan.Build(120, null, null), "2 min");
+        C("étape en cours annoncée avant chaque phase, pour être retrouvée après un plantage", entered.SequenceEqual(BoardPlan.Build(120, null, null).Select(p => p.Name)));
+
         // Processus figé : arrêté, chemin en défaut, aucune charge plus forte ensuite.
         var frozen = Run(120, k => k == "gpu" ? new Script(FreezeAt: 8) : new Script());
         C("carte figée : processus arrêté, phases plus fortes non lancées", frozen.Sum.Phases.Single(p => p.Key == "gpu+ssd").State.Contains("pas de charge plus forte")

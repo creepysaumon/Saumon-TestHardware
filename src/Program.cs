@@ -36,7 +36,7 @@ public static class Program
             Sans argument : ouvre l'interface.
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
-              --selftest [periode|incidents|gpu|disque|carte-mere]
+              --selftest [maintenant|periode|incidents|gpu|disque|carte-mere]
                                              recette simulée, sans charge réelle
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
