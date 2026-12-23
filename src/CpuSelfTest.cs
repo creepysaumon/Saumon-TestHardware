@@ -61,6 +61,9 @@ static class CpuSelfTest
         return new(sum, Encoding.UTF8.GetString(flow.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => Msg.Parse(l)!).ToList(), engine);
     }
 
+    /// Bilan complet du vrai moteur, avec une horloge simulée : aucune charge réelle.
+    internal static CpuSummary Sample(int seconds) => Simulate(Hybrid, seconds).Sum;
+
     static byte[] Native(params (byte Eff, ushort Group, ulong Mask)[] cores)
     {
         var b = new byte[48 * cores.Length];
@@ -94,6 +97,7 @@ static class CpuSelfTest
         History(check);
         ReplayAndArguments(check);
         Reports(check);
+        Coverage(check);
     }
 
     // ---- Références.
@@ -490,6 +494,76 @@ static class CpuSelfTest
             using var c = new WorkerContext(("seconds=1 " + bad).Split(' '), flow);
             check($"Arguments « {bad} » : refus sans lancer de charge", Throws<ArgumentException>(() => CpuTest.Run(c)) && flow.Length == 0);
         }
+    }
+
+    // ---- Cumul, plus longue session et couverture.
+
+    static void Coverage(Action<string, bool> check)
+    {
+        var now = DateTime.Now.Date.AddHours(12);
+        var sys = new SystemInfo();
+        // De vrais bilans, produits par le moteur avec une horloge simulée : la couverture affichée est celle qu'il annonce.
+        var sums = new[] { 120, 1800, 3600 }.ToDictionary(s => s, s => Simulate(Hybrid, s).Sum);
+        TestResult Pass(int seconds, double hours, CpuSummary? sum = null) => new() { Id = "cpu", Key = "cpu", Title = "Processeur", Profile = CpuPlan.ProfileName(seconds), Status = TestStatus.Ok, Start = now.AddHours(hours), Seconds = seconds + 2, Credit = seconds, Cpu = sum ?? sums[seconds] };
+        Diagnosis Of(List<TestResult> r, Dictionary<string, DateTime>? repairs = null, params HwEvent[] e) { var h = new EventHistory(); h.Events.AddRange(e); return Diagnosis.Build(sys, h, r, repairs, now.AddDays(20)); }
+        ComponentReport Card(Diagnosis d) => d.Components.First(c => c.Key == "cpu");
+        string State(List<(string Name, string State)> l, string name) => l.First(x => x.Name == name).State;
+        HwEvent Whea(double hours) => new(now.AddHours(hours), "cpu", 3, "Erreur interne corrigée par le processeur (WHEA 19)", 9);
+
+        List<TestResult> many = [.. Enumerable.Range(0, 30).Select(i => Pass(120, i))], two = [Pass(1800, 0), Pass(1800, 2)], one = [Pass(3600, 0)];
+        var (a, b, c) = (Card(Of(many)), Card(Of(two)), Card(Of(one)));
+        check("Couverture : 30 × 2 min, 2 × 30 min et 1 × 60 min, même cumul", new[] { a, b, c }.All(x => x.Cpu is { Total: 3600 } && x.Cpu.Headline.Contains("60 min validées au total")));
+        check("Couverture : plus longues sessions de 2, 30 et 60 min", a.Cpu!.Longest == 120 && b.Cpu!.Longest == 1800 && c.Cpu!.Longest == 3600 && a.Cpu.Headline.Contains("complète 2 min") && b.Cpu.Headline.Contains("complète 30 min") && c.Cpu.Headline.Contains("complète 60 min"));
+        check("Couverture : « Profil approfondi réussi » réservé au passage complet de 60 min", c.VerdictText == "Profil approfondi réussi" && c.Cpu!.Headline.Contains("Profil approfondi réussi")
+            && new[] { a, b }.All(x => x is { Verdict: Verdict.Clean, Proven: true, VerdictText: "Aucune erreur trouvée" } && !x.Cpu!.Headline.Contains("approfondi") && x.Next.Contains("sans passage complet de 60 min")));
+        check("Couverture : aucune promesse de santé pour le processeur", new[] { many, two, one }.All(l => !System.Net.WebUtility.HtmlDecode(Report.Html(sys, Of(l), l)).Contains("Processeur : <span class='v Clean'>Sain")) && !Card(Of([Pass(120, 0)])).Next.Contains("sain"));
+
+        // Profil rapide : retour en solo sur une partie des cœurs seulement.
+        check("Couverture : phases toutes vérifiées par un passage complet", c.Cpu!.Phases.Count == 6 && c.Cpu.Phases.All(p => p.State == CpuSummary.Clean));
+        check("Couverture : 24 cœurs revus après la charge en 60 min", c.Cpu.Cores.Count == 24 && c.Cpu.Cores.All(x => x.Solo > 0 && x.Together > 0 && x.Return > 0) && c.Cpu.Lines().Any(l => l.Contains("24 sur 24 revus seuls après la charge")));
+        var cut = sums[120];
+        var fewer = new CpuSummary { Complete = true, Credit = 120, Mode = "full", Phases = [.. cut.Phases.Where(p => p.Name != CpuPlan.PhaseName(Phase.Transitions))], Limits = ["Jeu d'instructions avx-fma non pris en charge : fp64-fma-v1"],
+            Families = [.. cut.Families.Select(f => f.Name == "Virgule flottante" ? f with { Paths = "scalaire, sse2" } : f)], Cores = [.. cut.Cores.Select(x => x.Index < 3 ? x with { Return = 7 } : x with { Return = 0 })] };
+        var some = Card(Of([Pass(120, 0, fewer)])).Cpu!;
+        check("Couverture : retour en solo limité à 3 cœurs, les autres dits non testés", some.Lines().Any(l => l.Contains("3 sur 24 revus seuls après la charge (non testé : ") && l.Contains("et 13 autres")));
+        check("Couverture : phase absente, « non testé »", State(some.Phases, CpuPlan.PhaseName(Phase.Transitions)) == CpuCoverage.NotTested && State(some.Phases, CpuPlan.PhaseName(Phase.Solo)) == CpuSummary.Clean);
+        check("Couverture : « non testé » et « non pris en charge » distingués", State(some.Calculations, "Virgule flottante (avx)") == CpuCoverage.NotTested && State(some.Calculations, "Virgule flottante (avx-fma)") == CpuSummary.NotSupported && State(some.Calculations, "Virgule flottante (sse2)") == CpuSummary.Clean);
+        check("Couverture : les passages se complètent", State(Card(Of([Pass(120, 0, fewer), Pass(3600, 1)])).Cpu!.Phases, CpuPlan.PhaseName(Phase.Transitions)) == CpuSummary.Clean);
+        var single = Simulate(Topology(false, Plain(1)), 120).Sum;
+        check("Couverture : échanges sans objet sur un seul cœur", State(Card(Of([Pass(120, 0, single)])).Cpu!.Calculations, "Échanges entre cœurs") == CpuSummary.NotApplicable);
+
+        // Ancien fichier : durée lue, couverture jamais inventée.
+        TestResult Old(double hours) => new() { Id = "cpu", Key = "cpu", Title = "Processeur", Status = TestStatus.Ok, Start = now.AddHours(hours), Seconds = 3600.1 };
+        var old = Card(Of([Old(0)]));
+        check("Couverture : ancien résultat de 60 min, durée gardée et couverture inconnue", old is { Verdict: Verdict.Clean, Proven: true, VerdictText: "Aucune erreur trouvée", Cpu: { Total: 3600, Longest: 3600, Deep: null, Cores.Count: 0 } } && old.Cpu.Phases.Concat(old.Cpu.Calculations).All(x => x.State == CpuCoverage.Unknown)
+            && old.Cpu.Lines().Any(l => l.StartsWith("Historique incomplet : 60 min")));
+        var mixed = Card(Of([Old(0), Pass(120, 2, fewer)])).Cpu!;
+        check("Couverture : ancien et nouveau résultats, l'absent reste « historique incomplet »", State(mixed.Phases, CpuPlan.PhaseName(Phase.Transitions)) == CpuCoverage.Unknown && State(mixed.Calculations, "Virgule flottante (avx-fma)") == CpuSummary.NotSupported && mixed.Legacy == 3600);
+        check("Couverture : historique plein, les tests oubliés rendent l'absence incertaine", State(Card(Of([.. Enumerable.Range(0, Store.Kept).Select(i => Pass(120, i, fewer))])).Cpu!.Phases, CpuPlan.PhaseName(Phase.Transitions)) == CpuCoverage.Unknown);
+
+        // Incident : tout repart, rien n'est effacé.
+        List<TestResult> around = [Pass(3600, 0), Pass(1800, 5), Pass(120, 6)];
+        var after = Card(Of(around, null, Whea(3)));
+        check("Couverture : après un incident, seuls les tests suivants comptent", after.Cpu is { Total: 1920, Longest: 1800, Sessions: 2, Deep: null } && after.Cpu.Since == now.AddHours(3) && after.Cpu.Headline.StartsWith("Depuis le ") && after.Evidence.Count == 1);
+        check("Couverture : après un incident, l'historique reste dans la fiche", after.Passed.Count(p => p.Contains("réussi")) == 3);
+        var fail = new TestResult { Id = "cpu", Key = "cpu", Title = "Processeur", Status = TestStatus.Errors, Credit = 0, Start = now.AddHours(1), Errors = [new("cpu", "écart", 3)] };
+        var marked = Card(Of([fail, Pass(3600, 2)]));
+        check("Couverture : une erreur réelle reste affichée après 60 min réussies, jusqu'à la réparation", marked is { Verdict: Verdict.Watch, Cpu.Longest: 3600 } && marked.Evidence.Any(e => e.Weight == 10)
+            && Card(Of([fail, Pass(3600, 2)], new() { ["cpu"] = now.AddHours(1.5) })) is { VerdictText: "Profil approfondi réussi", Evidence.Count: 0 });
+
+        // Ce qui ne vaut aucune minute.
+        CpuSummary With(Action<CpuSummary> change) { var s = Store.Decode(Store.Encode([Pass(3600, 0)]))[0].Cpu!; change(s); return s; }
+        TestResult Not(TestStatus status, CpuSummary s, string key = "cpu") { var r = Pass(3600, 0, s); r.Status = status; r.Key = r.Id = key; return r; }
+        foreach (var (name, r) in new (string, TestResult)[]
+        {
+            ("arrêt", Not(TestStatus.Stopped, sums[3600])), ("rejeu", Not(TestStatus.Ok, With(s => s.Mode = "replay"))), ("simulation", Not(TestStatus.Ok, With(s => s.Simulated = true))), ("essai partiel", Not(TestStatus.Ok, With(s => s.Technical = true))),
+            ("protocole incomplet", Not(TestStatus.Ok, With(s => s.Complete = false))), ("charge soutenue", Not(TestStatus.Ok, With(s => s.Mode = "all"))), ("alimentation", Not(TestStatus.Ok, With(s => s.Mode = "all"), "power")),
+        }) check($"Couverture : {name}, aucun crédit pour le processeur", Card(Of([r])) is { Verdict: Verdict.Untested, Cpu: null });
+
+        // Même contenu à l'écran et dans le rapport : les deux lisent Headline et Lines.
+        var d = Of(around, null, Whea(3));
+        string page = System.Net.WebUtility.HtmlDecode(Report.Html(sys, d, around));
+        check("Couverture : le rapport reprend le cumul, la plus longue session et chaque ligne de couverture", page.Contains(Card(d).Cpu!.Headline) && Card(d).Cpu!.Lines().All(page.Contains));
     }
 
     // ---- Rapport.

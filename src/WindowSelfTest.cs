@@ -69,7 +69,7 @@ public static partial class WindowSelfTest
     static bool Idle(MainWindow w) => w.StartButton.Visibility == Visibility.Visible && w.ResetButton.IsEnabled;
     static string Texts(DependencyObject o) => o is TextBlock t ? t.Text : string.Join("\n", LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().Select(Texts));
 
-    public static void Run(Action<string, bool> check) => Isolated(check, "Fenêtre : ", Recovery, Crashes, Closing, Writes);
+    public static void Run(Action<string, bool> check) => Isolated(check, "Fenêtre : ", Recovery, Crashes, CpuCover, Closing, Writes);
 
     /// Données privées et neuves pour chaque cas, effacées à la fin ; celles de l'utilisateur ne sont jamais ouvertes.
     static void Isolated(Action<string, bool> check, string prefix, params Action<Action<string, bool>, Func<string>>[] cases)
@@ -144,6 +144,23 @@ public static partial class WindowSelfTest
         C("mêmes conclusions dans l'historique, le résumé et la page du rapport", w.PastHeadline.Text.EndsWith(d.Headline[1..], StringComparison.Ordinal) && text.StartsWith(d.Headline, StringComparison.Ordinal) && html.Contains(System.Net.WebUtility.HtmlEncode(d.Headline))
             && d.Components.Where(c => c.Evidence.Count > 0).All(c => Texts(w.Cards).Contains(c.Title) && html.Contains(System.Net.WebUtility.HtmlEncode(c.VerdictText))));
         C("rapport : nom du compte masqué, même venu de la trace d'un plantage", html.Contains("Fatal error") && !html.Contains("prenom.nom"));
+        Close(w);
+    }
+
+    /// Cumul, plus longue session et couverture du processeur : la fiche affichée et le rapport disent la même chose.
+    static void CpuCover(Action<string, bool> C, Func<string> data)
+    {
+        string dir = data();
+        var sum = CpuSelfTest.Sample(120);
+        Store.SaveResults([.. Enumerable.Range(0, 30).Select(i => new TestResult { Run = "p" + i, Id = "cpu", Key = "cpu", Title = "Processeur", Profile = "Rapide · 2 min", Status = TestStatus.Ok, Start = DateTime.Now.AddHours(i - 40), Seconds = 121, Credit = 120, Cpu = sum })]);
+        var w = Open(new Host(dir, _ => Short()), _ => Answer.Yes);
+        string page = System.Net.WebUtility.HtmlDecode(w.Compose(true));
+        var fold = Ui.Find<Expander>(w.PastCards).FirstOrDefault(e => e.Header as string == "Voir ce qui a été couvert");
+        if (fold != null) fold.IsExpanded = true;
+        var lines = (fold?.Content as Panel)?.Children.OfType<TextBlock>().Select(t => t.Text).ToList() ?? [];
+        string shown = Texts(w.PastCards);
+        C("processeur : cumul et plus longue session distincts sur la fiche et dans le rapport", new[] { shown, page }.All(t => t.Contains("60 min validées au total en 30 tests, plus longue session complète 2 min") && !t.Contains("Profil approfondi réussi")));
+        C("processeur : couverture identique à l'écran et dans le rapport", lines.Count >= 3 && lines.All(page.Contains));
         Close(w);
     }
 

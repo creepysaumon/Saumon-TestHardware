@@ -409,6 +409,11 @@ public partial class MainWindow
         body.Children.Add(Ui.Text($"{Ui.Sign(c.Verdict)} {c.VerdictText}", 2, Ui.Brush(c.Verdict), true));
         foreach (var e in c.Evidence.Take(6)) body.Children.Add(Ui.Long(e.Relief == "" ? e.Display : $"{e.Display}\n{e.Relief}", 6, e.Effective == 0 ? "Muted" : "Ink"));
         if (c.Evidence.Count > 6) body.Children.Add(Folded($"Voir les {c.Evidence.Count - 6} autres signes", c.Evidence.Skip(6).Select(e => e.Display).ToList(), 6));
+        if (c.Cpu is { } cover)
+        {
+            body.Children.Add(Ui.Text(cover.Headline, 6));
+            body.Children.Add(Folded("Voir ce qui a été couvert", cover.Lines().ToList(), 6));
+        }
         foreach (var p in c.Passed.TakeLast(3)) body.Children.Add(Ui.Text(p, 4, "Muted"));
         if (c.Passed.Count > 3) body.Children.Add(Folded($"Voir les {c.Passed.Count - 3} lignes précédentes", c.Passed.SkipLast(3).ToList(), 6));
         foreach (var p in c.Paths) body.Children.Add(Ui.Text(p, 4, "Muted"));
