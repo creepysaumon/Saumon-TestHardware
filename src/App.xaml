@@ -1,11 +1,70 @@
 <Application x:Class="Saumon.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ThemeMode="Dark">
     <Application.Resources>
+        <!-- Couleurs : remplacées par celles de Windows en contraste élevé (Theme.Apply). Chaque état a aussi un mot et un signe. -->
         <SolidColorBrush x:Key="Accent" Color="#FF9B85"/>
+        <SolidColorBrush x:Key="AccentHover" Color="#FFB3A2"/>
         <SolidColorBrush x:Key="OnAccent" Color="#2B0F08"/>
         <SolidColorBrush x:Key="Bg" Color="#1B1D21"/>
         <SolidColorBrush x:Key="Panel" Color="#24272C"/>
         <SolidColorBrush x:Key="Line" Color="#3A3E45"/>
         <SolidColorBrush x:Key="Ink" Color="#ECEEF1"/>
         <SolidColorBrush x:Key="Muted" Color="#A9B0BA"/>
+        <SolidColorBrush x:Key="Faulty" Color="#FF8A80"/>
+        <SolidColorBrush x:Key="Suspect" Color="#FFB74D"/>
+        <SolidColorBrush x:Key="Watch" Color="#E6D36A"/>
+        <SolidColorBrush x:Key="Clean" Color="#81C995"/>
+        <SolidColorBrush x:Key="AlertBg" Color="#4A2A14"/>
+        <SolidColorBrush x:Key="AlertInk" Color="#FFE1C4"/>
+        <SolidColorBrush x:Key="CoreIdle" Color="#33373E"/>
+        <SolidColorBrush x:Key="CoreOk" Color="#2E5A3D"/>
+        <SolidColorBrush x:Key="CoreOkInk" Color="#DDF3E4"/>
+        <SolidColorBrush x:Key="CoreError" Color="#B3261E"/>
+        <SolidColorBrush x:Key="CoreErrorInk" Color="#FFFFFF"/>
+
+        <!-- Tailles et espacements partagés -->
+        <Style x:Key="Title" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="20"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="Section" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,18,0,8"/>
+        </Style>
+        <Style x:Key="Note" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+            <Setter Property="Margin" Value="0,2,0,2"/>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Panel}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="8"/>
+            <Setter Property="Padding" Value="16,12,16,14"/>
+            <Setter Property="Margin" Value="0,0,0,10"/>
+        </Style>
+        <Style x:Key="Primary" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource Accent}"/>
+            <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="{TemplateBinding Background}" CornerRadius="6" Padding="16,9" BorderThickness="2" BorderBrush="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource AccentHover}"/></Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="B" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="B" Property="Opacity" Value="0.45"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>

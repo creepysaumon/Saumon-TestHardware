@@ -9,26 +9,38 @@ namespace Saumon;
 /// Rien n'est lu ni écrit dans les données de l'utilisateur ; le journal de Windows n'est pas lu.
 public static class DemoReports
 {
-    static readonly DateTime T0 = new(2026, 11, 3, 20, 15, 0, DateTimeKind.Local);
+    /// Une situation fictive : la page HTML et les captures de la vraie fenêtre partent des mêmes données.
+    internal sealed record Case(string Name, string Label, SystemInfo Sys, RawEvent[] Raw, List<TestResult> Results, Period Period, DateTime At);
+
+    /// Date fixe des pages : elles ne changent pas d'une génération à l'autre.
+    static readonly DateTime PagesAt = new(2026, 11, 5, 20, 15, 0, DateTimeKind.Local);
     static readonly StreamWriter Out = new(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true };
 
     public static int Write(string dir)
     {
         Directory.CreateDirectory(dir);
+        foreach (var c in Cases(PagesAt))
+        {
+            var h = EventHistory.Classify(c.Raw, c.Sys.Disks);
+            h.Since = c.At.AddDays(-60);
+            var d = Diagnosis.Build(c.Sys, h, c.Results, [], c.At, c.Period);
+            File.WriteAllText(Path.Combine(dir, c.Name), Report.Html(c.Sys, d, c.Results, c.Label));
+            Out.WriteLine($"{c.Name} : {d.Headline}");
+        }
+        return 0;
+    }
+
+    /// at : heure de lecture simulée ; tout le reste en découle.
+    internal static List<Case> Cases(DateTime at)
+    {
+        var T0 = at.AddDays(-2);
+        var all = new List<Case>();
         var sys = Machine();
         long rec = 41000;
         RawEvent Ev(DateTime t, string p, int id, int level, params string[] v) => new(t, p, id, level, v, [], ++rec);
         RawEvent Kp(DateTime t, string code) => new(t, "Microsoft-Windows-Kernel-Power", 41, 1, [], new() { ["BugcheckCode"] = code, ["PowerButtonTimestamp"] = "0", ["SleepInProgress"] = "0" }, ++rec);
         RawEvent Bsod(DateTime t, string code) => Ev(t, "Microsoft-Windows-WER-SystemErrorReporting", 1001, 2, $"{code} (0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000)");
-        var at = T0.AddDays(2);
-        void Page(string name, string label, IEnumerable<RawEvent> raw, List<TestResult> results, Period period, DateTime now)
-        {
-            var h = EventHistory.Classify(raw, sys.Disks);
-            h.Since = now.AddDays(-60);
-            var d = Diagnosis.Build(sys, h, results, [], now, period);
-            File.WriteAllText(Path.Combine(dir, name), Report.Html(sys, d, results, label));
-            Out.WriteLine($"{name} : {d.Headline}");
-        }
+        void Page(string name, string label, IEnumerable<RawEvent> raw, List<TestResult> results, Period period, DateTime now) => all.Add(new(name, label, sys, [.. raw], results, period, now));
 
         // 1. Avant et après réinitialisation : mêmes données, une page avant, une page après.
         RawEvent[] old = [Ev(T0.AddDays(-9), "Microsoft-Windows-WHEA-Logger", 47, 3), Bsod(T0.AddDays(-8), "0x0000001a"), Ev(T0.AddDays(-8), "Display", 4101, 3), Bsod(T0.AddDays(-2), "0x0000009f")];
@@ -51,13 +63,10 @@ public static class DemoReports
         };
         var worn = new SystemInfo { Disks = [sys.Disks[0], sys.Disks[1] with { Nvme = new Native.NvmeHealth(4, 48, 3, 10, 41, 12, 0, 9000) }] };
         worn.Cpu = sys.Cpu; worn.Board = sys.Board; worn.Bios = sys.Bios; worn.Ram = sys.Ram; worn.Windows = sys.Windows;
-        var h3 = EventHistory.Classify([], worn.Disks);
-        h3.Since = at.AddDays(-60);
-        var d3 = Diagnosis.Build(worn, h3, [cpu], [], at);
-        File.WriteAllText(Path.Combine(dir, "3-double-panne-possible.html"), Report.Html(worn, d3, [cpu], "Double panne possible : deux alertes indépendantes, gardées séparées."));
-        Out.WriteLine($"3-double-panne-possible.html : {d3.Headline}");
+        all.Add(new("3-double-panne-possible.html", "Double panne possible : deux alertes indépendantes, gardées séparées.", worn, [], [cpu], Period.Empty, at));
 
         // Pages suivantes : disque B sans erreur d'intégrité, pour que chaque page ne montre que son sujet.
+        sys = Machine();
         sys.Disks[1] = sys.Disks[1] with { Nvme = new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 0, 3100) { Returned = 512 } };
         // 4. SSD : consultation de l'état du support, sans écriture.
         var nvme = sys.Disks[0];
@@ -112,10 +121,10 @@ public static class DemoReports
         Page("9-plantages-programmes.html", "Plantages de programmes sans rapport entre eux : quand Windows note ce que les tests n'ont pas encore vu.",
             [App(1, "jeu-fictif.exe", "jeu-fictif.exe", "a10"), App(3, "navigateur-fictif.exe", "ntdll.dll", "b20"), App(5, "tableur-fictif.exe", "unknown", "1"), App(8, "musique-fictive.exe", "ucrtbase.dll", "c30"), App(9, "photo-fictive.exe", "coreclr.dll", "d40"),
              App(2, "meteo-fictive.exe", "meteo.dll", "e50"), App(4, "meteo-fictive.exe", "meteo.dll", "e50"), App(6, "meteo-fictive.exe", "meteo.dll", "e50")], [], Period.Empty, at);
-        return 0;
+        return all;
     }
 
-    static SystemInfo Machine()
+    internal static SystemInfo Machine()
     {
         var s = new SystemInfo
         {

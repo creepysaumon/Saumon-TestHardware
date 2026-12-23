@@ -94,6 +94,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Appelés depuis des fils d'arrière-plan.
     public event Action<TestDef, Msg>? Message;
     public event Action<TestResult>? Finished;
+    /// Un test de la campagne commence ; rang à partir de 0.
+    public event Action<TestDef, int>? Started;
     /// Délai sans travail terminé au-delà duquel un test de carte graphique est déclaré figé, même si son minuteur tourne encore.
     public static double StallSeconds { get; set; } = 90;
 
@@ -152,6 +154,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _run = Guid.NewGuid().ToString("N")[..12];
             _log = new Chronicle(_run);
             _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
+            Started?.Invoke(tests[i], i);
             TestResult r;
             string? broken = null;
             _stepLost = null;

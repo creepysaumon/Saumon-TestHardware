@@ -34,11 +34,18 @@ public static class Report
             h1{font-size:26px;margin:0}h2{font-size:20px;margin:36px 0 12px}h3{font-size:17px;margin:0}section{border-top:1px solid #d9dde2;padding:16px 0}
             .v{font-weight:600}.Faulty{color:#b3261e}.Suspect{color:#9a5b00}.Watch{color:#6b6200}.Clean{color:#1d6b3a}.Untested{color:#5b6570}
             table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-bottom:1px solid #e6e9ec}ul{margin:8px 0;padding-left:22px}h4{margin:16px 0 4px}p{margin:6px 0}
-            .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}
+            .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}.f{border-left:3px solid #9a5b00;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}
             </style></head><body>
             """);
         if (demo != null) b.Append($"<p class=i><b>Démonstration</b> · {E(demo)} Données fictives : aucun matériel réel n'est décrit.</p>");
-        b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. {(d.Live is { } live ? $"Tests et alertes depuis le {live:dd/MM/yyyy à HH:mm}. Le passé n'est pas compté : il est dans l'onglet « Historique »." : $"Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.")}</p>");
+        // Même tête de résultat que la fenêtre : fait, première précaution, limites. Puis le bilan et le détail.
+        var top = Summary.Of(d, sys, results);
+        b.Append($"<h1>{E(top.Fact)}</h1>");
+        if (top.Detail != "") b.Append($"<p>{E(top.Detail)}</p>");
+        if (top.First != "") b.Append($"<p class=f><b>{E(top.First)}</b></p>");
+        if (top.Also.Count > 0) b.Append("<p>À garder à l'œil aussi :</p><ul>").Append(string.Concat(top.Also.Select(a => $"<li>{E(a)}</li>"))).Append("</ul>");
+        b.Append($"<table><tr><th>Exécution</th><td>{E(top.Execution)}</td></tr><tr><th>Couverture</th><td>{E(top.Coverage)}</td></tr><tr><th>Preuve</th><td>{E(top.Proof)}</td></tr><tr><th>Portée</th><td>{E(top.Scope)}</td></tr></table>");
+        b.Append($"<p class=m>{(top.Fact == d.Headline ? "" : E($"Bilan : {d.Headline}. "))}Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}.</p>");
         if (d.ResetAt is { } reset) b.Append($"<p><b>Période active depuis le {reset:dd/MM/yyyy à HH:mm}</b> (réinitialisation des alertes matérielles). {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")} : consultables, sans effet sur ce diagnostic. Les problèmes encore signalés par les composants restent affichés.</p>");
         if (d.PeriodWarning != "") b.Append($"<p class=i>{E(d.PeriodWarning)}</p>");
         // Incidents : observations rapprochées, mêmes textes que la fenêtre (IncidentText), tout échappé.
@@ -49,7 +56,7 @@ public static class Report
             b.Append("<h2>Incidents</h2>").Append($"<p class=m>{E(Counts(d))}</p>");
             foreach (var i in cascades)
             {
-                b.Append($"<section><h3>{E(IncidentText.Title(i))}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm}</h3><p class=m>Solidité de l'attribution : {E(i.Attribution)}</p><ul>");
+                b.Append($"<section><h3>{E(IncidentText.What(i))}</h3><p class=m>{E(IncidentText.Title(i))}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm}. Solidité de l'attribution : {E(i.Attribution)}</p><ul>");
                 foreach (var l in IncidentText.Timeline(i)) b.Append($"<li>{E(l)}</li>");
                 b.Append("</ul><h4>Ce qu'on sait</h4><ul>").Append(string.Concat(IncidentText.Known(i, d.Coverage, Name).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
                 b.Append($"<h4>Risque pour vos données</h4><p>{E(IncidentText.Risk(i))}</p>");
@@ -66,8 +73,8 @@ public static class Report
             foreach (var p in c.Passed) b.Append($"<li class=m>{E(p)}</li>");
             b.Append("</ul>");
             if (c.Paths.Count > 0) b.Append("<p class=m>Par chemin :</p><ul>").Append(string.Concat(c.Paths.Select(p => $"<li>{E(p)}</li>"))).Append("</ul>");
-            if (c.Next != "") b.Append($"<p>{E(c.Next)}</p>");
             if (c.Advice.Count > 0) b.Append("<b>À faire</b><ul>").Append(string.Concat(c.Advice.Select(a => $"<li>{E(a.Text)}</li>"))).Append("</ul>");
+            if (c.Next != "") b.Append($"<p>{E(c.Next)}</p>");
             b.Append("</section>");
         }
         b.Append("<h2>Tests effectués</h2>");

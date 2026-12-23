@@ -188,6 +188,9 @@ public static class IncidentText
         return $"1 incident{(i.UnderLoad ? " sous charge" : "")} · {what}";
     }
 
+    /// Ce qui s'est passé, en une ligne : la première observation de l'incident.
+    public static string What(Incident i) => i.Anchor.Text;
+
     public static IEnumerable<string> Timeline(Incident i) =>
         i.Members.Select(m => $"{m.Time.ToLocalTime():dd/MM HH:mm:ss} · {m.Text}" + (i.Role(m) is { Length: > 0 } r ? $" ({r.ToLowerInvariant()})" : ""));
 
@@ -227,6 +230,9 @@ public static class IncidentText
     {
         var kinds = i.Members.Select(m => m.Kind).ToHashSet();
         var session = i.Members.FirstOrDefault(m => m.Session != null);
+        if (i.Members.Any(m => m.FalseData)) yield return "Sauvegarder les fichiers importants de ce disque sur un autre support, avant toute nouvelle écriture ou tout nouveau test.";
+        if (kinds.Contains("stockage") || kinds.Contains("systeme-fichiers"))
+            yield return "Sauvegarder les données importantes, vérifier le câble ou l'emplacement du disque concerné, puis tester ce disque seul.";
         if (i.HasProof) yield return "Refaire le calcul en écart avec le bouton « Refaire ce calcul » de l'historique, puis tester le composant seul plus longtemps.";
         if (kinds.Contains("arret-pc") && session?.Target == "power")
             yield return "Tester chaque composant seul (processeur, mémoire, carte graphique) avant de soupçonner l'alimentation : le test combiné ne désigne pas de cause.";
@@ -234,8 +240,6 @@ public static class IncidentText
             yield return "Refaire ce test seul, plus court, en surveillant les températures ; puis tester le processeur et la mémoire séparément.";
         if (kinds.Contains("appli-plantee")) yield return "Refaire le même test : si l'application s'arrête encore à la même étape, le signaler ; sinon, noter si d'autres programmes plantent aussi.";
         if (kinds.Contains("graphique")) yield return "Réinstaller proprement le pilote graphique et retirer tout overclocking, puis refaire le test de la carte seule.";
-        if (kinds.Contains("stockage") || kinds.Contains("systeme-fichiers"))
-            yield return "Sauvegarder les données importantes, vérifier le câble ou l'emplacement du disque concerné, puis tester ce disque seul.";
         if (kinds.Contains("reference")) yield return "La référence du processeur a flanché : tester d'abord le processeur et la mémoire, la carte n'est pas en cause pour ces calculs.";
         if (kinds.Contains("liaison")) yield return "Vérifier que la carte ou le disque concerné est bien enfoncé dans son emplacement, et mettre à jour le BIOS.";
         if (kinds.Contains("ecran-bleu") && !kinds.Contains("arret-pc")) yield return "Tester séparément la mémoire et le processeur ; un pilote reste possible.";
