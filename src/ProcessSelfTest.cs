@@ -24,6 +24,7 @@ public static class ProcessSelfTest
         }
         public override EventHistory Events(DateTime since, List<DiskInfo> disks) => new();
         public override int JournalDelayMs => 0;
+        public override double StopSeconds => 1;
     }
 
     sealed record Outcome(BoardSummary Sum, BoardCampaign Camp, List<(double At, BoardStep Step)> Steps, double Took, List<int> Pids);
@@ -125,13 +126,13 @@ public static class ProcessSelfTest
     static void Singles(Action<string, bool> C, string dir)
     {
         TestDef Ram(int seconds = 2) => new("ram", "ram", "Mémoire vive", "", seconds, [("ram", "")]);
-        (List<TestResult> Results, string? Halt, double Took) Go(ScriptHost host, TestDef[] tests, double? stopAt = null, double wait = 1)
+        (List<TestResult> Results, string? Halt, double Took) Go(ScriptHost host, TestDef[] tests, double? stopAt = null)
         {
             using var cts = new CancellationTokenSource();
             if (stopAt is { } s) cts.CancelAfter(TimeSpan.FromSeconds(s));
             var results = new List<TestResult>();
             string? halt = null;
-            var runner = new TestRunner([]) { Host = host, StopSeconds = wait };
+            var runner = new TestRunner([]) { Host = host };
             runner.Halted += h => halt = h;
             var sw = Stopwatch.StartNew();
             runner.RunAsync(new CampaignPlan { Id = "recette", Tests = tests }, results, cts.Token).GetAwaiter().GetResult();

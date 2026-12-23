@@ -33,6 +33,8 @@ public sealed class FakeScript
     /// Temps de préparation avant le premier travail, en secondes.
     public double Compile { get; set; } = 0.1;
     public DateTime? ExitAt { get; set; }
+    /// Fin normale, bilan envoyé.
+    public DateTime? DoneAt { get; set; }
     /// Code de sortie de cette fin spontanée.
     public int Code { get; set; } = unchecked((int)0xC0000005);
     /// Ce qui suit la demande d'arrêt : disparition brutale, attente, silence, dernier message d'erreur, ou aucune réponse.
@@ -84,6 +86,7 @@ public static class FakeWorker
         while (!Volatile.Read(ref stop) || s.IgnoreStop)
         {
             if (DateTime.UtcNow >= s.ExitAt) return s.Code;
+            if (DateTime.UtcNow >= s.DoneAt) break;
             if (DateTime.UtcNow >= s.CutAt) { s.CutAt = null; lock (gate) { o.Dispose(); Native.CloseStandardOutput(); } }
             if (sw.Elapsed.TotalSeconds >= s.Compile)
             {

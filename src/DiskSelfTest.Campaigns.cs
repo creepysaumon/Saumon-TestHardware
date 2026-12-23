@@ -13,7 +13,7 @@ public static partial class DiskSelfTest
     const long Gio = 1L << 30, Mio = 1L << 20;
 
     /// Un support simulé, tel que Windows le montrerait à cet instant.
-    sealed class SimDisk(int number, string serial, char letter, string letters = "")
+    internal sealed class SimDisk(int number, string serial, char letter, string letters = "")
     {
         public DiskInfo Info { get; init; } = new(number, "SSD " + serial, "", 1L << 40, letters == "" ? $"{letter}" : letters, $@"{letter}:\", 0, 0, null, serial) { Bus = 17, Media = "SSD" };
         public Native.DiskId Id = new(number, "SSD " + serial, "", 17, serial);
@@ -22,7 +22,7 @@ public static partial class DiskSelfTest
         public string Root => Info.TestPath;
     }
 
-    sealed class SimHost(string dir, params SimDisk[] disks) : RunnerHost
+    internal class SimHost(string dir, params SimDisk[] disks) : RunnerHost
     {
         public readonly string Ledger = Path.Combine(dir, "ecritures.txt");
         /// Processus lancés : nature et arguments.

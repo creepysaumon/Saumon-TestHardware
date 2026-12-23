@@ -58,7 +58,7 @@ public static class SelfTest
             ("regles", () => Rules(Check)), ("programmes", () => ProgramSelfTest.Run(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("campagnes", () => DiskSelfTest.RunCampaigns(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("processus", () => ProcessSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))),
-            ("reprise", () => RecoverySelfTest.Run(Check)),
+            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];
         if (only != "" && parts.All(p => p.Name != only)) { Out.WriteLine($"Partie inconnue : {only}. Parties : {string.Join(", ", parts.Select(p => p.Name))}."); return 3; }

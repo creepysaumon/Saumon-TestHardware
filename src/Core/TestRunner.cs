@@ -89,8 +89,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Repère de l'essai en cours, et sa chronologie locale.
     string _run = "";
     Chronicle _log = new("");
-    /// Délai laissé à un processus de test pour répondre à la demande d'arrêt de l'utilisateur. Long : arrêter de force un calcul de carte graphique peut faire redémarrer son pilote.
-    public double StopSeconds { get; init; } = 30;
+    double StopSeconds => Host.StopSeconds;
 
     /// Appelés depuis des fils d'arrière-plan.
     public event Action<TestDef, Msg>? Message;

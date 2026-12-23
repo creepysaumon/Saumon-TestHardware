@@ -39,6 +39,8 @@ public class RunnerHost
     public virtual EventHistory Events(DateTime since, List<DiskInfo> disks) => EventHistory.Read(since, disks);
     /// Windows met un instant à écrire son journal après un incident.
     public virtual int JournalDelayMs => 500;
+    /// Délai laissé à un processus de test pour répondre à la demande d'arrêt de l'utilisateur. Long : arrêter de force un calcul de carte graphique peut faire redémarrer son pilote.
+    public virtual double StopSeconds => 30;
 
     /// Ouverture de la fenêtre : composants, cartes graphiques, journaux de Windows, fichiers d'essai laissés par un arrêt brutal.
     public virtual SystemInfo ReadSystem() => SystemInfo.Read();
