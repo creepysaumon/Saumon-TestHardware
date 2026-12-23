@@ -13,11 +13,11 @@ public static class BoardPlan
     [
         ("idle", "Repos initial", [], [10, 30, 90, 180]),
         ("cpu", "Processeur et mémoire", ["cpu", "ram"], [20, 75, 300, 600]),
-        ("gpu", "Carte graphique", ["gpu"], [20, 75, 300, 600]),
+        ("gpu", "Carte graphique : transferts et calcul", ["gpu"], [20, 75, 300, 600]),
         ("ssd", "Relectures du SSD", ["disk"], [20, 75, 300, 600]),
         ("gpu+ssd", "Carte graphique et SSD ensemble", ["gpu", "disk"], [25, 120, 450, 900]),
         ("alt", "Alternances", ["gpu", "disk"], [15, 75, 270, 540]),
-        ("final", "Repos final et contrôle", [], [10, 30, 90, 180]),
+        ("final", "Contrôle final, chaque chemin séparément", ["disk", "cpu", "gpu"], [10, 30, 90, 180]),
     ];
 
     /// gpu / disk : raison de l'absence du chemin, ou null s'il est disponible.
@@ -28,6 +28,12 @@ public static class BoardPlan
         var list = new List<BoardPhase>();
         foreach (var (key, name, paths, s) in Table)
         {
+            if (key == "final")
+            {
+                // Chaque chemin sollicité est repris seul, l'un après l'autre : mêmes données du SSD qu'au début, pour comparer.
+                list.Add(new(key, name, s[col], paths.Where(p => (p == "gpu" ? gpu : p == "disk" ? disk : null) == null).ToArray()));
+                continue;
+            }
             var missing = paths.Select(p => p == "gpu" ? gpu : p == "disk" ? disk : null).Where(r => r != null).ToList();
             if (key == "alt")
             {
@@ -41,12 +47,21 @@ public static class BoardPlan
         return list;
     }
 
+    /// Part de chaque chemin dans le contrôle final. La carte graphique a la plus grande : elle doit d'abord préparer ses programmes.
+    public static double[] FinalEnds(IReadOnlyList<string> paths, double seconds)
+    {
+        var w = paths.Select(p => p switch { "disk" => 3.0, "cpu" => 2, _ => 5 }).ToArray();
+        double total = w.Sum(), acc = 0;
+        return w.Select(x => (acc += x) / total * seconds).ToArray();
+    }
+
     /// Processus de charge d'un chemin : charges modérées, bornées par la durée de la phase.
     public static (string Kind, string Args)[] Workers(string path, string cpuCores, string? gpuDevice) => path switch
     {
         "cpu" => [("cpu", $"mode=all cores={cpuCores}")],
         "ram" => [("ram", "maxgb=2")],
-        "gpu" => [("gpu", "mode=burn" + (gpuDevice != null ? $" device={gpuDevice}" : ""))],
+        // Transferts vérifiés entre l'ordinateur et la carte, alternés avec du calcul : le calcul seul ne solliciterait pas la liaison.
+        "gpu" => [("gpu", "mode=link" + (gpuDevice != null ? $" device={gpuDevice}" : ""))],
         _ => [],
     };
 }

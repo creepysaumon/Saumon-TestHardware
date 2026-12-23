@@ -36,17 +36,22 @@ public static class Program
             Sans argument : ouvre l'interface.
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
-              --selftest [maintenant|periode|incidents|gpu|disque|carte-mere]
-                                             recette simulée, sans charge réelle
+              --selftest [regles|maintenant|periode|incidents|disque|carte-mere|cpu|gpu]
+                                             recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
             Disques (aucune écriture sans votre choix ; vos fichiers ne servent jamais de jeu d'essai) :
               --worker disk path=F:\ sizegb=1 seconds=30 standalone inject
                 fichier temporaire neuf sur F:, relu et comparé, erreur volontaire à retrouver
               Options : folder=F:\Essais  maxgb=8  pattern=v1|v2  seed=0x5EED5EED5EED5EED  depth=1|4  rest=60  mode=replay
-              Refusé : chemin réseau, relatif ou de périphérique ; taille hors de 0 à 64 Gio ; option inconnue.
+              Plafond d'écriture selon la durée : 2 Gio (1 min), 8 Gio (3 min), 24 Gio au plus.
+              Refusé : chemin réseau, relatif ou de périphérique ; taille hors de 0 à 24 Gio ; option inconnue ;
+                disque en alerte critique ou en lecture seule ; autre essai en cours sur ce disque.
 
             Carte mère et interconnexions : depuis l'interface (analyse passive, ou 2, 8, 30, 60 min).
+            Un fichier temporaire (2 Gio au plus) est préparé avant, à part ; chaque chemin est repris seul à la fin.
+              --worker gpu mode=link seconds=30 standalone
+                la charge graphique du parcours : transferts vérifiés et calcul alternés
             Aucune mesure de tension, d'étage d'alimentation ou de piste.
 
             Codes de sortie d'un test : 0 complet sans erreur, 2 erreurs trouvées, 3 non concluant ou refusé.

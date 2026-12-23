@@ -79,6 +79,8 @@ public sealed class RunningTest
     public DateTime Start { get; set; }
     public DateTime Updated { get; set; }
     public DateTime? Campaign { get; set; }
+    /// Étapes réellement finies avant celle en cours ; vide dans les fichiers d'une version précédente.
+    public List<string> Done { get; set; } = [];
 }
 
 public static class Store
@@ -178,6 +180,8 @@ public static class Store
         {
             Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
             Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign,
+            Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
+                : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
         };
     }
 

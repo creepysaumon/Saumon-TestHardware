@@ -21,11 +21,17 @@ public sealed record DiskProfile(string Name, int Seconds, long Cap, int Depth, 
     ];
     public static DiskProfile For(int seconds) => All.LastOrDefault(p => p.Seconds <= seconds) ?? All[0];
     public static DiskProfile For(Saumon.Core.Depth d) => d switch { Saumon.Core.Depth.Quick => All[0], Saumon.Core.Depth.Standard => All[1], _ => All[2] };
+    /// Parcours carte mère seul : au plus 2 Gio de préparation par support.
+    public const long BoardCap = 2L << 30;
+    /// Part gardée pour le parcours carte mère quand il partage le budget d'un test SSD de la même campagne.
+    public static long BoardShare(long cap) => Math.Min(BoardCap, Math.Max(Saumon.Workers.DiskTest.MinBytes, cap / 4));
+
     public string Label => $"{Name} · {Diagnosis.Duration(Seconds)}, au plus {DiskSummary.Size(Cap)} écrits";
 
     /// Arguments du processus de test, identiques à la ligne de commande.
-    public string Args(string root, long budget) =>
-        FormattableString.Invariant($"path={root} sizegb={Cap / (double)(1L << 30):0.###} maxgb={budget / (double)(1L << 30):0.###}") + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "");
+    public string Args(string root, long budget, string folder = "", string support = "") =>
+        FormattableString.Invariant($"path={root} sizegb={Cap / (double)(1L << 30):0.###} maxgb={budget / (double)(1L << 30):0.###}") + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "")
+        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
 }
 
 /// Garde-fous avant toute écriture de test sur un support.
@@ -47,12 +53,42 @@ public static class DiskSafety
         return null;
     }
 
+    /// Repère du support physique (jamais le numéro de série brut) : le processus de test refuse d'écrire si la lettre désigne un autre disque.
+    public static string Tag(Native.DiskId id) => GpuDevice.Digest("d", $"{id.Number}/{id.Model}/{id.Serial}");
+
+    /// Le volume visé est-il toujours sur le support choisi ? Null si oui, sinon la raison de ne pas écrire.
+    public static string? Moved(DiskInfo d, Native.DiskId? volume, Native.DiskId? physical)
+    {
+        if (volume == null || physical == null) return "le disque ne répond plus ou n'est plus identifiable";
+        if (volume.Number != d.Number || d.Serial != "" && (volume.Serial != d.Serial || physical.Serial != d.Serial) || volume.Model != physical.Model)
+            return $"{d.TestPath} ne désigne plus le disque choisi : relancez l'application pour relire la liste des disques";
+        return null;
+    }
+
+    /// Santé du support, seulement si le numéro Windows désigne toujours le même disque : jamais les relevés d'un autre.
+    public static Native.NvmeHealth? Health(DiskInfo d) =>
+        d.Serial != "" && Native.DiskOfPhysical(d.Number)?.Serial != d.Serial ? null : Native.ReadNvmeHealth(d.Number);
+
+    /// Donnée fausse vérifiée par un essai précédent de l'application sur ce support, sans essai complet réussi depuis. since : dernière réparation déclarée.
+    public static string? HistoryBlock(IEnumerable<TestResult> history, string key, DateTime? since)
+    {
+        DateTime? bad = null;
+        foreach (var r in history.Where(r => since == null || r.Start > since).OrderBy(r => r.Start))
+        {
+            if (r.Errors.Any(e => e.Key == key && e.Disk is { Kind: DiskFault.Data, Origin: CpuFault.Divergence }) && r.Disk?.Simulated != true && r.Board?.Simulated != true) bad = r.Start;
+            else if (r.Key == key && r.Status == TestStatus.Ok && r.Disk is { Complete: true, Mode: "full", Simulated: false }) bad = null;
+        }
+        return bad is { } t ? $"l'essai du {t:dd/MM/yyyy à HH:mm} a relu des données fausses sur ce disque : sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null;
+    }
+
     /// Ce que l'utilisateur doit savoir avant de lancer une écriture de test : affiché, jamais implicite.
-    public static string Announce(DiskInfo d, DiskProfile p, long free)
+    public static string Announce(DiskInfo d, DiskProfile p, long free) => Announce(d, p.Cap, Diagnosis.Duration(p.Seconds), free);
+
+    public static string Announce(DiskInfo d, long budget, string duration, long free, string folder = "")
     {
         long reserve = (5L << 30) + (d.Letters.Contains(char.ToUpperInvariant(Environment.SystemDirectory[0])) ? 10L << 30 : 0);
-        long cap = Math.Min(p.Cap, Math.Max(0, (free - reserve) / 2));
-        return $"{d.Title} : fichier temporaire neuf sur {d.TestPath}, {Diagnosis.Duration(p.Seconds)}, au plus {DiskSummary.Size(cap)} écrits par l'application, "
+        long cap = Math.Min(budget, Math.Max(0, (free - reserve) / 2));
+        return $"{d.Title} : fichier temporaire neuf sur {(folder == "" ? d.TestPath : folder)}, {duration}, au plus {DiskSummary.Size(cap)} écrits par l'application, "
             + $"au moins {DiskSummary.Size(Math.Max(0, free - cap))} laissés libres. Vos fichiers ne sont ni lus ni modifiés.";
     }
 }

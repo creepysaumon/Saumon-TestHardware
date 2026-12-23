@@ -15,6 +15,9 @@ public sealed record DevNode(string Id, string? Parent, string Class, string Nam
         ? $"PCIe {Gen(s)} x{w}" + (MaxSpeed is { } ms && MaxWidth is { } mw ? $" (maximum {Gen(ms)} x{mw})" : "") : "liaison non renseignée";
     public bool Reduced => Speed < MaxSpeed || Width < MaxWidth;
     static string Gen(int code) => code is >= 1 and <= 6 ? $"Gen{code}" : $"code {code}";
+    public static string Describe(int speed, int width) => $"PCIe {Gen(speed)} x{width}";
+    /// Code de problème donné par Windows (0 : aucun ; 22 : désactivé par l'utilisateur).
+    public int Problem { get; init; }
 }
 
 /// Lecture passive de la topologie. Une parenté lointaine ne prouve aucune dépendance ; aucun numéro d'emplacement M.2 n'est inventé.
@@ -22,11 +25,12 @@ public static class Topology
 {
     static readonly string[] Watched = ["Display", "SCSIAdapter", "HDC", "USB", "Net", "MEDIA"];
 
-    static string Role(DevNode n) => n.Class switch
+    public static string Role(DevNode n) => n.Class switch
     {
         "Display" => "carte graphique",
         "SCSIAdapter" or "HDC" => "contrôleur de stockage",
-        "USB" => "contrôleur USB",
+        "DiskDrive" => "disque",
+        "USB" => n.Id.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) ? "contrôleur USB" : "périphérique USB",
         "Net" => "réseau",
         "MEDIA" => "audio",
         _ => n.Class,
@@ -59,6 +63,9 @@ public static class Topology
             lines.Add($"{n.Name} ({Role(n)}) : {link}" + (reduced ? " ; liaison négociée en dessous du maximum, ce qui n'est pas une panne (économie d'énergie, emplacement ou carte)" : "")
                 + (port != null ? $", derrière « {port.Name} »" : "") + (n.Class is "USB" or "Net" or "MEDIA" ? " ; observé passivement, non exercé" : ""));
         }
+        // Périphériques USB, réseau et audio déjà en erreur avant toute charge : signalés, jamais corrigés. Un périphérique désactivé volontairement n'est pas un défaut.
+        foreach (var n in nodes.Where(n => n.Problem is not (0 or 22) && n.Class is "USB" or "Net" or "MEDIA" or "Display" or "SCSIAdapter" or "HDC"))
+            lines.Add($"{n.Name} ({Role(n)}) : Windows signale déjà un problème (code {n.Problem}), avant toute charge");
         foreach (var d in disks)
         {
             var node = d.Pnp == "" ? null : byId.GetValueOrDefault(d.Pnp);
@@ -82,6 +89,27 @@ public static class Topology
             : $"Liaison entre {a.Name} et {Label(byId, b)} non identifiée" + (common != null ? $" (ancêtre commun lointain : {common.Name}, ce qui ne prouve aucune dépendance)" : "");
     }
 
+    /// Disques NVMe directs servis par le même contrôleur (plusieurs espaces de noms d'un seul SSD) : clé de chaque disque suivant → titre du premier.
+    /// Un contrôleur RAID ou SATA, qui dessert des disques distincts, n'est pas concerné.
+    public static Dictionary<string, string> SharedControllers(IReadOnlyList<DevNode> nodes, IEnumerable<DiskInfo> disks)
+    {
+        var byId = nodes.GroupBy(n => n.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string>();
+        foreach (var g in disks.Where(d => d.Bus == 17 && d.Pnp != "").Select(d => (Disk: d, Controller: byId.GetValueOrDefault(d.Pnp) is { } n ? Chain(byId, n).FirstOrDefault(a => a.Class is "SCSIAdapter" or "HDC")?.Id : null))
+                     .Where(x => x.Controller != null).GroupBy(x => x.Controller, StringComparer.OrdinalIgnoreCase))
+            foreach (var x in g.OrderBy(x => x.Disk.Number).Skip(1)) map[x.Disk.Key] = g.MinBy(y => y.Disk.Number).Disk.Title;
+        return map;
+    }
+
+    /// Repère haché de l'emplacement physique d'un disque (chemin de connexion donné par Windows), pour comparer plusieurs essais. Vide : inconnu.
+    public static string PathTag(IReadOnlyList<DevNode> nodes, DiskInfo disk)
+    {
+        var byId = nodes.GroupBy(n => n.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        if (disk.Bus is 7 or 8 or 16 || disk.Pnp == "" || byId.GetValueOrDefault(disk.Pnp) is not { } n) return ""; // pont USB, RAID : l'emplacement réel est masqué
+        string where = n.Location != "" ? n.Location : Chain(byId, n).FirstOrDefault(a => a.Location != "")?.Location ?? "";
+        return where == "" ? "" : GpuDevice.Digest("e", where);
+    }
+
     /// Erreur PCI Express désignant un périphérique (VEN:DEV) : candidats derrière le même port. Aucune propagation aux autres appareils.
     public static List<string> Candidates(IReadOnlyList<DevNode> nodes, string ven, string dev)
     {
@@ -101,6 +129,7 @@ public static class Topology
     // Lecture de l'arbre par CfgMgr32, sans droit particulier ni modification.
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint devInst, string? id, uint flags);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Child(out uint child, uint devInst, uint flags);
+    [DllImport("cfgmgr32.dll")] static extern int CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
     [DllImport("cfgmgr32.dll")] static extern int CM_Get_Sibling(out uint sibling, uint devInst, uint flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_IDW(uint devInst, char[] buffer, int len, uint flags);
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_DevNode_PropertyW(uint devInst, ref DevPropKey key, out uint type, byte[]? buffer, ref uint size, uint flags);
@@ -138,7 +167,8 @@ public static class Topology
                 string me = new string(id).Split('\0')[0];
                 string name = Str(Prop(dn, Dev, 14)) is { Length: > 0 } f ? f : Str(Prop(dn, Dev, 2));
                 list.Add(new DevNode(me, parent, Str(Prop(dn, Dev, 9)), name, Str(Prop(dn, Dev, 37)),
-                    U32(Prop(dn, Pci, 9)), U32(Prop(dn, Pci, 10)), U32(Prop(dn, Pci, 11)), U32(Prop(dn, Pci, 12))));
+                    U32(Prop(dn, Pci, 9)), U32(Prop(dn, Pci, 10)), U32(Prop(dn, Pci, 11)), U32(Prop(dn, Pci, 12)))
+                    { Problem = CM_Get_DevNode_Status(out uint status, out uint problem, dn, 0) == 0 && (status & 0x400) != 0 ? (int)problem : 0 });
                 if (CM_Get_Child(out uint child, dn, 0) != 0) continue;
                 for (uint c = child; ;)
                 {

@@ -8,10 +8,11 @@ using Saumon.Core;
 namespace Saumon.Workers;
 
 /// Paramètres validés du test disque, avant toute création de fichier. Toute valeur hors bornes, ambiguë ou incompatible est refusée.
-public sealed record DiskArgs(string Root, string? Folder, long Size, long Budget, string Mode, string Pattern, ulong Seed, int Depth, double Rest, bool Inject)
+public sealed record DiskArgs(string Root, string? Folder, long Size, long Budget, string Mode, string Pattern, ulong Seed, int Depth, double Rest, bool Inject, string Support = "")
 {
-    public const double MaxGb = 64;
-    static readonly HashSet<string> Known = ["path", "folder", "sizegb", "maxgb", "mode", "pattern", "seed", "depth", "rest", "seconds", "standalone", "inject"];
+    /// Même plafond absolu que les profils de l'application.
+    public const double MaxGb = 24;
+    static readonly HashSet<string> Known = ["path", "folder", "sizegb", "maxgb", "mode", "pattern", "seed", "depth", "rest", "seconds", "standalone", "inject", "support"];
 
     public static DiskArgs Parse(WorkerContext ctx)
     {
@@ -36,7 +37,9 @@ public sealed record DiskArgs(string Root, string? Folder, long Size, long Budge
         if (d is not (1 or 4)) throw new ArgumentException($"Profondeur refusée : {d} (1 ou 4)");
         double rest = ctx.Number("rest", 0);
         if (rest is < 0 or > 600) throw new ArgumentException($"Repos refusé : {rest} s (entre 0 et 600)");
-        return new DiskArgs(root, folder, (long)(gb * (1L << 30)), (long)(max * (1L << 30)), mode, pattern, seed, (int)d, rest, inject);
+        // Plafond du profil de cette durée : le même en ligne de commande et dans la fenêtre.
+        long cap = DiskProfile.For((int)Math.Min(ctx.Seconds, 3600)).Cap;
+        return new DiskArgs(root, folder, (long)(gb * (1L << 30)), Math.Min(cap, (long)(max * (1L << 30))), mode, pattern, seed, (int)d, rest, inject, ctx.Arg("support", ""));
     }
 
     /// Réserve d'espace libre à ne jamais entamer : 5 Gio, plus 10 Gio sur le volume de Windows.
@@ -58,14 +61,35 @@ public static class DiskTest
     public static DiskSummary Run(WorkerContext ctx)
     {
         var a = DiskArgs.Parse(ctx);
+        // Mêmes garde-fous que dans la fenêtre, relus ici juste avant d'écrire : support unique et attendu, santé, aucun autre essai en cours.
+        var id = Native.DiskOfVolume(a.Root[0]) ?? throw new NotSupportedException($"{a.Root} : support physique non identifiable, essai refusé");
+        if (Native.Extents(a.Root[0])?.Select(e => e.Disk).Distinct().Count() > 1) throw new NotSupportedException($"{a.Root} est réparti sur plusieurs disques : cible ambiguë, essai refusé");
+        string tag = DiskSafety.Tag(id);
+        if (a.Support != "" && a.Support != tag) throw new NotSupportedException($"{a.Root} ne désigne plus le disque choisi : essai refusé, rien n'a été écrit");
+        var state = new DiskInfo(id.Number, id.Model, id.Firmware, 0, a.Root[..1], a.Root, -1, SystemInfo.HealthNow(id.Number), null, id.Serial);
+        if (DiskSafety.WriteBlock(state, Native.ReadNvmeHealth(id.Number), null) is { } danger) throw new NotSupportedException($"{a.Root} : {danger}. Aucune écriture de test");
+        using var claim = DiskSession.Claim(tag) ?? throw new NotSupportedException($"{a.Root} : un autre essai est déjà en cours sur ce disque. Attendez sa fin");
         // Espace contrôlé avant la création du fichier : plan annulé plutôt qu'un disque rempli.
         long free = new DriveInfo(a.Root).AvailableFreeSpace, reserve = DiskArgs.ReserveFor(a.Root);
         long size = Math.Min(Math.Min(a.Size, a.Budget), DiskArgs.SpaceCap(free, reserve)) / DiskEngine.Block * DiskEngine.Block;
         if (size < MinBytes) throw new NotSupportedException($"{a.Root} : pas assez d'espace libre pour un essai sûr ({DiskSummary.Size(free)} libres, réserve de {DiskSummary.Size(reserve)} gardée). Aucun fichier créé");
         var align = Native.Alignment(a.Root[0]);
-        using var session = DiskSession.Create(a.Root, a.Folder);
+        DiskSession session;
+        try { session = DiskSession.Create(a.Root, a.Folder); }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException)
+        {
+            // Rien n'a été écrit : ni une panne du disque, ni un plantage. Aucune bascule vers un autre disque, aucune demande de droits.
+            bool denied = e is UnauthorizedAccessException || (e.HResult & 0xFFFF) == 5;
+            return new DiskSummary
+            {
+                Target = a.Root, Mode = a.Mode, End = denied ? DiskSummary.Denied : DiskSummary.Refused, Budget = a.Budget,
+                Missing = [denied ? $"Windows refuse la création du fichier d'essai dans {a.Folder ?? a.Root}. Choisissez un dossier accessible sur ce même disque" : $"fichier d'essai non créé ({e.Message})"],
+            };
+        }
+        using var opened = session;
         var io = new FileIo(session, align);
         if (align is { Offset: not 0 } al) ctx.Note($"{a.Root} : partition décalée de {al.Offset} octets par rapport au secteur physique");
+        if (a.Size > a.Budget) ctx.Note($"{a.Root} : taille ramenée au plafond de {DiskSummary.Size(a.Budget)} prévu pour cette durée");
         ctx.Note($"{a.Root} : fichier d'essai créé sur le volume vérifié ({session.Volume.FileSystem}), secteurs logique {io.LogicalSector} et physique {io.PhysicalSector} octets"
             + (align == null ? " (taille physique inconnue : alignement prudent sur 4 Kio)" : ""));
         var o = new DiskOptions

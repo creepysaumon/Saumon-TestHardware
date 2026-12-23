@@ -5,7 +5,7 @@ using System.Numerics;
 
 namespace Saumon.Workers;
 
-public enum GpuPhase { Calibrate, Transfers, Memory, Compute, Mixed, Pulses, Final }
+public enum GpuPhase { Calibrate, Transfers, Memory, Compute, Mixed, Pulses, Final, Link }
 
 /// Fenêtre d'une phase dans le plan d'une carte, fixée avant le départ.
 public sealed class GpuWindow(GpuPhase phase, double seconds)
@@ -32,35 +32,39 @@ public sealed class GpuPlan
     public required bool Technical { get; init; }
     /// Charge de calcul seule, pour le test de l'alimentation : ni grande réservation de mémoire, ni crédit pour la carte.
     public required bool Burn { get; init; }
+    /// Variante de Burn pour le parcours carte mère : transferts vérifiés et calcul alternés. Ni grande réservation, ni crédit.
+    public bool Link { get; init; }
     public List<GpuWindow> Windows { get; } = [];
 
     // Minima, fixés ici avant l'exécution.
     public int MemoryPasses => Burn ? 0 : Tier switch { 0 => 1, 1 => 1, 2 => 2, _ => 3 };
     public int Ladders => Tier == 0 ? 1 : 2;
-    public int Checkpoints => 3;
+    public int Checkpoints => Link ? 1 : 3;
     public int Cycles => Tier == 0 ? 1 : 3;
     /// Tolérance sur la fin d'une phase : la dernière opération peut déborder un peu, jamais l'inverse.
     public double Tolerance => Math.Max(2, Seconds * 0.03);
 
     public static int TierOf(double s) => s >= 3600 ? 3 : s >= 1800 ? 2 : s >= 480 ? 1 : 0;
 
-    public static string ProfileName(double seconds, bool burn = false)
+    public static string ProfileName(double seconds, bool burn = false, bool link = false)
     {
         string time = seconds < 120 ? $"{seconds:0.##} s" : $"{seconds / 60:0.#} min";
+        if (link) return $"Transferts et calcul · {time}";
         if (burn) return $"Charge de calcul · {time}";
         int i = Array.IndexOf(Durations, (int)seconds);
         return i >= 0 && seconds == Durations[i] ? $"{Names[i]} · {time}" : $"Essai technique · {time}";
     }
 
-    public static GpuPlan Build(double seconds, bool burn)
+    public static GpuPlan Build(double seconds, bool burn, bool link = false)
     {
+        burn |= link;
         int tier = Array.IndexOf(Durations, (int)seconds) is >= 0 and var i && seconds == Durations[i] ? i : TierOf(seconds);
         bool technical = !burn && !(Array.IndexOf(Durations, (int)seconds) >= 0 && seconds == (int)seconds);
-        var p = new GpuPlan { Name = ProfileName(seconds, burn), Seconds = seconds, Tier = technical ? 0 : tier, Technical = technical, Burn = burn };
+        var p = new GpuPlan { Name = ProfileName(seconds, burn, link), Seconds = seconds, Tier = technical ? 0 : tier, Technical = technical, Burn = burn, Link = link };
         if (burn)
         {
             p.Windows.Add(new(GpuPhase.Calibrate, Math.Min(4, seconds * 0.1)));
-            p.Windows.Add(new(GpuPhase.Compute, seconds - p.Windows[0].Seconds));
+            p.Windows.Add(new(link ? GpuPhase.Link : GpuPhase.Compute, seconds - p.Windows[0].Seconds));
         }
         else
         {
@@ -82,6 +86,7 @@ public sealed class GpuPlan
     {
         GpuPhase.Calibrate => "Contrôles connus et calibrage", GpuPhase.Transfers => "Transferts hôte ↔ GPU", GpuPhase.Memory => "Intégrité de la mémoire GPU",
         GpuPhase.Compute => "Calcul vérifié soutenu", GpuPhase.Mixed => "Calcul et accès mémoire simultanés", GpuPhase.Pulses => "Alternances de charge et repos",
+        GpuPhase.Link => "Transferts et calcul alternés",
         _ => "Contrôle final, en fin de plan",
     };
 

@@ -87,6 +87,7 @@ public static class GpuText
             TestStatus.PcCrash => $"Le PC s'est arrêté pendant ce test, à l'étape « {r.LastStep} ».",
             _ when s.End == GpuSummary.Lost || graphics => $"Aucun résultat faux n'a été observé, mais {(graphics ? "Windows signale un incident du système graphique pendant le test (réinitialisation du pilote ?)" : "la carte ou son pilote a cessé de répondre")}. Incident du système graphique : test non concluant.",
             _ when s.Mode == "burn" => "Charge de calcul pour le test d'alimentation : elle ne compte pas pour la carte.",
+            _ when s.Mode == "link" => "Transferts et calcul pour le parcours carte mère : ils ne comptent pas pour la carte.",
             _ => "Test non concluant : " + (s.Missing.Count > 0 ? Lower(Clean(s.Missing[0], 300)) : "tout ce qui était prévu n'a pas été vérifié") + ".",
         };
     }

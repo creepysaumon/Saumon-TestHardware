@@ -37,6 +37,7 @@ public static class SelfTest
         {
             t.AppendLine($"{IncidentText.Title(i)}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} ({i.Attribution})");
             foreach (var l in IncidentText.Timeline(i)) t.AppendLine("   " + l);
+            t.AppendLine("   Risque pour vos données : " + IncidentText.Risk(i));
             foreach (var l in IncidentText.Checks(i)) t.AppendLine("   À vérifier : " + l);
         }
         foreach (var c in d.Components)
@@ -51,13 +52,21 @@ public static class SelfTest
     {
         int failed = 0;
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
-        if (only == "maintenant") { SessionSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
-        if (only == "periode") { PeriodSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
-        if (only == "incidents") { IncidentSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
-        if (only == "carte-mere") { BoardSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
-        if (only == "disque") { DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t)); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
-        if (only == "gpu") { GpuSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
+        // Chaque partie peut tourner seule ; sans nom, toutes s'enchaînent dans cet ordre.
+        (string Name, Action Run)[] parts =
+        [
+            ("regles", () => Rules(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
+            ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
+            ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
+        ];
+        if (only != "" && parts.All(p => p.Name != only)) { Out.WriteLine($"Partie inconnue : {only}. Parties : {string.Join(", ", parts.Select(p => p.Name))}."); return 3; }
+        foreach (var p in parts) if (only == "" || p.Name == only) p.Run();
+        Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
+        return failed == 0 ? 0 : 1;
+    }
 
+    static void Rules(Action<string, bool> Check)
+    {
         var now = DateTime.Now;
         List<DiskInfo> disks = [new(0, "A", "", 0, "C", @"C:\", 2, 0, null), new(1, "B", "", 0, "D", @"D:\", 3, 0, null)];
         RawEvent Ev(string p, int id, int level, params string[] v) => new(now, p, id, level, v, []);
@@ -119,16 +128,6 @@ public static class SelfTest
         Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
         var bare = new TestResult();
         Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
-        SessionSelfTest.Run(Check);
-        PeriodSelfTest.Run(Check);
-        IncidentSelfTest.Run(Check);
-        DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t));
-        BoardSelfTest.Run(Check);
-        CpuSelfTest.Run(Check);
-        GpuSelfTest.Run(Check);
-        Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");
-        Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
-        return failed == 0 ? 0 : 1;
     }
 
     static SystemInfo Blank(List<DiskInfo> disks) => new() { Disks = disks };

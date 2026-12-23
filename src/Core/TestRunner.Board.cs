@@ -22,43 +22,49 @@ public sealed partial class TestRunner
         Native.NvmeHealth? before = null;
         if (disk != null)
         {
-            before = Native.ReadNvmeHealth(disk.Number);
-            var last = history.LastOrDefault(r => r.Key == disk.Key && r.Disk?.After != null)?.Disk?.After ?? disk.Nvme;
-            if (DiskSafety.WriteBlock(disk, before ?? disk.Nvme, last) is { } why) diskWhy = why;
+            (var why, before, string tag) = Clearance(disk, history, test.DataSafe);
+            if (why != null) diskWhy = why;
             else
             {
                 // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
-                Budget.Cap(disk.Key, 2L << 30);
-                granted = Budget.Reserve(disk.Key, 2L << 30);
+                granted = Budget.Reserve(disk.Key, Wanted(Budget, test, _next));
                 if (granted < DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); diskWhy = "budget d'écriture de la campagne épuisé pour ce support"; }
-                else diskArgs = BoardDiskArgs(disk.TestPath, granted);
+                else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, tag);
             }
         }
         var phases = BoardPlan.Build(test.Seconds, test.BoardGpu == null ? test.BoardGpuWhy : null, diskArgs == null ? diskWhy ?? "SSD non exercé" : null);
         var launcher = new ProcessLauncher(m => Message?.Invoke(test, m));
         var watchClock = Stopwatch.StartNew();
-        double nextCheck = 0;
+        var devices = new BoardWatch(nodes);
+        double nextCheck = 10;
         string? Watch()
         {
-            if (disk == null || diskArgs == null || watchClock.Elapsed.TotalSeconds < nextCheck) return null;
+            if (watchClock.Elapsed.TotalSeconds < nextCheck) return null;
             nextCheck = watchClock.Elapsed.TotalSeconds + 10;
+            devices.See(Topology.Read(), false);
+            // Incident matériel noté par Windows pendant l'essai : arrêt, sans attendre la fin. Une erreur corrigée isolée est seulement relevée.
+            if (EventHistory.Read(res.Start, disks).Events.FirstOrDefault(e => e.Weight >= 2 && e.Time >= res.Start) is { } seen) return $"Windows signale un incident matériel ({seen.Text})";
+            if (disk == null || diskArgs == null) return null;
             if (!Directory.Exists(disk.TestPath)) return "le support de stockage a disparu";
-            return Native.ReadNvmeHealth(disk.Number) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
+            return DiskSafety.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
         }
         var campaign = new BoardCampaign(launcher, new RealClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
             Entering = phase => { running.Step = phase; Store.SaveRunning(running); },
+            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Store.SaveRunning(running); },
+            Loaded = _ => devices.See(Topology.Read(), true),
         };
-        running.Step = "Parcours carte mère et interconnexions";
-        Store.SaveRunning(running);
         var sum = campaign.Run(phases, test.Profile ?? "");
-        sum.Topology = Topology.Describe(nodes, disks);
+        devices.See(Topology.Read(), false);
+        sum.Topology = [SystemInfo.BoardLine(), .. Topology.Describe(nodes, disks)];
+        sum.Links = devices.Links();
+        sum.Lost = devices.Lost();
         if (disk != null && diskArgs != null)
         {
             // Une écriture d'issue inconnue reste décomptée.
             Budget.Settle(disk.Key, granted, launcher.DiskDone?.Submitted);
-            if (launcher.DiskDone is { } dd) sum.Limits.Add($"SSD : jeu de données de {DiskSummary.Size(dd.Written)}, {dd.Coverage}");
+            BoardDiskCheck(sum, launcher.DiskDone, disk.TestPath);
         }
         res.Board = sum;
         res.Seconds = (DateTime.Now - res.Start).TotalSeconds;
@@ -68,8 +74,22 @@ public sealed partial class TestRunner
         return res;
     }
 
-    public static string BoardDiskArgs(string root, long bytes) =>
-        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve");
+    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "") =>
+        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve")
+        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
+
+    /// Bilan final du processus du SSD : sans lui, ou sans relecture complète des données préparées, le chemin du SSD reste partiel.
+    public static void BoardDiskCheck(BoardSummary b, DiskSummary? d, string root)
+    {
+        if (d != null) b.Limits.Add($"SSD : jeu de données de {DiskSummary.Size(d.Written)}, {d.Coverage}");
+        if (!b.Phases.Any(p => p.Paths.Contains("disk") && p.Actual > 0)) return;
+        var why = d == null ? ["le bilan final du SSD n'a pas été reçu"] : d.Problems(root, 0);
+        if (d != null && why.Count == 0 && (d.Written == 0 || d.Written < d.Planned || d.Verified < d.Written || d.Passes < 1)) why.Add("les données préparées n'ont pas toutes été relues au moins une fois");
+        if (why.Count == 0) return;
+        b.Limits.AddRange(why.Select(w => $"SSD : {w}, couverture partielle"));
+        b.Complete = false;
+        if (b.Verdict == BoardSummary.Best) b.Verdict = BoardSummary.Partial;
+    }
 
     static string HalfCores()
     {
@@ -85,12 +105,34 @@ public sealed partial class TestRunner
             string where = path == "disk" ? diskKey ?? "platform" : path == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : path;
             res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault });
         }
-        var events = seen.Events.Where(e => e.Weight >= 2 && e.Time >= res.Start && e.Time <= end).ToList();
+        // Tous les signes de Windows comptent ici, même corrigés : ils empêchent le meilleur constat, sans désigner de composant.
+        var events = seen.Events.Where(e => e.Weight >= 1 && e.Time >= res.Start && e.Time <= end).ToList();
         if (events.Count > 0) res.Windows = events;
-        foreach (var g in events.GroupBy(e => e.Text)) res.Notes.Add($"Signalé par Windows pendant le parcours : {g.Key}" + (g.Count() > 1 ? $", {g.Count()} fois" : ""));
         var b = res.Board!;
-        bool real = res.Errors.Any(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection && e.Disk?.Origin is not (CpuFault.Injection or DiskFault.Reference) && e.Kind != "stall");
-        res.Status = real ? TestStatus.Errors : b.Stopped ? TestStatus.Stopped : b.Complete && events.Count == 0 ? TestStatus.Ok : TestStatus.Skipped;
+        BoardPhaseResult? During(DateTime t) => b.StartAt is { } at ? b.Phases.FirstOrDefault(p => p.Actual > 0 && t >= at.AddSeconds(p.From) && t <= at.AddSeconds(p.From + p.Actual)) : null;
+        foreach (var g in events.GroupBy(e => e.Text))
+        {
+            var phases = g.Select(e => During(e.Time)).OfType<BoardPhaseResult>().Distinct().ToList();
+            string where = phases.Count > 0 ? $", pendant {string.Join(" et ", phases.Select(p => $"« {p.Name} »"))}" : "";
+            res.Notes.Add($"Signalé par Windows pendant le parcours : {g.Key}" + (g.Count() > 1 ? $", {g.Count()} fois" : "") + where);
+            if (g.Count(e => During(e.Time) is { Paths.Length: > 0 }) >= 2)
+                b.Hypotheses.Add($"« {g.Key} » est revenu {g.Count()} fois pendant le parcours{where} : cette piste est renforcée, sans désigner de composant. À vérifier en refaisant le même parcours après avoir contrôlé les emplacements et le BIOS");
+        }
+        if (!seen.Readable) b.Limits.Add("journal de Windows illisible : ses erreurs matérielles éventuelles pendant le parcours n'ont pas pu être vues");
+        bool Injected(TestError e) => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection || e.Disk?.Origin == CpuFault.Injection;
+        bool real = res.Errors.Any(e => !Injected(e) && e.Disk?.Origin != DiskFault.Reference && e.Kind != "stall");
+        List<string> signs = [.. events.Where(e => e.Weight < 2).Select(e => e.Text).Distinct(), .. b.Lost];
+        if (res.Errors.Any(e => e.Kind == "stall" && !Injected(e))) signs.Add("le SSD s'est figé plus de 3 s");
+        if (b.Halt == "" && !b.Stopped)
+        {
+            if (events.Where(e => e.Weight >= 2).Select(e => e.Text).Distinct().ToList() is { Count: > 0 } strong)
+            {
+                b.Verdict = $"Windows a signalé un incident matériel pendant le parcours : {string.Join(" ; ", strong)}. {BoardCampaign.Unlocated}, aucun composant n'est désigné";
+                b.Anomaly = true;
+            }
+            else if (signs.Count > 0 && !b.Anomaly) b.Verdict = $"Signes à surveiller pendant le parcours : {string.Join(" ; ", signs)}. {BoardCampaign.Unlocated}, aucun composant n'est désigné";
+        }
+        res.Status = real ? TestStatus.Errors : b.Stopped ? TestStatus.Stopped : b.Complete && !b.Anomaly && events.Count == 0 && signs.Count == 0 ? TestStatus.Ok : TestStatus.Skipped;
         res.Credit = 0;
         if (b.Halt != "") res.Notes.Add(b.Verdict);
     }
@@ -119,7 +161,7 @@ public sealed partial class TestRunner
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
             };
-            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)]) psi.ArgumentList.Add(a);
+            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)]) psi.ArgumentList.Add(a);
             var w = new ProcessWorker(kind, Process.Start(psi)!, forward, d => DiskDone = d);
             return w;
         }

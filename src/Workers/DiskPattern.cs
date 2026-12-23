@@ -38,7 +38,11 @@ public static class DiskPattern
     {
         if (offset % 8 != 0 || buf.Length % 8 != 0) throw new ArgumentException("Motif : position ou longueur non alignée sur 8 octets.");
         ulong first = (ulong)offset / 8;
-        for (int k = 0; k < buf.Length / 8; k++) BinaryPrimitives.WriteUInt64LittleEndian(buf[(k * 8)..], Expected(pattern, seed, first + (ulong)k));
+        for (int k = 0; k <= buf.Length - 8; k += 8) BinaryPrimitives.WriteUInt64LittleEndian(buf[k..], Word(seed, first + (ulong)k / 8));
+        if (pattern != V2) return;
+        const ulong words = Page / 8;
+        for (ulong i = (first + words - 1) / words * words; i < first + (ulong)buf.Length / 8; i += words)
+            BinaryPrimitives.WriteUInt64LittleEndian(buf[(int)((i - first) * 8)..], Marker(seed, i / words));
     }
 
     /// Vecteurs de référence du motif v1 avec la graine de test, recoupés hors de l'application (Python et C).

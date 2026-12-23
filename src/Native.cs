@@ -260,6 +260,9 @@ public static unsafe partial class Native
         public UInt128? ErrorLogEntries { get; init; }
         public uint? WarningTempMinutes { get; init; }
         public uint? CriticalTempMinutes { get; init; }
+        /// Limites de température annoncées par le contrôleur (Identify Controller, octets 266 et 268), en °C ; null s'il ne les donne pas.
+        public int? WarnTempC { get; init; }
+        public int? CritTempC { get; init; }
         /// Octets du journal réellement rendus par le disque (512 attendus).
         public int Returned { get; init; } = 512;
 
@@ -300,9 +303,42 @@ public static unsafe partial class Native
             q[6] = proto; q[7] = 512;
             int ret;
             if (DeviceIoControl(h, 0x2D1400, b, total, b, total, &ret, 0) == 0) continue;
-            if (ParseNvmeHealth(new ReadOnlySpan<byte>(b, total), ret) is { } n) return n;
+            if (ParseNvmeHealth(new ReadOnlySpan<byte>(b, total), ret) is { } n)
+            {
+                var (warn, crit) = ReadNvmeLimits(h);
+                return n with { WarnTempC = warn, CritTempC = crit };
+            }
         }
         return null;
+    }
+
+    /// Limites de température du contrôleur NVMe (Identify Controller), en lecture seule. Inconnues si le pilote ne les transmet pas.
+    static (int? Warn, int? Crit) ReadNvmeLimits(SafeFileHandle h)
+    {
+        const int header = 8, proto = 40, total = header + proto + 4096;
+        var buf = new byte[total];
+        fixed (byte* b = buf)
+        {
+            int* q = (int*)b;
+            q[0] = 49; q[1] = 0;            // StorageAdapterProtocolSpecificProperty, requête standard
+            q[2] = 3; q[3] = 1; q[4] = 1;   // NVMe, Identify, contrôleur
+            q[6] = proto; q[7] = 4096;
+            int ret;
+            return DeviceIoControl(h, 0x2D1400, b, total, b, total, &ret, 0) == 0 ? (null, null) : ParseNvmeLimits(buf, ret);
+        }
+    }
+
+    /// Décode WCTEMP et CCTEMP. Zéro, valeur impossible ou champ hors de la réponse : limite inconnue.
+    public static (int? Warn, int? Crit) ParseNvmeLimits(ReadOnlySpan<byte> b, int returned)
+    {
+        const int header = 8;
+        returned = Math.Min(returned, b.Length);
+        if (returned < header + 24) return (null, null);
+        int off = BinaryPrimitives.ReadInt32LittleEndian(b[(header + 16)..]), len = BinaryPrimitives.ReadInt32LittleEndian(b[(header + 20)..]);
+        if (off < 40 || len < 270 || header + (long)off + 270 > returned) return (null, null);
+        var p = b[(header + off)..];
+        static int? C(int kelvin) => kelvin is > 273 and < 473 ? kelvin - 273 : null;
+        return (C(BinaryPrimitives.ReadUInt16LittleEndian(p[266..])), C(BinaryPrimitives.ReadUInt16LittleEndian(p[268..])));
     }
 
     /// Décode la réponse (en-tête de 8 octets, descripteur de protocole, page de santé). returned : octets rendus par le pilote.

@@ -10,7 +10,7 @@ namespace Saumon.Core;
 public sealed class DiskSummary
 {
     public const string Done = "terminé", Stopped = "arrêté", Deadline = "échéance atteinte avant la couverture minimale", IoError = "erreur d'entrée-sortie",
-        Removed = "support disparu", Denied = "accès refusé", Full = "espace insuffisant", Refused = "essai refusé", Integrity = "arrêt après une donnée fausse";
+        HostDoubt = "référence de l'hôte douteuse", Removed = "support disparu", Denied = "accès refusé", Full = "espace insuffisant", Refused = "essai refusé", Integrity = "arrêt après une donnée fausse";
 
     /// Volume visé, tel que demandé (« D:\ »). Le parent vérifie qu'il correspond au test lancé.
     public string Target { get; set; } = "";
@@ -51,6 +51,10 @@ public sealed class DiskSummary
     public int Stalls { get; set; }
     public double SlowestMs { get; set; }
 
+    /// Temps du processeur pour calculer et comparer les données attendues, mesuré à part des accès au disque ; 0 dans les anciens bilans.
+    public double CpuSeconds { get; set; }
+    public long CpuBytes { get; set; }
+
     public List<LatencyStat> Latency { get; set; } = [];
     public string End { get; set; } = "";
     /// Plan demandé intégralement réalisé : écriture complète, première passe complète, injection atteinte si demandée.
@@ -59,6 +63,8 @@ public sealed class DiskSummary
     public List<string> Limits { get; set; } = [];
     public bool Simulated { get; set; }
 
+    /// Repère haché de l'emplacement où le disque était branché pendant l'essai, posé par l'application ; vide : inconnu.
+    public string Path { get; set; } = "";
     /// Relevés de santé avant et après, posés par l'application (pas par le processus de test).
     public Native.NvmeHealth? Before { get; set; }
     public Native.NvmeHealth? After { get; set; }
@@ -92,14 +98,17 @@ public sealed class LatencyStat
     public long Bytes { get; set; }
     /// Temps cumulé des accès de cette catégorie, en secondes.
     public double Seconds { get; set; }
+    /// Lectures simultanées : temps écoulé pendant lequel elles ont été servies. Absent : accès un par un, le temps cumulé suffit.
+    public double? WallSeconds { get; set; }
     public double MedianMs { get; set; }
     public double P95Ms { get; set; }
     public double P99Ms { get; set; }
     public double MaxMs { get; set; }
 
     [JsonIgnore] public bool Small => Count < 20;
-    [JsonIgnore] public double MBps => Seconds > 0 ? Bytes / 1e6 / Seconds : 0;
-    [JsonIgnore] public double Iops => Seconds > 0 ? Count / Seconds : 0;
+    [JsonIgnore] public double Span => WallSeconds is > 0 and var w ? w : Seconds;
+    [JsonIgnore] public double MBps => Span > 0 ? Bytes / 1e6 / Span : 0;
+    [JsonIgnore] public double Iops => Span > 0 ? Count / Span : 0;
     [JsonIgnore] public string Label => $"{Op}, {DiskSummary.Size(Size)}, profondeur {Depth}";
 }
 
@@ -140,6 +149,13 @@ public sealed class BoardSummary
     public string Profile { get; set; } = "";
     public int Planned { get; set; }
     public double Actual { get; set; }
+    /// Début des phases (heure locale), et préparation du fichier temporaire faite avant elles, hors de leur durée.
+    public DateTime? StartAt { get; set; }
+    public string Preparation { get; set; } = "";
+    public double PreparationSeconds { get; set; }
+    /// Liaisons relevées au repos puis sous charge ; périphériques disparus ou passés en erreur pendant le parcours.
+    public List<BoardLink> Links { get; set; } = [];
+    public List<string> Lost { get; set; } = [];
     public List<BoardPhaseResult> Phases { get; set; } = [];
     /// Résumé par chemin : exercé, non exercé (raison), observé passivement.
     public List<BoardPath> Paths { get; set; } = [];
@@ -155,7 +171,8 @@ public sealed class BoardSummary
     public bool Complete { get; set; }
     public bool Anomaly { get; set; }
     public string Verdict { get; set; } = "";
-    public const string Best = "Aucune anomalie observée sur les chemins testés";
+    public const string Best = "Aucune anomalie observée sur les chemins testés",
+        Partial = "Couverture partielle : certains chemins n'ont pas été exercés, rien n'est conclu pour eux";
 }
 
 public sealed class BoardPhaseResult
@@ -171,6 +188,15 @@ public sealed class BoardPhaseResult
     public string[] Paths { get; set; } = [];
     /// Relectures du SSD pendant la phase (Mo/s utiles), si le SSD y participait ; null sinon.
     public double? DiskRate { get; set; }
+    /// Échanges vérifiés entre l'ordinateur et la carte graphique pendant la phase (Mo/s) ; null si non mesurés.
+    public double? GpuRate { get; set; }
+    /// Début de la phase, en secondes depuis le début du parcours.
+    public double From { get; set; }
+    /// Travail réellement fait par chemin.
+    public List<BoardWork> Work { get; set; } = [];
 }
+
+/// Path : processeur, mémoire, carte graphique ou SSD. From : secondes depuis le début du parcours. Seconds : temps où ce chemin terminait vraiment du travail.
+public sealed record BoardWork(string Path, double From, double Seconds, string Done);
 
 public sealed record BoardPath(string Name, string State, string Detail = "");

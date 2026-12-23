@@ -62,6 +62,18 @@ public sealed class SystemInfo
     public string Windows { get; internal set; } = "";
     public bool IsAdmin { get; private set; }
 
+    /// Révision de la carte mère, quand le fabricant l'a vraiment renseignée.
+    static string Revision(string? v) => (v ?? "").Trim() is { Length: > 0 } r && !Regex.IsMatch(r, @"default|o\.e\.m|not applicable|to be filled|^x\.x$|^0+$", RegexOptions.IgnoreCase) ? $", révision {r}" : "";
+
+    /// Carte mère et BIOS pour l'inventaire passif, lus dans le registre de Windows. L'âge d'un BIOS n'est pas un défaut.
+    public static string BoardLine()
+    {
+        using var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS");
+        string V(string name) => (k?.GetValue(name) as string ?? "").Trim();
+        return BoardLine($"{V("BaseBoardManufacturer")} {V("BaseBoardProduct")}".Trim() + Revision(V("BaseBoardVersion")), V("BIOSVersion") + (V("BIOSReleaseDate") is { Length: > 0 } d ? $" (date du fabricant, mois/jour/année : {d})" : ""));
+    }
+    public static string BoardLine(string board, string bios) => $"Carte mère : {(board == "" ? "non renseignée" : board)}, BIOS {(bios == "" ? "non renseigné" : bios)} ; l'âge d'un BIOS n'est pas un défaut à lui seul";
+
     public static SystemInfo Read()
     {
         // Topologie illisible : l'application s'ouvre quand même, le test processeur dira qu'il ne peut rien conclure.
@@ -83,7 +95,7 @@ public sealed class SystemInfo
             }
         }
         s.Windows = $"{Environment.OSVersion.Version}";
-        foreach (var o in Query("SELECT Manufacturer,Product FROM Win32_BaseBoard")) s.Board = $"{o["Manufacturer"]} {o["Product"]}".Trim();
+        foreach (var o in Query("SELECT Manufacturer,Product,Version FROM Win32_BaseBoard")) s.Board = $"{o["Manufacturer"]} {o["Product"]}".Trim() + Revision(o["Version"] as string);
         foreach (var o in Query("SELECT SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS"))
             s.Bios = $"{o["SMBIOSBIOSVersion"]}" + (o["ReleaseDate"] is string { Length: >= 8 } d ? $" du {d[6..8]}/{d[4..6]}/{d[..4]}" : "");
         s.Ram = string.Join(", ", Query("SELECT Manufacturer,PartNumber,Capacity,ConfiguredClockSpeed FROM Win32_PhysicalMemory")
@@ -101,7 +113,15 @@ public sealed class SystemInfo
     public sealed record PhysicalProbe(int Number, Native.DiskId? Id, int Port, long Size, string Pnp, int? MediaType, int? Health, int? Bus);
 
     /// État des SSD relu maintenant : une hausse d'erreurs ou une alerte apparue pendant les tests doit se voir. Illisible : l'état précédent reste.
-    public void RefreshHealth() => Disks = Disks.Select(d => Native.ReadNvmeHealth(d.Number) is { } n ? d with { Nvme = n } : d).ToList();
+    public void RefreshHealth() => Disks = Disks.Select(d => DiskSafety.Health(d) is { } n ? d with { Nvme = n } : d).ToList();
+
+    /// État de santé déclaré maintenant par Windows pour un disque ; null s'il est inconnu.
+    public static int? HealthNow(int disk)
+    {
+        foreach (var o in Query("SELECT DeviceId,HealthStatus FROM MSFT_PhysicalDisk", @"root\Microsoft\Windows\Storage"))
+            if (o["DeviceId"] as string == disk.ToString(CultureInfo.InvariantCulture) && o["HealthStatus"] is { } h) return HealthOf(new Dictionary<int, int> { [disk] = Convert.ToInt32(h) }, disk);
+        return null;
+    }
 
     static List<DiskInfo> ReadDisks()
     {
