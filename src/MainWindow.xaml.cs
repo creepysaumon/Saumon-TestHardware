@@ -68,21 +68,21 @@ public partial class MainWindow : Window
         _results = Store.LoadResults();
         _repairs = Store.LoadRepairs();
         _period = Store.LoadPeriod();
-        if (Store.RecoverInterrupted() is { } crash)
+        if (Store.ResultsUnread) AddBanner("L'historique des tests est illisible. Il ne sera pas effacé : une copie en est gardée avant le prochain enregistrement. Les anciens tests ne sont pas affichés.");
+        var recovery = Store.RecoverInterrupted(_results);
+        if (recovery.Added is { } crash)
         {
-            interrupted = crash;
-            _results.Add(crash);
-            Store.SaveResults(_results);
-            ShowBanner((crash.Status == TestStatus.AppCrash
-                ? $"L'application s'est arrêtée pendant le test « {crash.Name} » lancé le {crash.Start:dd/MM à HH:mm}, à l'étape « {crash.LastStep} ». Windows n'a pas redémarré. La trace est gardée dans l'historique ; elle ne désigne aucun composant."
-                : $"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.") + string.Concat(crash.Notes.Select(n => " " + n)));
+            if (crash.Status is TestStatus.AppCrash or TestStatus.PcCrash) interrupted = crash;
+            AddBanner(Recovered(crash) + (recovery.Problem == null ? " La trace est gardée dans l'historique." : ""));
         }
+        if (recovery.Problem is { } lost)
+            AddBanner($"Attention : la trace du dernier essai n'a pas encore pu être enregistrée dans l'historique ({lost}). Elle est conservée à part. Libérez de l'espace ou rendez l'accès au dossier de l'application ; aucun test ne sera lancé avant, pour ne pas l'écraser.");
         var inventory = _host.CardsAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
         DiskSession.CleanReport? clean = null;
         _sys = await Task.Run(() => { clean = _host.CleanLeftovers(); return _host.ReadSystem(); });
         if (clean?.Kept.Where(k => !k.Contains("session encore en cours")).ToList() is { Count: > 0 } kept)
-            ShowBanner($"Fichier(s) d'essai disque laissé(s) en place par prudence : {string.Join(" ; ", kept.Take(3))}. Ils ne sont supprimés que si leur appartenance à une session terminée est prouvée.");
+            AddBanner($"Fichier(s) d'essai disque laissé(s) en place par prudence : {string.Join(" ; ", kept.Take(3))}. Ils ne sont supprimés que si leur appartenance à une session terminée est prouvée.");
         (_sys.GpuCards, _sys.GpuNote) = await inventory;
         if (_gpuCard != null && _sys.GpuCards.All(c => c.Id != _gpuCard)) _gpuCard = null;
         Store.MigrateDiskKeys(_results, _sys.Disks);
@@ -104,9 +104,20 @@ public partial class MainWindow : Window
         BuildPlan();
         await Diagnose();
         _guard.Loading = false;
-        if (_period.Warning != "") ShowBanner(Banner.Visibility == Visibility.Visible ? BannerText.Text + "\n\n" + _period.Warning : _period.Warning);
+        if (_period.Warning != "") AddBanner(_period.Warning);
         UpdateTotal();
     }
+
+    /// Ce que l'ouverture a retrouvé, sans jamais désigner de composant.
+    static string Recovered(TestResult r) => (r.Status switch
+    {
+        TestStatus.AppCrash => $"L'application s'est arrêtée pendant le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}, à l'étape « {r.LastStep} ». Windows n'a pas redémarré. Cela ne désigne aucun composant.",
+        TestStatus.PcCrash => $"Le PC s'est arrêté le {r.Start.AddSeconds(r.Seconds):dd/MM à HH:mm} pendant le test « {r.Name} », à l'étape « {r.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.",
+        _ => $"L'application s'est fermée juste après le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}. Son résultat a été retrouvé : {Report.StatusText(r.Status).ToLowerInvariant()}.",
+    }) + (r.Status is TestStatus.AppCrash or TestStatus.PcCrash ? string.Concat(r.Notes.Select(n => " " + n)) : "");
+
+    /// Enregistrement demandé par un bouton : un échec est dit, jamais passé sous silence.
+    void Saved(string? why) { if (why != null) ShowBanner($"Cette modification n'a pas pu être enregistrée ({why}). Elle sera perdue à la fermeture de l'application."); }
 
     Depth SelectedDepth => Quick.IsChecked == true ? Depth.Quick : Deep.IsChecked == true ? Depth.Deep : Depth.Standard;
 
@@ -314,7 +325,7 @@ public partial class MainWindow : Window
 
     Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}{suffix}", StatusBrush(r.Status),
         CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
-        action, () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r) ?? DiskDetail(r));
+        action, () => { _results.Remove(r); Saved(Store.SaveResults(_results)); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r) ?? DiskDetail(r));
 
     void ShowHistory()
     {
@@ -323,7 +334,7 @@ public partial class MainWindow : Window
         var latest = _period.Latest;
         var rows = _results.Select(r => (When: r.Start, Row: TestRow(r, (Old(r.Start) ? " · archivé (avant la réinitialisation)" : ""), "Supprimer")))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
-                "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
+                "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Saved(Store.SaveRepairs(_repairs)); }))))
             .Concat(_period.File.Resets.Select(x => (When: x.At.ToLocalTime(), Row: HistoryRow("Réinitialisation des alertes matérielles", x.At.ToLocalTime(),
                 x.Undone is { } u ? $"Annulée le {u.ToLocalTime():dd/MM/yyyy à HH:mm}" : x == latest ? (_period.State == PeriodState.Future ? "Ignorée : datée après l'heure actuelle" : "Période active") : "Remplacée par une réinitialisation plus récente",
                 Res(x.Undone == null && x == latest ? "Accent" : "Muted"),
@@ -577,7 +588,7 @@ public partial class MainWindow : Window
         if (MessageBox.Show(this, (soft ? "Avez-vous réglé ce problème, par exemple en mettant à jour ou en retirant le programme en cause ?" : $"Avez-vous réparé, réglé ou remplacé ce composant ?\n\n{c.Title}")
             + "\n\nLes signes et les tests antérieurs ne compteront plus dans le diagnostic. Vous pourrez annuler depuis l'historique.", "Repartir de zéro", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
         _repairs[c.Key] = DateTime.Now;
-        Store.SaveRepairs(_repairs);
+        Saved(Store.SaveRepairs(_repairs));
         await Diagnose();
     }
 
@@ -841,10 +852,10 @@ public partial class MainWindow : Window
             "Pour repartir de zéro sans rien supprimer, utilisez plutôt « Réinitialiser toutes les alertes matérielles »."))
             return;
         _results.Clear();
-        Store.SaveResults(_results);
         _repairs.Clear();
-        Store.SaveRepairs(_repairs);
         Banner.Visibility = Visibility.Collapsed;
+        string? a = Store.SaveResults(_results), b = Store.SaveRepairs(_repairs), c = Store.ClearTraces();
+        Saved(a ?? b ?? c);
         _ = Diagnose();
     }
 
@@ -874,5 +885,7 @@ public partial class MainWindow : Window
         catch (System.ComponentModel.Win32Exception) { } // demande refusée par l'utilisateur
     }
 
+    /// À la suite de ce qui est déjà affiché : un second message ne cache pas le premier.
+    void AddBanner(string text) => ShowBanner(Banner.Visibility == Visibility.Visible ? BannerText.Text + "\n\n" + text : text);
     void ShowBanner(string text) { BannerText.Text = text; Banner.Visibility = Visibility.Visible; }
 }

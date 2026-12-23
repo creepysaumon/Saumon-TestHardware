@@ -14,7 +14,7 @@ public sealed partial class TestRunner
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
-        Store.SaveRunning(running);
+        Begin(running);
         var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
         string? diskWhy = test.BoardDiskWhy == "" ? null : test.BoardDiskWhy, diskArgs = null;
@@ -53,8 +53,8 @@ public sealed partial class TestRunner
         var campaign = new BoardCampaign(launcher, Host.BoardClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
-            Entering = phase => { running.Step = phase; Store.SaveRunning(running); _log.Add("phase commencée", why: phase); },
-            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Store.SaveRunning(running); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
+            Entering = phase => { running.Step = phase; Mark(running); _log.Add("phase commencée", why: phase); },
+            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Mark(running); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
             Trace = t => _log.Add(t.What, t.Path, t.Pid, t.Mode, t.Why, t.Code),
             Loaded = _ => devices.See(Host.Devices(), true),
         };

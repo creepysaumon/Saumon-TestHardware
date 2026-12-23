@@ -135,6 +135,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     public async Task RunAsync(CampaignPlan plan, List<TestResult> results, CancellationToken stop)
     {
         if (!plan.TryStart()) { Halted?.Invoke("Campagne non lancée : ces autorisations ont déjà servi. Relancez les tests pour en donner de nouvelles."); return; }
+        // Trace d'un essai précédent encore en attente : rangée d'abord, sinon rien n'est lancé, car le premier essai l'écraserait.
+        if (Store.RecoverInterrupted(results).Problem is { } pending)
+        {
+            Halted?.Invoke($"Campagne non lancée : la trace d'un essai précédent n'a pas pu être enregistrée dans l'historique ({pending}). Elle est conservée. Libérez de l'espace ou rendez l'accès au dossier {Mask.Paths(Store.Dir)}, puis relancez les tests.");
+            return;
+        }
         var tests = plan.Tests;
         _plan = plan;
         _campaign = DateTime.Now;
@@ -148,25 +154,48 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log = new Chronicle(_run);
             _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
             TestResult r;
-            bool broken = false;
+            string? broken = null;
+            _stepLost = null;
             try { r = await RunOne(tests[i], stop, results); }
+            catch (TraceException e)
+            {
+                broken = $"la trace de l'essai ne peut pas être écrite ({e.Message}), un arrêt brutal ne laisserait donc rien";
+                r = new TestResult { Id = tests[i].Id, Key = tests[i].Key, Title = tests[i].Title, Profile = tests[i].Profile, Planned = tests[i].Seconds, Start = DateTime.Now, Status = TestStatus.Skipped, Credit = 0,
+                    Notes = ["Non lancé : la trace de l'essai ne peut pas être écrite. Cela ne dit rien du composant"] };
+            }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 // Défaut de l'application pendant un essai : dit et gardé, jamais imputé au composant, et la campagne ne continue pas à l'aveugle.
-                broken = true;
+                broken = $"erreur interne de l'application pendant « {tests[i].Title} »";
                 r = new TestResult { Id = tests[i].Id, Key = tests[i].Key, Title = tests[i].Title, Profile = tests[i].Profile, Planned = tests[i].Seconds, Start = DateTime.Now, Status = TestStatus.Skipped, Credit = 0,
                     Notes = [$"Erreur interne de l'application ({e.GetType().Name}) : résultat non concluant, cela ne dit rien du composant"] };
             }
             _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
+            r.Run = _run;
+            if (_stepLost != null) r.Notes.Add($"Certaines étapes n'ont pas pu être notées pendant l'essai ({_stepLost})");
             results.Add(r);
-            Store.SaveResults(results);
-            Store.ClearRunning();
+            string? traced = Store.SaveEnded(r), unsaved = Store.SaveResults(results);
+            if (unsaved == null) Store.ClearRunning();
             Finished?.Invoke(r);
-            if (broken) { Halted?.Invoke($"Campagne arrêtée : erreur interne de l'application pendant « {r.Name} ». Les tests suivants n'ont pas été lancés."); break; }
+            if (unsaved != null)
+            {
+                Halted?.Invoke($"Campagne arrêtée : le résultat de « {r.Name} » n'a pas pu être enregistré dans l'historique ({unsaved}). "
+                    + (traced == null ? "Il est conservé à part et sera repris à la prochaine ouverture ou au prochain test. " : "Il reste affiché ici, mais sera perdu à la fermeture : exportez le rapport. ")
+                    + (i + 1 < tests.Count ? "Les tests suivants n'ont pas été lancés." : ""));
+                break;
+            }
+            if (broken != null) { Halted?.Invoke($"Campagne arrêtée : {broken}. Les tests suivants n'ont pas été lancés."); break; }
             if (i + 1 < tests.Count && SafetyStop(r, tests.Skip(i + 1).ToList()) is { } why) { Halted?.Invoke(why); break; }
         }
     }
+
+    sealed class TraceException(string why) : Exception(why);
+    string? _stepLost;
+    /// Avant tout lancement : sans trace durable, un écran bleu ne laisserait rien, ou laisserait la trace d'un autre essai.
+    static void Begin(RunningTest t) { if (Store.SaveRunning(t) is { } why) throw new TraceException(why); }
+    /// Changement d'étape pendant l'essai : un échec n'arrête pas la mesure, il est dit dans le résultat.
+    void Mark(RunningTest t) { if (Store.SaveRunning(t) is { } why) _stepLost = why; }
 
     /// Après un incident grave, la suite n'est pas lancée : un arrêt de sécurité n'est pas une erreur de calcul. Aucun seuil de température arbitraire.
     /// Une dépendance cassée (référence du processeur inutilisable) ne rend que son étape non concluante : la campagne continue.
@@ -205,7 +234,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
         }
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
-        Store.SaveRunning(running);
+        Begin(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();
         var sensors = Target(test) is { } target ? Task.Run(() => Sample(target, sampling.Token)) : Task.FromResult<GpuSensors?>(null);
@@ -497,7 +526,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
                     case "progress" when m.Beat != lastBeat: lastBeat = m.Beat; beatSeen.Restart(); break;
                     case "step":
                         if (kind == "disk" && step != "" && step != m.Text) running.Done = [.. running.Done.TakeLast(19), step];
-                        step = m.Text; running.Step = m.Text; Store.SaveRunning(running); break;
+                        step = m.Text; running.Step = m.Text; Mark(running); break;
                     case "error":
                         errors++;
                         // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.

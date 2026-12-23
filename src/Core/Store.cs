@@ -28,6 +28,8 @@ public sealed record GpuSensors(int Samples, string Source, int? MaxTempC, doubl
 
 public sealed class TestResult
 {
+    /// Repère unique de l'essai, le même que dans la trace en cours et la chronologie ; absent des anciens fichiers.
+    public string? Run { get; set; }
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Key { get; set; } = "";
@@ -83,7 +85,12 @@ public sealed class RunningTest
     public DateTime? Campaign { get; set; }
     /// Étapes réellement finies avant celle en cours ; vide dans les fichiers d'une version précédente.
     public List<string> Done { get; set; } = [];
+    /// Essai terminé, résultat pas encore rangé dans l'historique : à la réouverture, c'est lui qui est repris, pas un arrêt brutal.
+    public TestResult? Result { get; set; }
 }
+
+/// Ce que la réouverture a retrouvé. Problem : la trace n'a pas pu être rangée dans l'historique ; elle est alors toujours à sa place, et rien ne doit l'écraser.
+public sealed record Recovery(TestResult? Added, string? Problem);
 
 public static class Store
 {
@@ -94,13 +101,31 @@ public static class Store
     static string RepairsFile => Path.Combine(Dir, "reparations.json");
     static readonly JsonSerializerOptions Opt = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public static List<TestResult> LoadResults() => Load<List<TestResult>>(ResultsFile) ?? [];
-    public static void SaveResults(List<TestResult> r) => WriteThrough(ResultsFile, r.TakeLast(200).ToList());
+    /// Historique présent mais illisible : gardé en copie avant tout remplacement, jamais écrasé en silence.
+    static string? _unread;
+    public static bool ResultsUnread => _unread == ResultsFile;
+    public static List<TestResult> LoadResults()
+    {
+        var r = Load<List<TestResult>>(ResultsFile);
+        _unread = r == null && File.Exists(ResultsFile) ? ResultsFile : null;
+        return r ?? [];
+    }
+    /// Renvoie null si l'historique est durablement écrit, sinon la raison ; l'ancien fichier reste alors intact.
+    public static string? SaveResults(List<TestResult> r)
+    {
+        if (ResultsUnread)
+        {
+            try { if (File.Exists(ResultsFile)) File.Copy(ResultsFile, Path.Combine(Dir, $"resultats.illisible-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json"), false); }
+            catch (Exception e) when (Expected(e)) { return $"l'ancien historique illisible n'a pas pu être mis de côté ({e.Message})"; }
+            _unread = null;
+        }
+        return WriteThrough(ResultsFile, r.TakeLast(200).ToList());
+    }
     public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
     public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
     /// Date de la dernière réparation déclarée, par composant.
     public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
-    public static void SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
+    public static string? SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
 
     static string PeriodPath => Path.Combine(Dir, "periode.json");
 
@@ -163,40 +188,102 @@ public static class Store
         }
     }
 
-    public static void SaveRunning(RunningTest t) { t.Updated = DateTime.Now; WriteThrough(RunningFile, t); }
-    public static void ClearRunning() { try { File.Delete(RunningFile); } catch (IOException) { } }
+    /// Ces écritures renvoient null si elles sont durables, sinon la raison.
+    public static string? SaveRunning(RunningTest t) { t.Updated = DateTime.Now; return WriteThrough(RunningFile, t); }
+    /// Essai terminé : son résultat est d'abord posé dans la trace, puis dans l'historique, puis la trace est retirée. À tout instant, un des deux le contient.
+    public static string? SaveEnded(TestResult r) => SaveRunning(new RunningTest { Run = r.Run ?? "", Id = r.Id, Key = r.Key, Title = r.Title, Profile = r.Profile, Planned = r.Planned, Start = r.Start, Campaign = r.Campaign, Step = r.LastStep, Result = r });
+    public static string? ClearRunning()
+    {
+        try { Fault?.Invoke("supprimer", RunningFile); File.Delete(RunningFile); return null; }
+        catch (Exception e) when (Expected(e)) { return e.Message; }
+    }
+
+    /// « Tout effacer » : traces et chronologie comprises.
+    public static string? ClearTraces()
+    {
+        string? why = ClearRunning();
+        try { File.Delete(Path.Combine(Dir, "chronologie.jsonl")); } catch (Exception e) when (Expected(e)) { why ??= e.Message; }
+        return why;
+    }
+
+    /// Même essai : même repère, ou, pour les fichiers d'une version précédente, même test lancé au même instant. Deux essais du même composant restent distincts.
+    static bool Same(RunningTest t, TestResult r) => t.Run != "" ? r.Run == t.Run : string.IsNullOrEmpty(r.Run) && r.Id == t.Id && r.Start == t.Start;
 
     /// Test interrompu par un arrêt du PC ou par la disparition de l'application, s'il y en a un. Une fermeture normale attend la fin du test et ne laisse rien.
-    public static TestResult? RecoverInterrupted()
+    /// La trace n'est retirée qu'une fois son résultat durablement dans l'historique. Appelée aussi avant chaque campagne : une trace en attente n'est jamais écrasée.
+    public static Recovery RecoverInterrupted(List<TestResult> results, DateTime? boot = null)
     {
-        var t = Load<RunningTest>(RunningFile);
-        if (t == null) return null;
-        ClearRunning();
-        return Recover(t, DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64));
+        RunningTest? t;
+        try
+        {
+            if (!File.Exists(RunningFile)) return new(null, null);
+            t = JsonSerializer.Deserialize<RunningTest>(File.ReadAllText(RunningFile), Opt);
+        }
+        catch (JsonException) { t = null; }
+        catch (Exception e) when (Expected(e)) { return new(null, $"la trace du dernier essai n'a pas pu être lue ({e.Message})"); }
+        if (t == null || t.Id == "")
+        {
+            try { File.Move(RunningFile, Path.Combine(Dir, $"en-cours.illisible-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json")); return new(null, null); }
+            catch (Exception e) when (Expected(e)) { return new(null, $"la trace illisible du dernier essai n'a pas pu être mise de côté ({e.Message})"); }
+        }
+        TestResult? added = null;
+        if (!results.Any(r => Same(t, r)))
+        {
+            added = t.Result ?? Recover(t, boot ?? DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64))!;
+            results.Add(added);
+        }
+        // Relu sur le disque : être dans la liste en mémoire ne prouve pas que l'enregistrement précédent a réussi.
+        if (Load<List<TestResult>>(ResultsFile)?.Any(r => Same(t, r)) != true && SaveResults(results) is { } why) return new(added, why);
+        ClearRunning(); // refusé : sans gravité, la prochaine ouverture reconnaîtra l'essai et ne l'ajoutera pas deux fois
+        return new(added, null);
     }
 
     public static TestResult? Recover(RunningTest t, DateTime boot)
     {
         bool pc = boot > t.Updated; // sinon Windows n'a pas redémarré : seule l'application s'est arrêtée
+        var lines = Chronicle.Of(t.Run);
         var res = new TestResult
         {
-            Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
+            Run = t.Run == "" ? null : t.Run, Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
             Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign,
             Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
                 : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
         };
-        if (Chronicle.Of(t.Run) is { Count: > 0 } lines) res.Notes.Add($"Dernières transitions notées : {string.Join(" ; ", lines.TakeLast(8).Select(l => l.Text))}. Elles situent l'arrêt dans le temps, elles n'en disent pas la cause.");
+        if (lines.Any(l => l.What == "essai fini"))
+        {
+            // La trace n'avait pas pu être mise à jour : l'essai était fini, seul son résultat a été perdu.
+            res.Status = TestStatus.Skipped;
+            res.Boot = null;
+            res.Notes.Insert(0, "L'essai était terminé, mais son résultat n'a pas pu être enregistré avant la fermeture de l'application : il n'est pas concluant");
+        }
+        if (lines.Count > 0) res.Notes.Add($"Dernières transitions notées : {string.Join(" ; ", lines.TakeLast(8).Select(l => l.Text))}. Elles situent l'arrêt dans le temps, elles n'en disent pas la cause.");
         return res;
     }
 
     internal static T? Load<T>(string file) where T : class
     {
         try { return File.Exists(file) ? JsonSerializer.Deserialize<T>(File.ReadAllText(file), Opt) : null; }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return null; }
+        catch (Exception e) when (e is JsonException || Expected(e)) { return null; }
     }
 
+    /// Recette seulement : fait échouer une opération sur un fichier (disque plein, accès refusé). L'opération est « écrire », « remplacer » ou « supprimer ».
+    internal static Action<string, string>? Fault;
+    static bool Expected(Exception e) => e is IOException or UnauthorizedAccessException or System.Security.SecurityException or NotSupportedException or ArgumentException;
+
     /// Écriture atomique : fichier temporaire écrit jusqu'au disque, puis remplacement. Renvoie null en cas de succès, sinon la raison.
+    /// Un antivirus peut tenir le fichier un instant : trois essais avant d'y renoncer.
     internal static string? WriteThrough<T>(string file, T value)
+    {
+        string? why = null;
+        for (int i = 0; i < 3; i++)
+        {
+            if (i > 0) Thread.Sleep(40);
+            if ((why = WriteOnce(file, value)) == null) return null;
+        }
+        return why;
+    }
+
+    static string? WriteOnce<T>(string file, T value)
     {
         try
         {
@@ -205,11 +292,13 @@ public static class Store
             using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 JsonSerializer.Serialize(f, value, Opt);
+                Fault?.Invoke("écrire", file);
                 f.Flush(true);
             }
+            Fault?.Invoke("remplacer", file);
             File.Move(tmp, file, true);
             return null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
+        catch (Exception e) when (Expected(e)) { return e.Message; }
     }
 }
