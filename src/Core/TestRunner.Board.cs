@@ -13,27 +13,22 @@ public sealed partial class TestRunner
     /// Parcours carte mère sollicité : un coordinateur, des processus bornés, un seul processus disque. Jamais de crédit individuel.
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
-        Store.SaveRunning(running);
-        var nodes = Topology.Read();
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        Begin(running);
+        var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
         string? diskWhy = test.BoardDiskWhy == "" ? null : test.BoardDiskWhy, diskArgs = null;
         long granted = 0;
-        Native.NvmeHealth? before = null;
         if (disk != null)
         {
-            (var why, before, string tag) = Clearance(disk, history, test.DataSafe);
+            // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
+            (var why, _, var ok) = Clearance(disk, test, history);
+            if (why == null) (granted, why) = Grant(disk, test);
             if (why != null) diskWhy = why;
-            else
-            {
-                // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
-                granted = Budget.Reserve(disk.Key, Wanted(Budget, test, _next));
-                if (granted < DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); diskWhy = "budget d'écriture de la campagne épuisé pour ce support"; }
-                else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, tag);
-            }
+            else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume);
         }
         var phases = BoardPlan.Build(test.Seconds, test.BoardGpu == null ? test.BoardGpuWhy : null, diskArgs == null ? diskWhy ?? "SSD non exercé" : null);
-        var launcher = new ProcessLauncher(m => Message?.Invoke(test, m));
+        using var launcher = Host.BoardLauncher(m => Message?.Invoke(test, m));
         var watchClock = Stopwatch.StartNew();
         var devices = new BoardWatch(nodes);
         double nextCheck = 10;
@@ -41,42 +36,50 @@ public sealed partial class TestRunner
         {
             if (watchClock.Elapsed.TotalSeconds < nextCheck) return null;
             nextCheck = watchClock.Elapsed.TotalSeconds + 10;
-            devices.See(Topology.Read(), false);
-            // Incident matériel noté par Windows pendant l'essai : arrêt, sans attendre la fin. Une erreur corrigée isolée est seulement relevée.
-            if (EventHistory.Read(res.Start, disks).Events.FirstOrDefault(e => e.Weight >= 2 && e.Time >= res.Start) is { } seen) return $"Windows signale un incident matériel ({seen.Text})";
-            if (disk == null || diskArgs == null) return null;
-            if (!Directory.Exists(disk.TestPath)) return "le support de stockage a disparu";
-            return DiskSafety.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
+            // Les premiers relevés seulement : assez pour savoir s'il y en avait un en cours au moment d'un arrêt brutal.
+            _log.Add("relevé de surveillance commencé", max: 24);
+            try { return Check(); }
+            finally { _log.Add("relevé de surveillance fini", max: 24); }
         }
-        var campaign = new BoardCampaign(launcher, new RealClock(stop))
+        string? Check()
+        {
+            devices.See(Host.Devices(), false);
+            // Incident matériel noté par Windows pendant l'essai : arrêt, sans attendre la fin. Une erreur corrigée isolée est seulement relevée.
+            if (Host.Events(res.Start, disks).Events.FirstOrDefault(e => e.Weight >= 2 && e.Time >= res.Start) is { } seen) return $"Windows signale un incident matériel ({seen.Text})";
+            if (disk == null || diskArgs == null) return null;
+            if (!Host.Present(disk.TestPath)) return "le support de stockage a disparu";
+            return Host.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
+        }
+        var campaign = new BoardCampaign(launcher, Host.BoardClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
-            Entering = phase => { running.Step = phase; Store.SaveRunning(running); },
-            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Store.SaveRunning(running); },
-            Loaded = _ => devices.See(Topology.Read(), true),
+            Entering = phase => { running.Step = phase; Mark(running); _log.Add("phase commencée", why: phase); },
+            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Mark(running); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
+            Trace = t => _log.Add(t.What, t.Path, t.Pid, t.Mode, t.Why, t.Code),
+            Loaded = _ => devices.See(Host.Devices(), true),
         };
         var sum = campaign.Run(phases, test.Profile ?? "");
-        devices.See(Topology.Read(), false);
-        sum.Topology = [SystemInfo.BoardLine(), .. Topology.Describe(nodes, disks)];
+        devices.See(Host.Devices(), false);
+        sum.Topology = [Host.BoardLine(), .. Topology.Describe(nodes, disks)];
         sum.Links = devices.Links();
         sum.Lost = devices.Lost();
         if (disk != null && diskArgs != null)
         {
             // Une écriture d'issue inconnue reste décomptée.
-            Budget.Settle(disk.Key, granted, launcher.DiskDone?.Submitted);
+            Budget.Settle(disk.Key, granted, Sent(launcher.DiskDone, launcher.DiskFinals, false, disk.TestPath));
             BoardDiskCheck(sum, launcher.DiskDone, disk.TestPath);
         }
         res.Board = sum;
+        foreach (var log in sum.CrashLogs) res.Notes.Add($"Dernières lignes écrites par le processus avant son arrêt : {log}");
         res.Seconds = (DateTime.Now - res.Start).TotalSeconds;
         res.LastStep = running.Step;
-        Thread.Sleep(500);
-        BoardConclude(res, campaign.Errors, disk?.Key, EventHistory.Read(res.Start, disks), DateTime.Now);
+        Thread.Sleep(Host.JournalDelayMs);
+        BoardConclude(res, campaign.Errors, disk?.Key, Host.Events(res.Start, disks), DateTime.Now);
         return res;
     }
 
-    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "") =>
-        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve")
-        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
+    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "", string volume = "") =>
+        $"path={root} sizegb={DiskProfile.Gb(bytes)} maxgb={DiskProfile.Gb(bytes)} mode=serve" + DiskProfile.Where(folder, support, volume);
 
     /// Bilan final du processus du SSD : sans lui, ou sans relecture complète des données préparées, le chemin du SSD reste partiel.
     public static void BoardDiskCheck(BoardSummary b, DiskSummary? d, string root)
@@ -138,7 +141,7 @@ public sealed partial class TestRunner
     }
 
     /// Horloge réelle : arrêt demandé par l'utilisateur, attente par pas.
-    sealed class RealClock(CancellationToken stop) : IBoardClock
+    internal sealed class RealClock(CancellationToken stop) : IBoardClock
     {
         readonly Stopwatch _sw = Stopwatch.StartNew();
         public double Now => _sw.Elapsed.TotalSeconds;
@@ -152,19 +155,38 @@ public sealed partial class TestRunner
     }
 
     /// Vrais processus de test, lancés avec les mêmes arguments que la ligne de commande. Leur entrée standard reste ouverte : si l'application disparaît, ils s'arrêtent.
-    sealed class ProcessLauncher(Action<Msg> forward) : IBoardLauncher
+    internal sealed class ProcessLauncher(RunnerHost host, Action<Msg> forward) : IBoardLauncher
     {
         public DiskSummary? DiskDone { get; private set; }
+        public int DiskFinals { get; private set; }
+        readonly List<ProcessWorker> _started = [];
         public IBoardWorker Start(string kind, string args, int seconds)
         {
-            var psi = new ProcessStartInfo(Environment.ProcessPath!)
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
-            };
-            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)]) psi.ArgumentList.Add(a);
-            var w = new ProcessWorker(kind, Process.Start(psi)!, forward, d => DiskDone = d);
+            Process p;
+            try { p = Launch(host, ["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)], keepErrors: true); }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return new NotStarted(kind, $"le processus de test n'a pas pu démarrer ({e.Message})"); }
+            var w = new ProcessWorker(kind, p, forward, d => { DiskDone = d; DiskFinals++; });
+            _started.Add(w);
             return w;
         }
+        /// Rend les processus et leurs flux ; ceux qui vivraient encore voient leur entrée se fermer et s'arrêtent.
+        public void Dispose() { foreach (var w in _started) w.Dispose(); }
+    }
+
+    /// Processus que Windows n'a pas voulu lancer : un refus avec sa raison, pas une panne.
+    sealed class NotStarted(string kind, string why) : IBoardWorker
+    {
+        public string Kind => kind;
+        public long Beats => 0;
+        public (long Bytes, double Seconds) Reads => (0, 0);
+        public string? Refusal => why;
+        public bool Ready => false;
+        public bool Exited => true;
+        public int? ExitCode => 3;
+        public bool Reported => true;
+        public IReadOnlyList<Msg> Errors => [];
+        public void Send(string line) { }
+        public void Kill() { }
     }
 
     /// Ce que disent les messages d'un processus : travail terminé, relectures, erreurs, refus. Volontairement sans horloge.
@@ -176,6 +198,8 @@ public sealed partial class TestRunner
         (long, double) _reads;
         bool _ready;
         string? _refusal;
+        bool _reported;
+        public bool Reported { get { lock (_gate) return _reported; } }
         public long Beats { get { lock (_gate) return _beats; } }
         public (long Bytes, double Seconds) Reads { get { lock (_gate) return _reads; } }
         public bool Ready { get { lock (_gate) return _ready; } }
@@ -192,28 +216,57 @@ public sealed partial class TestRunner
                         break;
                     case "step" when m.Text.EndsWith("jeu de données prêt", StringComparison.Ordinal): _ready = true; break;
                     case "error" when _errors.Count < 200: _errors.Add(m); break;
-                    case "skip": _refusal = m.Text; break;
+                    case "skip": _refusal = m.Text; _reported = true; break;
+                    case "done": _reported = true; break;
                 }
         }
     }
 
-    sealed class ProcessWorker : IBoardWorker
+    sealed class ProcessWorker : IBoardWorker, IDisposable
     {
         readonly Process _p;
         readonly WorkerFeed _feed = new();
+        readonly StringBuilder _tail = new();
         volatile bool _drained;
+        volatile string _broken = "";
+        int? _code;
+        bool _disposed;
+        public int Pid { get; }
+        public bool Reported => _feed.Reported;
+        public string Broken => _broken;
+        public string CrashLog { get { lock (_tail) return _tail.ToString(); } }
         public string Kind { get; }
         public long Beats => _feed.Beats;
         public (long Bytes, double Seconds) Reads => _feed.Reads;
         public string? Refusal => _feed.Refusal;
         public bool Ready => _feed.Ready;
-        public bool Exited => _p.HasExited && _drained;
+        public bool Exited => _code != null || Gone();
+        /// Lu une seule fois, après la fin des messages : il reste connu une fois le processus rendu.
+        public int? ExitCode => Exited ? _code : null;
+        bool Gone()
+        {
+            if (_disposed || !_drained || !_p.HasExited) return false;
+            _code = _p.ExitCode;
+            return true;
+        }
         public IReadOnlyList<Msg> Errors => _feed.Errors;
 
         public ProcessWorker(string kind, Process p, Action<Msg> forward, Action<DiskSummary> diskDone)
         {
             Kind = kind;
             _p = p;
+            Pid = p.Id;
+            // Sortie d'erreur lue à part : pleine, elle bloquerait le processus. Les 4 derniers Kio sont gardés.
+            new Thread(() =>
+            {
+                var buf = new char[1024];
+                try
+                {
+                    for (int n; (n = _p.StandardError.Read(buf, 0, buf.Length)) > 0;)
+                        lock (_tail) { _tail.Append(buf, 0, n); if (_tail.Length > 4096) _tail.Remove(0, _tail.Length - 4096); }
+                }
+                catch (Exception e) when (e is IOException or ObjectDisposedException or InvalidOperationException) { }
+            }) { IsBackground = true }.Start();
             new Thread(() =>
             {
                 try
@@ -226,20 +279,30 @@ public sealed partial class TestRunner
                         forward(m);
                     }
                 }
-                catch (IOException) { }
+                // Une exception sur ce fil fermerait toute l'application : la lecture s'arrête, et le parcours le dit.
+                catch (Exception e) when (e is not OutOfMemoryException) { _broken = e.GetType().Name; }
                 finally { _drained = true; }
             }) { IsBackground = true }.Start();
         }
 
         public void Send(string line)
         {
-            try { if (!_p.HasExited) { _p.StandardInput.WriteLine(line); _p.StandardInput.Flush(); } }
+            try { if (!_disposed && !_p.HasExited) { _p.StandardInput.WriteLine(line); _p.StandardInput.Flush(); } }
             catch (Exception e) when (e is IOException or InvalidOperationException) { }
         }
 
         public void Kill()
         {
-            try { if (!_p.HasExited) _p.Kill(entireProcessTree: true); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            try { if (!_disposed && !_p.HasExited) _p.Kill(entireProcessTree: true); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _ = Exited;
+            _disposed = true;
+            try { _p.StandardInput.Close(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } // un processus encore en vie y voit la demande d'arrêt
+            _p.Dispose();
         }
     }
 }

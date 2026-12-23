@@ -104,6 +104,9 @@ public static partial class DiskSelfTest
         Ssd(C);
     }
 
+    /// Partie « campagnes » : accord, plafond et octets soumis de bout en bout.
+    public static void RunCampaigns(Action<string, bool> Check, Action<string> info) => Campaigns((name, ok) => Check("Disque : " + name, ok), info);
+
     static void Integrity(Action<string, bool> C)
     {
         C("les dix vecteurs du motif historique (graine 0x5EED5EED5EED5EED)", DiskPattern.Vectors.All(v => DiskPattern.Word(DiskPattern.TestSeed, v.Index) == v.Word));
@@ -334,7 +337,7 @@ public static partial class DiskSelfTest
         C("écritures bloquées : nouvelles erreurs d'intégrité depuis le relevé précédent", DiskSafety.WriteBlock(d0, H(media: 3), H(media: 2)) != null && DiskSafety.WriteBlock(d0, H(media: 3), H(media: 3)) == null);
         C("écritures bloquées : santé Windows mauvaise ; santé inconnue n'est pas une panne", DiskSafety.WriteBlock(d0 with { Health = 2 }, null, null) != null && DiskSafety.WriteBlock(d0 with { Health = null }, null, null) == null);
         C("écritures bloquées : support non testable (cible ambiguë)", DiskSafety.WriteBlock(span[0], null, null) != null);
-        C("annonce avant test : cible, durée, octets maximum et espace laissé", DiskSafety.Announce(d0, DiskProfile.All[1], 40L << 30) is { } a && a.Contains(@"C:\") && a.Contains("3 min") && a.Contains("au plus") && a.Contains("laissés libres"));
+        C("annonce avant test : cible, durée, octets maximum et espace laissé", DiskSafety.Announce(d0, WriteApproval.Limit(DiskProfile.All[1].Cap, 40L << 30, 5L << 30).Cap, "3 min", 5L << 30) is { } a && a.Contains(@"C:\") && a.Contains("3 min") && a.Contains("au plus") && a.Contains("laissés libres"));
 
         // Consultation : « État relevé », jamais un test réussi, jamais de crédit.
         var observed = new TestResult { Id = "disk:S1", Key = "disk:S1", Title = "Disque", Status = TestStatus.Inventory, Start = DateTime.Now.AddHours(-1), Seconds = 1, Credit = 0, Disk = new DiskSummary { Mode = "state" } };

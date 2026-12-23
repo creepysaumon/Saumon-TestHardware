@@ -416,6 +416,17 @@ static class CpuSelfTest
         check("Nouveau fichier : profil, crédit, couverture et preuve relus", kept is [{ Credit: 1800, Name: "Processeur (Étendu · 30 min)", Cpu.Complete: true }] && kept[0].Errors[0].Fault is { Seed: 42, Command.Length: > 40 });
 
         var running = new RunningTest { Id = "cpu", Key = "cpu", Title = "Processeur", Profile = "Étendu · 30 min", Planned = 1800, Step = "Un cœur à la fois : Cœur 3", Start = now, Updated = now.AddMinutes(4) };
+        // Le fil qui écoute les commandes peut recevoir l'arrêt juste après la fin du travail : une exception y ferait tomber tout le processus.
+        // Vu dans la recette complète seulement : les vrais processus de test ne libèrent jamais ce contexte.
+        bool calm = true;
+        for (int i = 0; i < 200 && calm; i++)
+        {
+            var late = new Saumon.Workers.WorkerContext(["seconds=1"], new MemoryStream());
+            if (i % 2 == 0) { late.Dispose(); calm = Record(() => late.Stop = true); }
+            else { var t = Task.Run(() => Record(() => late.Stop = true)); late.Dispose(); calm = t.Result; }
+        }
+        static bool Record(Action a) { try { a(); return true; } catch (ObjectDisposedException) { return false; } }
+        check("Arrêt demandé au moment où le travail se termine, ou après : sans effet", calm);
         check("Redémarrage simulé pendant un test : dernière étape gardée, rien d'acquis", Store.Recover(running, now.AddMinutes(5)) is { Status: TestStatus.PcCrash, Credit: 0, LastStep: "Un cœur à la fois : Cœur 3", Profile: "Étendu · 30 min" });
         // L'application s'est arrêtée seule : Windows n'a pas redémarré. Trace gardée, sans accuser une pièce ni le PC.
         var alone = Store.Recover(running, now.AddMinutes(-5));

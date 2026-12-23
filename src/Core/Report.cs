@@ -105,7 +105,7 @@ public static class Report
         b.Append("<h2>Configuration</h2><table>");
         foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
         b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");
-        return b.ToString();
+        return Mask.Paths(b.ToString());
     }
 
     public static List<(string, string)> Config(SystemInfo s)

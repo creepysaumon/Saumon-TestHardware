@@ -29,9 +29,15 @@ public sealed record DiskProfile(string Name, int Seconds, long Cap, int Depth, 
     public string Label => $"{Name} · {Diagnosis.Duration(Seconds)}, au plus {DiskSummary.Size(Cap)} écrits";
 
     /// Arguments du processus de test, identiques à la ligne de commande.
-    public string Args(string root, long budget, string folder = "", string support = "") =>
-        FormattableString.Invariant($"path={root} sizegb={Cap / (double)(1L << 30):0.###} maxgb={budget / (double)(1L << 30):0.###}") + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "")
-        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
+    public string Args(string root, long budget, string folder = "", string support = "", string volume = "") =>
+        $"path={root} sizegb={Gb(Cap)} maxgb={Gb(budget)}" + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "") + Where(folder, support, volume);
+
+    /// Gio avec assez de décimales pour un bloc de 8 Mio exact (1/128) : la limite transmise est celle qui a été acceptée, sans arrondi.
+    public static string Gb(long bytes) => (bytes / (double)(1L << 30)).ToString("0.#######", CultureInfo.InvariantCulture);
+
+    /// Emplacement et identités attendues : le processus de test refuse d'écrire si l'une d'elles a changé.
+    public static string Where(string folder, string support, string volume) =>
+        (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "") + (volume != "" ? $" volume={volume}" : "");
 }
 
 /// Garde-fous avant toute écriture de test sur un support.
@@ -82,13 +88,8 @@ public static class DiskSafety
     }
 
     /// Ce que l'utilisateur doit savoir avant de lancer une écriture de test : affiché, jamais implicite.
-    public static string Announce(DiskInfo d, DiskProfile p, long free) => Announce(d, p.Cap, Diagnosis.Duration(p.Seconds), free);
-
-    public static string Announce(DiskInfo d, long budget, string duration, long free, string folder = "")
-    {
-        long reserve = (5L << 30) + (d.Letters.Contains(char.ToUpperInvariant(Environment.SystemDirectory[0])) ? 10L << 30 : 0);
-        long cap = Math.Min(budget, Math.Max(0, (free - reserve) / 2));
-        return $"{d.Title} : fichier temporaire neuf sur {(folder == "" ? d.TestPath : folder)}, {duration}, au plus {DiskSummary.Size(cap)} écrits par l'application, "
-            + $"au moins {DiskSummary.Size(Math.Max(0, free - cap))} laissés libres. Vos fichiers ne sont ni lus ni modifiés.";
-    }
+    /// cap : limite calculée par WriteApproval.Limit, en octets. C'est elle qui est acceptée, puis appliquée ; ce texte n'est jamais relu.
+    public static string Announce(DiskInfo d, long cap, string duration, long reserve, string folder = "") =>
+        $"{d.Title} : fichier temporaire neuf sur {(folder == "" ? d.TestPath : folder)}, {duration}, au plus {DiskSummary.Exact(cap)} écrits par l'application, "
+            + $"au moins {DiskSummary.Size(reserve)} laissés libres. Vos fichiers ne sont ni lus ni modifiés.";
 }

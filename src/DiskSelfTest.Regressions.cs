@@ -89,18 +89,20 @@ public static partial class DiskSelfTest
         // Budget d'une campagne : le test SSD et le parcours carte mère partagent un seul plafond, sans se priver l'un l'autre.
         TestDef Ssd(int seconds) => new("disk:A", "disk:A", "Disque", "", seconds, [("disk", @"path=D:\")]);
         var board = new TestDef("board", "platform", "Carte mère", "", 480, []) { BoardDisk = "disk:A" };
+        // Accord donné sans autre limite que celle du profil : seul le plafond technique joue ici.
+        Dictionary<string, WriteConsent> Agreed(long cap, bool ssd, bool board) => new() { ["disk:A"] = new("c", "disk:A", "s", "v", @"D:\", "", ssd, board, cap, false, DateTime.Now) };
         foreach (var (s, cap, share) in new[] { (60, 2 * G, G / 2), (180, 8 * G, 2 * G), (720, 24 * G, 2 * G) })
             foreach (bool boardFirst in new[] { false, true })
             {
                 List<TestDef> plan = boardFirst ? [board, Ssd(s)] : [Ssd(s), board];
                 var b = new WriteBudget();
-                TestRunner.SetCaps(b, plan);
+                TestRunner.SetCaps(b, plan, Agreed(24 * G, true, true));
                 long a = b.Reserve("disk:A", TestRunner.Wanted(b, plan[0], [plan[1]])), z = b.Reserve("disk:A", TestRunner.Wanted(b, plan[1], []));
                 C($"budget de campagne ({Diagnosis.Duration(s)}, {(boardFirst ? "carte mère d'abord" : "SSD d'abord")}) : plafond du profil respecté, part gardée pour chaque parcours",
                     a + z == cap && (boardFirst ? a : z) == share && b.Remaining("disk:A") == 0);
             }
         var alone = new WriteBudget();
-        TestRunner.SetCaps(alone, [board]);
+        TestRunner.SetCaps(alone, [board], Agreed(24 * G, false, true));
         C("budget : parcours carte mère seul, 2 Gio au plus", TestRunner.Wanted(alone, board, []) == 2 * G && alone.CapOf("disk:A") == 2 * G);
 
         // Cible : le disque derrière la lettre est comparé au disque choisi, juste avant l'écriture.

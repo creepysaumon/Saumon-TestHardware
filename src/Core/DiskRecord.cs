@@ -32,7 +32,10 @@ public sealed class DiskSummary
     public long Planned { get; set; }
     /// Écritures prévues, soumises (réessais compris), terminées.
     public long WritesPlanned { get; set; }
-    public long Submitted { get; set; }
+    long? _submitted;
+    public long Submitted { get => _submitted ?? 0; set => _submitted = value; }
+    /// Faux si le bilan reçu ne disait pas ce qui a été envoyé : ce n'est pas la même chose que zéro.
+    [JsonIgnore] public bool SubmittedKnown => _submitted != null;
     public long Written { get; set; }
     /// Octets distincts relus et comparés au moins une fois, octets relus en tout, passes complètes sur toute la plage écrite.
     public long Verified { get; set; }
@@ -74,6 +77,10 @@ public sealed class DiskSummary
         : $"{Size(Verified)} distincts vérifiés sur {Size(Written)} écrits, {Size(ReadTotal)} de lectures cumulées, {Passes} passe{(Passes > 1 ? "s" : "")} complète{(Passes > 1 ? "s" : "")}";
 
     public static string Size(long b) => b >= 1L << 30 ? $"{b / (double)(1L << 30):0.#} Gio" : b >= 1L << 20 ? $"{b / (double)(1L << 20):0.#} Mio" : $"{b} octets";
+    /// Taille sans arrondi : en Gio si une décimale suffit, sinon en Mio (les limites d'écriture sont des multiples de 8 Mio).
+    public static string Exact(long b) => b >= 1L << 30 && b * 10 % (1L << 30) != 0 ? $"{b / (double)(1L << 20):0.######} Mio" : Size(b);
+    /// Arrondi vers le bas : jamais plus que la valeur réelle.
+    public static string AtLeast(long b) => b >= 1L << 30 ? $"{Math.Floor(b * 10.0 / (1L << 30)) / 10:0.#} Gio" : b >= 1L << 20 ? $"{b >> 20} Mio" : $"{b} octets";
 
     /// Écarts entre ce bilan et le plan demandé. Vide : bilan recevable.
     public List<string> Problems(string target, int dataErrors)
@@ -166,6 +173,9 @@ public sealed class BoardSummary
     public List<string> Hypotheses { get; set; } = [];
     public string Halt { get; set; } = "";
     public bool Stopped { get; set; }
+    /// Fins de processus autres qu'une réponse normale à une demande d'arrêt : refus, plantage, fin spontanée, arrêt forcé, bilan manquant.
+    public List<BoardExit> Exits { get; set; } = [];
+    [JsonIgnore] public List<string> CrashLogs { get; set; } = [];
     public int Orphans { get; set; }
     public bool Simulated { get; set; }
     public bool Complete { get; set; }

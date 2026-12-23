@@ -151,7 +151,7 @@ public sealed class Diagnosis
         static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Since is not { } s || Period.ToUtc(t) > Period.ToUtc(s));
         // Éléments archivés par la seule réinitialisation globale, pour l'annoncer (jamais pour un verdict).
         d.Archived = period.StartUtc == null || live ? 0
-            : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time)) + Programs.Varied(history.Faults).Count(f => period.Archived(f.Time))
+            : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time)) + Programs.Varied([.. history.Faults.Where(f => period.Archived(f.Time))]).Count
               + history.Events.Concat(results.SelectMany(r => r.Windows ?? [])).Where(e => period.Archived(e.Time)).Select(e => (e.Record, e.Time, e.Text)).Distinct().Count();
 
         // 1. Tests de l'application.

@@ -159,6 +159,29 @@ public static unsafe partial class Native
     }
 
     /// \\?\Volume{…}\ monté sur la racine donnée, ou null.
+    /// Recette : bouton par défaut d'une boîte de dialogue de ce processus, puis réponse. (0, 0) tant qu'elle n'est pas ouverte.
+    public static (nint Window, int Default) Dialog()
+    {
+        // Seules les boîtes de ce processus : celles des autres programmes ne sont ni lues ni touchées.
+        for (nint h = 0; (h = FindWindowExW(0, h, "#32770", null)) != 0;)
+        {
+            _ = GetWindowThreadProcessId(h, out int pid);
+            if (pid == Environment.ProcessId && IsWindowVisible(h) != 0) return (h, (int)(SendMessageW(h, 0x0400, 0, 0) & 0xFFFF));
+        }
+        return (0, 0);
+    }
+    public static void Answer(nint dialog, int button) => PostMessageW(dialog, 0x0111, button, 0);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindowExW(nint parent, nint after, string cls, string? title);
+    [DllImport("user32.dll")] static extern int IsWindowVisible(nint h);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(nint h, out int pid);
+    [DllImport("user32.dll")] static extern nint SendMessageW(nint h, int msg, nint w, nint l);
+    [DllImport("user32.dll")] static extern int PostMessageW(nint h, int msg, nint w, nint l);
+
+    /// Ferme la sortie standard de ce processus : le lecteur, à l'autre bout, voit la fin du flux.
+    public static void CloseStandardOutput() => CloseHandle(GetStdHandle(-11));
+    [DllImport("kernel32.dll")] static extern nint GetStdHandle(int which);
+    [DllImport("kernel32.dll")] static extern int CloseHandle(nint handle);
+
     public static string? VolumeGuid(string root)
     {
         char* b = stackalloc char[64];

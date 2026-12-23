@@ -38,7 +38,13 @@ public sealed class Msg
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
     public static Msg? Parse(string line)
     {
-        try { return line.StartsWith('{') ? JsonSerializer.Deserialize<Msg>(line, Opt) : null; }
+        try
+        {
+            if (!line.StartsWith('{') || JsonSerializer.Deserialize<Msg>(line, Opt) is not { } m) return null;
+            // Un texte nul dans un message abîmé ne doit pas faire tomber l'application qui le lit.
+            m.T ??= ""; m.Text ??= ""; m.State ??= ""; m.Component ??= "";
+            return m;
+        }
         catch (JsonException) { return null; }
     }
 }
@@ -58,7 +64,18 @@ public sealed class WorkerContext : IDisposable
     const int MaxReported = 200;
 
     /// Une fois demandé, l'arrêt est définitif et réveille les attentes.
-    public bool Stop { get => _stop; set { if (value && !_stop) { Interlocked.CompareExchange(ref _stopAt, Elapsed, -1); _stop = true; _halt.Set(); } } }
+    /// Demandé après la fin du travail, il est sans effet : une exception sur le fil qui écoute les commandes fermerait tout le processus.
+    public bool Stop
+    {
+        get => _stop;
+        set
+        {
+            if (!value || _stop) return;
+            Interlocked.CompareExchange(ref _stopAt, Elapsed, -1);
+            _stop = true;
+            try { _halt.Set(); } catch (ObjectDisposedException) { }
+        }
+    }
     /// Instant de la première demande d'arrêt, pour mesurer le délai de prise en compte.
     public double? StopRequested => _stopAt >= 0 ? _stopAt : null;
     /// Signale une opération terminée : les attentes du pilote ne font pas avancer ce compteur.

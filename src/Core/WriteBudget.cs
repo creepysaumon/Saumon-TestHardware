@@ -38,8 +38,9 @@ public sealed class WriteBudget
     /// Solde une réservation. sent : octets réellement soumis d'après le bilan, ou null si l'issue est inconnue (rien n'est rendu).
     public void Settle(string disk, long granted, long? sent)
     {
+        // Un bilan qui avoue plus que l'accord est compté en entier : la suite de la campagne aura d'autant moins.
         lock (_gate)
-            if (sent is { } s && s >= 0 && s < granted) _used[disk] = Math.Max(0, _used.GetValueOrDefault(disk) - (granted - s));
+            if (sent is { } s && s >= 0) _used[disk] = Math.Max(0, _used.GetValueOrDefault(disk) - granted + s);
     }
 
     public long CapOf(string disk) { lock (_gate) return _cap.GetValueOrDefault(disk); }

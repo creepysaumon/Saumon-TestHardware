@@ -122,14 +122,23 @@ Une consultation de l'état n'est jamais présentée comme un test d'intégrité
 | Long | 60 min | 24 Gio (relectures en plus, le fichier n'est pas réécrit) |
 
 Le plafond est une limite, jamais un objectif. Le test SSD et le parcours carte mère sur un même support partagent un seul budget.
-Une écriture dont l'issue est inconnue reste décomptée.
+Une écriture dont l'issue est inconnue reste décomptée. Supprimer le fichier d'essai ne rend rien au budget.
+
+**Votre accord**
+
+- Une question par disque annonce l'emplacement, la durée et le nombre maximum d'octets écrits, préparation du parcours carte mère comprise. « Non » est la réponse par défaut ; « Annuler » abandonne toute la campagne.
+- Ce nombre est calculé une seule fois : la plus petite valeur entre le plafond du profil et la moitié de l'espace libre au-delà de la réserve. C'est lui qui est appliqué. Si de la place se libère ensuite, il ne remonte pas ; s'il en manque, l'essai est réduit ou refusé.
+- Exemple avec 9 Gio libres, 5 Gio de réserve et un profil Standard : 2 Gio au plus en tout, soit 1,5 Gio pour le test SSD et 512 Mio pour le parcours carte mère.
+- « Non » ferme l'écriture sur ce disque pour toute la campagne. Le parcours carte mère continue alors sans lui.
+- Espace illisible, volume non identifiable ou moins de 256 Mio possibles : aucune écriture n'est proposée, et la raison est donnée.
+- Une donnée fausse déjà relevée sur ce disque demande en plus de confirmer vos sauvegardes. Refaire un motif demande son propre accord, limité à 256 Mio.
 
 **Garde-fous**
 
 - Aucune écriture brute sur un disque, un volume ou un secteur ; rien sur les partitions, le micrologiciel, le TRIM, le chiffrement ou le système de fichiers ; aucune réparation automatique.
 - Fichier au nom aléatoire, créé en exclusivité dans un dossier dédié, ouvert sans partage et supprimé à la fermeture. Le volume est vérifié avant l'ouverture et sur le fichier ouvert ; une redirection ou un changement de lettre arrête l'essai.
 - Espace libre : 5 Gio gardés (15 Gio sur le disque de Windows), le fichier ne prend pas plus de la moitié du reste, et l'espace est recontrôlé pendant l'écriture.
-- Avant chaque écriture, l'application vérifie que la lettre désigne toujours le disque choisi. Un seul essai à la fois par disque.
+- Avant chaque écriture, l'application vérifie que la lettre désigne toujours le disque et le volume que vous avez autorisés. Un seul essai à la fois par disque.
 - Dossier refusé par Windows : des boutons proposent le dossier temporaire ou un autre dossier du **même** disque. Jamais de bascule vers un autre disque, jamais de demande de droits.
 - Écritures refusées si le disque signale une alerte critique, passe en lecture seule, disparaît ou montre de nouvelles erreurs d'intégrité. Une information de santé absente est « inconnue », jamais « saine ».
 - Après un plantage, seul un fichier dont l'appartenance à une session terminée est prouvée (volume, identité du fichier, processus) est supprimé. Un fichier sentinelle, un dossier existant, un lien redirigé ou le fichier d'une autre instance restent en place. Aucun lecteur n'est parcouru.
@@ -176,6 +185,9 @@ Le SSD n'est sollicité que sur un disque pour lequel vous avez choisi le test s
 Le temps « réellement ensemble » ne compte que lorsque chaque chemin a terminé du travail : un processus qui compile encore ne compte pas.
 Une donnée fausse, une alerte critique, un support disparu, un incident matériel noté par Windows ou une référence de calcul invalide arrêtent les phases suivantes : retour au repos, aucun processus laissé derrière.
 Pendant le parcours, l'application relève aussi la vitesse des liaisons sous charge et les périphériques USB, réseau ou audio disparus ou passés en erreur. Une erreur PCI Express corrigée empêche le meilleur constat ; répétée sous charge, elle renforce la piste sans désigner de composant.
+Un processus de test qui s'arrête sans qu'on le lui demande, même une fraction de seconde avant la fin d'une phase, ou qui se termine avec un code anormal, empêche tout constat favorable. Le rapport donne alors son code de sortie. Cela seul ne prouve aucune panne de composant. Un processus qui ne répond pas à la demande d'arrêt est fermé de force et signalé comme tel.
+La trace d'un essai n'est retirée qu'une fois son résultat enregistré. Si l'enregistrement échoue (disque plein, accès refusé), l'application le dit, garde la trace et ne lance aucun autre test qui l'écraserait. Un même essai n'est jamais compté deux fois.
+Une chronologie locale et bornée (`chronologie.jsonl`, à côté de l'historique) note les lancements, les demandes d'arrêt et les fins de processus, sans chemin, numéro de série ni contenu de mémoire. Rien n'est envoyé.
 Après un arrêt du PC ou de l'application, la réouverture donne la dernière étape et celles qui étaient vraiment finies. Aucune écriture n'est reprise.
 Le meilleur constat possible est « Aucune anomalie observée sur les chemins testés ». Aucun composant ne reçoit de crédit de ce parcours.
 
@@ -276,7 +288,7 @@ Règles particulières :
 
 Pendant une campagne, un incident grave (plantage du test, calcul faux vérifié, erreurs, incident de Windows pendant le test) arrête proprement les tests suivants, avec une explication : ce n'est pas une erreur de calcul en soi, et rien n'est relancé automatiquement. Une référence indécidable ou un simple ralentissement de disque n'arrête pas la campagne.
 
-Les plantages de programmes viennent du journal Application de Windows. Seuls comptent les accès mémoire impossibles, les instructions invalides et les arrêts internes du moteur .NET ; ceux de l'application elle-même sont écartés. Le rapport cite le nom des programmes, jamais leur chemin.
+Les plantages de programmes viennent du journal Application de Windows. Seuls comptent les accès mémoire impossibles, les instructions invalides et les arrêts internes du moteur .NET ; ceux de l'application elle-même et de ses processus de test sont écartés, y compris pour un module partagé. Ce qui précède une réinitialisation, ou la réparation du composant concerné, est retiré avant toute comparaison ; deux plantages au même endroit à plus de 30 jours d'écart ne sont pas rapprochés. Le rapport cite le nom des programmes, jamais leur chemin, et masque le nom du compte Windows dans les dossiers.
 
 Des rapports de démonstration, sur données fictives, sont dans `docs/demo` (régénérés par `Saumon-TestHardware.exe --demo docs/demo`).
 
@@ -293,7 +305,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
