@@ -46,6 +46,8 @@ public interface IDiskSink
     void Error(string text, DiskFault fault);
     void Update(DiskFault fault);
     void Tick();
+    /// Relecture séquentielle complète : octets et secondes passées dans la lecture.
+    void SequentialRead(long bytes, double seconds);
 }
 
 public sealed class DiskOptions
@@ -152,6 +154,7 @@ public static unsafe class DiskEngine
                 return true;
             }
 
+            const string Sequential = "lecture séquentielle";
             // Mode serve : attente du coordinateur avant toute lecture, hors chronométrage (une pause n'est ni un retard ni un blocage).
             void Gate() { while (o.Paused?.Invoke() == true && !Expired()) clock.Wait(clock.Elapsed + 0.2); }
 
@@ -185,6 +188,7 @@ public static unsafe class DiskEngine
                 Timed(ms, "une lecture");
                 s.ReadTotal += got;
                 sink.Tick();
+                if (op == Sequential && got == len) sink.SequentialRead(got, ms / 1000);
                 DiskPattern.Fill(new Span<byte>(w, len), o.Pattern, o.Seed, at);
                 var exp = new ReadOnlySpan<byte>(w, len);
                 var seen = new ReadOnlySpan<byte>(buf, got);
@@ -333,7 +337,7 @@ public static unsafe class DiskEngine
                 foreach (long b in order)
                 {
                     if (Expired() || TargetChanged()) break;
-                    if (!Verify(b * Block, Block, "lecture séquentielle")) break;
+                    if (!Verify(b * Block, Block, Sequential)) break;
                     seenBlocks[b] = true;
                     done++;
                 }

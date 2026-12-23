@@ -100,7 +100,12 @@ public sealed partial class TestRunner
         readonly Stopwatch _sw = Stopwatch.StartNew();
         public double Now => _sw.Elapsed.TotalSeconds;
         public bool Stop => stop.IsCancellationRequested;
-        public void Sleep(double seconds) => stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(seconds));
+        public void Sleep(double seconds)
+        {
+            // Arrêt déjà demandé : les attentes de fin restent de vraies attentes, pas une boucle active.
+            if (Stop) Thread.Sleep(TimeSpan.FromSeconds(seconds));
+            else stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(seconds));
+        }
     }
 
     /// Vrais processus de test, lancés avec les mêmes arguments que la ligne de commande. Leur entrée standard reste ouverte : si l'application disparaît, ils s'arrêtent.
@@ -119,19 +124,48 @@ public sealed partial class TestRunner
         }
     }
 
+    /// Ce que disent les messages d'un processus : travail terminé, relectures, erreurs, refus. Volontairement sans horloge.
+    public sealed class WorkerFeed
+    {
+        readonly object _gate = new();
+        readonly List<Msg> _errors = [];
+        long _beats;
+        (long, double) _reads;
+        bool _ready;
+        string? _refusal;
+        public long Beats { get { lock (_gate) return _beats; } }
+        public (long Bytes, double Seconds) Reads { get { lock (_gate) return _reads; } }
+        public bool Ready { get { lock (_gate) return _ready; } }
+        public string? Refusal { get { lock (_gate) return _refusal; } }
+        public IReadOnlyList<Msg> Errors { get { lock (_gate) return [.. _errors]; } }
+        public void Handle(Msg m)
+        {
+            lock (_gate)
+                switch (m.T)
+                {
+                    case "progress":
+                        _beats = Math.Max(_beats, m.Beat);
+                        if (m.ReadBytes is { } b) _reads = (b, m.ReadSeconds ?? 0);
+                        break;
+                    case "step" when m.Text.EndsWith("jeu de données prêt", StringComparison.Ordinal): _ready = true; break;
+                    case "error" when _errors.Count < 200: _errors.Add(m); break;
+                    case "skip": _refusal = m.Text; break;
+                }
+        }
+    }
+
     sealed class ProcessWorker : IBoardWorker
     {
         readonly Process _p;
-        readonly Stopwatch _clock = Stopwatch.StartNew();
-        readonly List<Msg> _errors = [];
-        long _beat;
+        readonly WorkerFeed _feed = new();
+        volatile bool _drained;
         public string Kind { get; }
-        public double? FirstBeat { get; private set; }
-        public double LastBeat { get; private set; }
-        public long Beats => Interlocked.Read(ref _beat);
-        public bool Ready { get; private set; }
-        public bool Exited => _p.HasExited;
-        public IReadOnlyList<Msg> Errors { get { lock (_errors) return [.. _errors]; } }
+        public long Beats => _feed.Beats;
+        public (long Bytes, double Seconds) Reads => _feed.Reads;
+        public string? Refusal => _feed.Refusal;
+        public bool Ready => _feed.Ready;
+        public bool Exited => _p.HasExited && _drained;
+        public IReadOnlyList<Msg> Errors => _feed.Errors;
 
         public ProcessWorker(string kind, Process p, Action<Msg> forward, Action<DiskSummary> diskDone)
         {
@@ -144,20 +178,13 @@ public sealed partial class TestRunner
                     while (_p.StandardOutput.ReadLine() is { } line)
                     {
                         if (Msg.Parse(line) is not { } m) continue;
-                        if (m.T == "progress" && m.Beat > Interlocked.Read(ref _beat))
-                        {
-                            Interlocked.Exchange(ref _beat, m.Beat);
-                            double now = _clock.Elapsed.TotalSeconds;
-                            FirstBeat ??= now;
-                            LastBeat = now;
-                        }
-                        if (m.T == "step" && m.Text.EndsWith("jeu de données prêt", StringComparison.Ordinal)) Ready = true;
-                        if (m.T == "error") lock (_errors) if (_errors.Count < 200) _errors.Add(m);
+                        _feed.Handle(m);
                         if (m.T == "done" && m.Disk != null) diskDone(m.Disk);
                         forward(m);
                     }
                 }
                 catch (IOException) { }
+                finally { _drained = true; }
             }) { IsBackground = true }.Start();
         }
 

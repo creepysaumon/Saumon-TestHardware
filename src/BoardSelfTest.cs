@@ -23,20 +23,25 @@ static class BoardSelfTest
     }
 
     /// Script d'un processus : temps de compilation ou de préparation, cadence, gel, arrêt, erreurs datées (relatives au lancement).
-    sealed record Script(double Compile = 1, double Rate = 4, double? FreezeAt = null, double? ExitAt = null, (double At, Msg Msg)[]? Errors = null, double SlowWithGpu = 1);
+    sealed record Script(double Compile = 1, double Rate = 4, double? FreezeAt = null, double? ExitAt = null, (double At, Msg Msg)[]? Errors = null, double SlowWithGpu = 1,
+        string? Refusal = null, bool IgnoresStop = false, double KillLag = 0, Msg? OnStop = null);
 
     sealed class SimWorker(SimClock clock, string kind, Script s, Func<bool> gpuBusy) : IBoardWorker
     {
         readonly double _t0 = clock.Now;
         double _beats;
-        bool _killed, _stopped, _paused = true;
+        bool _stopped, _paused = true;
+        double? _killedAt;
+        long _read;
+        double _reading;
         public string Kind => kind;
-        public double? FirstBeat => clock.Now >= _t0 + s.Compile ? _t0 + s.Compile : null;
-        public double LastBeat => Math.Min(clock.Now, s.FreezeAt is { } f ? _t0 + f : double.MaxValue);
+        // Comme un vrai processus : seul du travail terminé fait avancer le compteur, jamais l'horloge ni une pause.
         public long Beats => (long)_beats;
         public bool Ready => kind == "disk" && clock.Now >= _t0 + s.Compile;
-        public bool Exited => _killed || _stopped || s.ExitAt is { } x && clock.Now >= _t0 + x;
-        public IReadOnlyList<Msg> Errors => [.. (s.Errors ?? []).Where(e => clock.Now >= _t0 + e.At).Select(e => e.Msg)];
+        public (long Bytes, double Seconds) Reads => (_read, _reading);
+        public string? Refusal => Exited ? s.Refusal : null;
+        public bool Exited => clock.Now >= _killedAt + s.KillLag || _stopped && !s.IgnoresStop || s.ExitAt is { } x && clock.Now >= _t0 + x;
+        public IReadOnlyList<Msg> Errors => [.. (s.Errors ?? []).Where(e => clock.Now >= _t0 + e.At).Select(e => e.Msg), .. _stopped && s.OnStop != null ? new[] { s.OnStop } : []];
         public int Kills;
         public void Send(string line)
         {
@@ -44,12 +49,14 @@ static class BoardSelfTest
             if (line == "read") _paused = false;
             if (line == "rest") _paused = true;
         }
-        public void Kill() { _killed = true; Kills++; }
+        public void Kill() { _killedAt ??= clock.Now; Kills++; }
         public void Advance(double now, double dt)
         {
-            if (Exited || FirstBeat == null || s.FreezeAt is { } f && now >= _t0 + f) return;
+            if (Exited || now < _t0 + s.Compile || s.FreezeAt is { } f && now >= _t0 + f) return;
             if (kind == "disk" && _paused) return;
-            _beats += dt * s.Rate / (kind == "disk" && gpuBusy() ? s.SlowWithGpu : 1);
+            double work = dt * s.Rate / (kind == "disk" && gpuBusy() ? s.SlowWithGpu : 1);
+            _beats += work;
+            if (kind == "disk") { _read += (long)(work * DiskEngine.Block); _reading += dt; }
         }
     }
 
@@ -57,7 +64,7 @@ static class BoardSelfTest
     {
         public IBoardWorker Start(string kind, string args, int seconds)
         {
-            var w = new SimWorker(clock, kind, scripts(kind), () => clock.Workers.Any(x => x.Kind == "gpu" && !x.Exited && x.FirstBeat != null));
+            var w = new SimWorker(clock, kind, scripts(kind), () => clock.Workers.Any(x => x.Kind == "gpu" && !x.Exited && x.Beats > 0));
             clock.Workers.Add(w);
             return w;
         }
@@ -120,6 +127,37 @@ static class BoardSelfTest
         C("carte figée : processus arrêté, phases plus fortes non lancées", frozen.Sum.Phases.Single(p => p.Key == "gpu+ssd").State.Contains("pas de charge plus forte")
             && frozen.Sum.Anomaly && frozen.Sum.Orphans == 0 && frozen.Sum.Verdict.Contains("Cause non localisée"));
 
+        // Horloge : les processus lancés tard ou mis au repos ne passent jamais pour figés, et le temps commun est vraiment compté.
+        foreach (int t in BoardPlan.Durations)
+        {
+            var (sum, _, camp) = Run(t);
+            C($"parcours de {Diagnosis.Duration(t)} : aucun processus sain arrêté de force, charge commune mesurée dans chaque phase",
+                camp.Started.Cast<SimWorker>().All(w => w.Kills == 0) && sum.Phases.Where(p => p.Paths.Length > 0).All(p => p.Overlap >= p.Planned * (p.Key == "alt" ? 0.35 : 0.8) && p.Overlap <= p.Planned));
+        }
+        var mute = Run(120, k => k == "gpu" ? new Script(Compile: 1000) : new Script());
+        C("chemin qui ne termine aucun travail : jamais présenté comme exercé ni parcours complet", !mute.Sum.Complete && mute.Sum.Verdict != BoardSummary.Best
+            && mute.Sum.Phases.Single(p => p.Key == "gpu").State == "terminée avec réserve" && mute.Sum.Paths.Single(p => p.Name == "Carte graphique").State == "non exercé");
+        var noram = Run(120, k => k == "ram" ? new Script(ExitAt: 1, Refusal: "Pas assez de mémoire libre") : new Script());
+        C("mémoire libre insuffisante : chemin non exercé avec sa raison, pas une anomalie", noram.Sum is { Anomaly: false, Complete: false } && noram.Sum.Paths[0] is { State: "non exercé" } pm && pm.Detail.Contains("Pas assez de mémoire"));
+        var slowKill = Run(120, k => k == "gpu" ? new Script(IgnoresStop: true, KillLag: 1) : new Script());
+        C("arrêt forcé qui prend un instant : pas compté comme processus orphelin", slowKill.Sum.Orphans == 0 && slowKill.Camp.Started.All(w => w.Exited));
+        var survivor = Run(120, k => k == "gpu" ? new Script(IgnoresStop: true, KillLag: 1e6) : new Script());
+        C("processus réellement impossible à arrêter : signalé", survivor.Sum.Orphans > 0 && !survivor.Sum.Complete);
+        var lastWord = Run(120, k => k == "gpu" ? new Script(OnStop: Err(g: new GpuFault { Count = 1 })) : new Script());
+        C("erreur envoyée pendant l'arrêt d'un processus : gardée, phases suivantes non lancées", lastWord.Camp.Errors.Count == 1 && lastWord.Sum.Halt.Contains("carte graphique") && lastWord.Sum.Anomaly);
+
+        // Vrais messages d'un processus, tels qu'ils arrivent sur sa sortie.
+        var feed = new TestRunner.WorkerFeed();
+        foreach (var m in new Msg[] { new() { T = "progress", Beat = 3 }, new() { T = "progress", Beat = 3 }, new() { T = "step", Text = @"D:\ jeu de données prêt" }, new() { T = "progress", Beat = 9, ReadBytes = 1 << 24, ReadSeconds = 0.5 }, Err(), new() { T = "skip", Text = "refus" } })
+            feed.Handle(Msg.Parse(m.ToJson())!);
+        C("messages d'un vrai processus : travail, relectures, jeu de données prêt, erreur et refus reconnus", feed is { Beats: 9, Ready: true, Refusal: "refus" } && feed.Reads == (1 << 24, 0.5) && feed.Errors.Count == 1);
+        using (var quiet = new MemoryStream())
+        using (var ctx = new WorkerContext(["seconds=20"], quiet))
+        {
+            unsafe { MemoryTest.Each(ctx, Native.Cores(), [0, 0, 0], (_, _, _) => { }); }
+            C("mémoire : chaque segment terminé est signalé au parcours", ctx.Beats == 3);
+        }
+
         // Support perdu : arrêt de sécurité, retour au repos, plus aucune phase.
         var lost = Run(480, k => k == "disk" ? new Script(ExitAt: 40, Errors: [(39, Err(new DiskFault { Kind = DiskFault.Removed }))]) : new Script());
         C("support disparu : arrêt de sécurité, phases suivantes non lancées, aucun processus restant", lost.Sum.Halt.Contains("disparu")
@@ -150,6 +188,8 @@ static class BoardSelfTest
         // Le SSD ralentit seulement pendant les transferts de la carte : contention possible, jamais une panne.
         var cont = Run(480, k => k == "disk" ? new Script(Rate: 40, SlowWithGpu: 4) : new Script());
         C("SSD plus lent seulement avec la carte : hypothèse de contention, pas d'anomalie", cont.Sum.Hypotheses.Any(h => h.Contains("contention possible") && h.Contains("pas une panne")) && !cont.Sum.Anomaly);
+        var steady = Run(480, k => k == "disk" ? new Script(Rate: 40) : new Script()).Sum;
+        C("SSD au même débit avec et sans la carte : débit exact, aucune contention inventée", steady.Hypotheses.Count == 0 && Math.Abs(steady.Phases.Single(p => p.Key == "ssd").DiskRate!.Value - 40 * DiskEngine.Block / 1e6) < 1);
 
         // Statut, crédit et carte du diagnostic.
         var ok = Run(120);

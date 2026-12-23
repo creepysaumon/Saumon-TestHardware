@@ -9,12 +9,15 @@ namespace Saumon.Core;
 public interface IBoardWorker
 {
     string Kind { get; }
-    /// Premier travail réellement terminé (null tant que le processus prépare ou compile).
-    double? FirstBeat { get; }
-    double LastBeat { get; }
+    /// Travaux réellement terminés (0 tant que le processus prépare ou compile). Aucune heure ici : seul le coordinateur date, avec sa propre horloge.
     long Beats { get; }
+    /// Relectures séquentielles du SSD : octets relus et secondes passées dans ces lectures seulement.
+    (long Bytes, double Seconds) Reads { get; }
+    /// Raison donnée par un processus qui n'a pas pu faire son essai (mémoire libre insuffisante, OpenCL absent…). Ce n'est pas une anomalie du matériel.
+    string? Refusal { get; }
     /// Disque en mode serve : jeu de données prêt.
     bool Ready { get; }
+    /// Arrêté, et tous ses messages lus.
     bool Exited { get; }
     IReadOnlyList<Msg> Errors { get; }
     void Send(string line);
@@ -84,7 +87,13 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             double grace = clock.Now + 5;
             while (Started.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
             foreach (var w in Started.Where(w => !w.Exited)) w.Kill();
+            // Windows met un instant à terminer un processus arrêté de force : ce n'est pas un orphelin.
+            grace = clock.Now + 5;
+            while (Started.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
             s.Orphans = Started.Count(w => !w.Exited);
+            int before = Errors.Count;
+            Collect();
+            foreach (var (path, m) in Errors.Skip(before)) if (Severe(m) != null) _faulty.Add(path);
             s.Actual = clock.Now - t0;
         }
         Conclude(s);
@@ -100,14 +109,14 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         {
             if (path == "disk")
             {
-                if (_disk == null && DiskArgs != null) { _disk = launcher.Start("disk", DiskArgs, s.Planned + 120); Started.Add(_disk); }
+                if (_disk == null && DiskArgs != null) { _disk = launcher.Start("disk", DiskArgs, s.Planned + 120); Track("disk", _disk); }
                 if (_disk != null) running["disk"] = _disk;
                 return;
             }
             foreach (var (kind, args) in BoardPlan.Workers(path, CpuCores, GpuDevice))
             {
                 var w = launcher.Start(kind, args, ph.Seconds + 30);
-                Started.Add(w);
+                Track(path, w);
                 running[path] = w;
             }
         }
@@ -116,10 +125,10 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         double slice = Math.Max(5, ph.Seconds / 6.0);
         foreach (var p in ph.Paths) Launch(p);
         if (ph.Paths.Contains("disk") && _disk == null) { r.State = "contrôle de stockage non exécuté : écriture du jeu de données refusée ou impossible"; return null; }
-        _disk?.Send(ph.Paths.Contains("disk") ? "read" : "rest");
+        Disk(ph.Paths.Contains("disk"));
         r.State = "en cours";
-        double start = clock.Now, end = start + ph.Seconds, reading = 0;
-        long diskBeats0 = _disk?.Beats ?? 0;
+        double start = clock.Now, end = start + ph.Seconds;
+        var reads0 = _disk?.Reads ?? default;
         bool second = true;
         int seen = Errors.Count;
         while (clock.Now < end)
@@ -132,40 +141,36 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 {
                     second = on;
                     string p = ph.Paths[1];
-                    if (p == "disk") _disk?.Send(on ? "read" : "rest");
+                    if (p == "disk") Disk(on);
                     else if (on) Launch(p);
                     else if (running.Remove(p, out var w)) Retire([w]);
                 }
             }
             clock.Sleep(Tick);
             double now = clock.Now;
-            // Nouveaux messages d'erreur : rangés avec leur chemin.
-            foreach (var (path, w) in running.ToList())
-            {
-                int done = _consumed.GetValueOrDefault(w);
-                foreach (var m in w.Errors.Skip(done).ToList()) Errors.Add((path, m));
-                _consumed[w] = w.Errors.Count;
-            }
-            for (int i = seen; i < Errors.Count; i++)
-                if (Severe(Errors[i].Msg) is { } why0) { r.State = "arrêtée"; r.Detail = why0; Finish(r, start, reading); _faulty.Add(Errors[i].Path); return why0; }
-            seen = Errors.Count;
-            if (Watch() is { } why) { r.State = "arrêtée"; r.Detail = why; Finish(r, start, reading); return why; }
+            // Arrêts relevés avant la lecture des messages : la dernière erreur d'un processus terminé n'est jamais perdue.
+            var gone = running.Values.Where(w => w.Exited).ToHashSet();
+            foreach (var w in running.Values) Observe(w, now);
+            if (Serious(ref seen) is { } why0) { r.State = "arrêtée"; r.Detail = why0; Finish(r, start); return why0; }
+            if (Watch() is { } why) { r.State = "arrêtée"; r.Detail = why; Finish(r, start); return why; }
             // Processus arrêtés ou figés.
             foreach (var (path, w) in running.ToList())
             {
-                if (w.Exited && !(alt && path == ph.Paths[1] && !second))
+                bool resting = alt && path == ph.Paths[1] && !second;
+                if (gone.Contains(w) && !resting)
                 {
                     running.Remove(path);
                     if (path == "disk")
                     {
                         _diskLost = true;
                         bool removed = w.Errors.Any(e => e.DiskFault?.Kind == DiskFault.Removed || e.Kind == DiskFault.Removed);
-                        if (removed) { r.State = "arrêtée"; r.Detail = "support disparu pendant la phase"; Finish(r, start, reading); return "le support de stockage a disparu"; }
+                        if (removed) { r.State = "arrêtée"; r.Detail = "support disparu pendant la phase"; Finish(r, start); return "le support de stockage a disparu"; }
                         r.Detail = Join(r.Detail, "processus de stockage arrêté : jeu de données invalidé, il n'est pas recréé");
                     }
+                    else if (w.Refusal is { } refusal) r.Detail = Join(r.Detail, $"chemin {Name(path)} non exercé : {refusal}");
                     else if (clock.Now < end - 1) { _faulty.Add(path); r.Detail = Join(r.Detail, $"chemin {Name(path)} arrêté avant la fin de la phase"); }
                 }
-                else if (w.FirstBeat != null && now - w.LastBeat > StallSeconds)
+                else if (!resting && Stalled(w, now))
                 {
                     w.Kill();
                     running.Remove(path);
@@ -177,27 +182,77 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             // Recouvrement réel : chaque chemin de la phase a terminé du travail récemment (un processus qui compile ne compte pas).
             bool secondOn = !alt || second;
             if (ph.Paths.Length > 0 && ph.Paths.All(p => Active(running, p, now, alt && p == ph.Paths[1] ? secondOn : true))) r.Overlap += Tick;
-            if (ph.Paths.Contains("disk") && Active(running, "disk", now, alt && ph.Paths[1] == "disk" ? secondOn : true)) reading += Tick;
         }
-        if (_disk != null && reading >= 2) r.DiskRate = (_disk.Beats - diskBeats0) * (DiskEngine.Block / 1e6) / reading;
+        // Débit des seules relectures séquentielles : ni la préparation, ni les petits accès aléatoires, ni les pauses n'y entrent. Trop peu de données : pas de débit.
+        if (_disk != null && ph.Paths.Contains("disk") && _disk.Reads is var (bytes, seconds) && bytes - reads0.Bytes >= 32L * DiskEngine.Block && seconds > reads0.Seconds)
+            r.DiskRate = (bytes - reads0.Bytes) / 1e6 / (seconds - reads0.Seconds);
         Retire(running.Where(kv => kv.Key != "disk").Select(kv => kv.Value).ToList());
-        _disk?.Send("rest");
-        Finish(r, start, reading);
+        Disk(false);
+        Finish(r, start);
+        if (Serious(ref seen) is { } late) { r.State = "arrêtée"; r.Detail = Join(r.Detail, late); return late; }
+        if (r.State == "en cours" && ph.Paths.Length > 0 && r.Overlap == 0) r.Detail = Join(r.Detail, "aucun travail effectif mesuré sur tous les chemins de la phase en même temps");
         if (r.State == "en cours") r.State = r.Detail == "" ? "terminée" : "terminée avec réserve";
         return null;
     }
 
-    static bool Active(Dictionary<string, IBoardWorker> running, string p, double now, bool on)
+    sealed class Pulse { public required string Path; public long Beats; public double WorkedAt, AwakeAt; public int Errors; }
+    readonly Dictionary<IBoardWorker, Pulse> _pulse = new(ReferenceEqualityComparer.Instance);
+
+    void Track(string path, IBoardWorker w)
+    {
+        Started.Add(w);
+        _pulse[w] = new Pulse { Path = path, WorkedAt = double.NegativeInfinity, AwakeAt = clock.Now };
+    }
+
+    /// Date le travail nouvellement terminé, toujours avec l'horloge du parcours.
+    void Observe(IBoardWorker w, double now)
+    {
+        var p = _pulse[w];
+        if (w.Beats <= p.Beats) return;
+        p.Beats = w.Beats;
+        p.WorkedAt = now;
+    }
+
+    /// Figé : a déjà travaillé, puis plus rien depuis trop longtemps. Un repos demandé ne compte pas.
+    bool Stalled(IBoardWorker w, double now) => _pulse[w] is { Beats: > 0 } p && now - Math.Max(p.WorkedAt, p.AwakeAt) > StallSeconds;
+
+    void Disk(bool read)
+    {
+        if (_disk == null) return;
+        if (read) _pulse[_disk].AwakeAt = clock.Now;
+        _disk.Send(read ? "read" : "rest");
+    }
+
+    /// Nouveaux messages d'erreur de tous les processus, rangés avec leur chemin.
+    void Collect()
+    {
+        foreach (var w in Started)
+        {
+            var list = w.Errors;
+            var p = _pulse[w];
+            foreach (var m in list.Skip(p.Errors)) Errors.Add((p.Path, m));
+            p.Errors = list.Count;
+        }
+    }
+
+    /// Première erreur nouvelle qui impose l'arrêt, ou null.
+    string? Serious(ref int seen)
+    {
+        Collect();
+        for (; seen < Errors.Count; seen++)
+            if (Severe(Errors[seen].Msg) is { } why) { _faulty.Add(Errors[seen].Path); return why; }
+        return null;
+    }
+
+    bool Active(Dictionary<string, IBoardWorker> running, string p, double now, bool on)
     {
         var w = running.GetValueOrDefault(p);
-        if (!on || w == null || w.FirstBeat == null || w.Exited || now - w.LastBeat >= 5) return false;
+        if (!on || w == null || w.Exited || now - _pulse[w].WorkedAt >= 5) return false;
         return p != "disk" || w.Ready;
     }
 
-    void Finish(BoardPhaseResult r, double start, double reading) => r.Actual = clock.Now - start;
+    void Finish(BoardPhaseResult r, double start) => r.Actual = clock.Now - start;
     static string Join(string a, string b) => a == "" ? b : $"{a} ; {b}";
-
-    readonly Dictionary<IBoardWorker, int> _consumed = new(ReferenceEqualityComparer.Instance);
 
     /// Raison d'arrêter les phases dépendantes, ou null. Une injection volontaire ou un simple ralentissement n'arrêtent rien.
     static string? Severe(Msg m)
@@ -234,7 +289,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             s.Paths.Add(mine.Count == 0 ? new(label, "non exercé")
                 : _faulty.Contains(path) ? new(label, "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
                 : active > 0 ? new(label, $"exercé, {Diagnosis.Duration((int)active)} de charge effective", excluded != null ? excluded.State : "")
-                : new(label, "non exercé", excluded?.State ?? "aucune phase menée à terme"));
+                : new(label, "non exercé", excluded?.State ?? mine.Select(p => p.Detail).FirstOrDefault(d => d != "") ?? "aucune phase menée à terme"));
         }
         s.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));
         var solo = s.Phases.FirstOrDefault(p => p.Key == "ssd")?.DiskRate;

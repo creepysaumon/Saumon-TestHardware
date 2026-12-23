@@ -71,6 +71,8 @@ public static class DiskSelfTest
         public void Error(string text, DiskFault fault) => Errors.Add((text, fault));
         public void Update(DiskFault fault) { }
         public void Tick() => Ticks++;
+        public long Sequential;
+        public void SequentialRead(long bytes, double seconds) => Sequential += bytes;
     }
 
     public static (DiskSummary? Sum, Sink Sink, int Code, SimIo Io) Run(Action<SimIo>? setup = null, long size = 32L << 20, double seconds = 60, bool inject = false,
@@ -112,6 +114,9 @@ public static class DiskSelfTest
         var f = inj.Sink.Errors.Select(e => e.Fault).FirstOrDefault(x => x.Kind == DiskFault.Data);
         C("injection historique : écart à l'octet 8 389 385, attendu 0x56, lu 0x52, XOR 0x04, un bit", f is { ByteOffset: 8_389_385, Expected: 0x56, Read: 0x52, Xor: 0x04, BitsDiffering: 1 });
         C("injection : le détecteur la voit et elle reste isolée de la santé réelle", inj.Sum is { InjectDone: true, InjectSeen: true } && f?.Origin == CpuFault.Injection && inj.Code == 2);
+
+        var rate = Run();
+        C("débit : seules les relectures séquentielles complètes comptent, ni la préparation ni les petits accès", rate.Sink.Sequential > 0 && rate.Sink.Sequential % DiskEngine.Block == 0 && rate.Sink.Sequential < rate.Sum!.ReadTotal);
 
         // Aucune écriture : l'échéance est atteinte avant le premier bloc.
         var none = Run(clock: new Clock { Now = 59 });

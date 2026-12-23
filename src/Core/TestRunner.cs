@@ -350,7 +350,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         // Carte graphique : le minuteur peut avancer alors que le pilote ne rend plus la main. Seul le travail terminé compte.
         long lastBeat = 0;
         var beatSeen = Stopwatch.StartNew();
-        using var stallDog = new Timer(_ => { if (lastBeat > 0 && beatSeen.Elapsed.TotalSeconds > StallSeconds && !p.HasExited) { stalled = true; Kill(); } }, null, 5000, 5000);
+        // Processeur et mémoire ont leurs propres échéances et des repos voulus : ce garde-fou ne les concerne pas.
+        using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && lastBeat > 0 && beatSeen.Elapsed.TotalSeconds > StallSeconds && !p.HasExited) { stalled = true; Kill(); } }, null, 5000, 5000);
 
         string key = kind == "disk" ? test.Key : kind;
         string step = "";

@@ -114,6 +114,7 @@ public static class DiskTest
         public void Error(string text, DiskFault fault) => ctx.Error("disk", text, kind: fault.Kind, disk: fault);
         public void Update(DiskFault fault) => ctx.Send(new Msg { T = "replay", DiskFault = fault, Text = root });
         public void Tick() => ctx.Tick();
+        public void SequentialRead(long bytes, double seconds) => ctx.SequentialRead(bytes, seconds);
     }
 
     /// Accès réel, sans cache de Windows, au seul fichier de la session. Ne promet rien sur le cache interne du SSD.

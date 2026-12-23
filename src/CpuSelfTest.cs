@@ -57,6 +57,7 @@ static class CpuSelfTest
         var plan = CpuPlan.Build(seconds, all, cores.Count, cores.Any(c => c.Targets().Count > 1), partial);
         var engine = new CpuEngine(ctx, env, cores, plan, 42, 16UL << 30);
         var sum = replay == null ? engine.Run() : engine.Replay(replay);
+        ctx.Progress();
         return new(sum, Encoding.UTF8.GetString(flow.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => Msg.Parse(l)!).ToList(), engine);
     }
 
@@ -210,6 +211,7 @@ static class CpuSelfTest
             var r = Simulate(cores, 120);
             check($"CPU, passage complet simulé sur {name}" + string.Concat(r.Sum.Missing.Select(m => $" [{m}]")), r.Sum is { Complete: true, Credit: 120, Faults: 0 } && cores.All(c => r.Green(c.Index)));
         }
+        check("CPU : chaque calcul terminé est signalé au parcours carte mère", Simulate(one, 120).Messages.Last(m => m.T == "progress").Beat > 0);
         check("CPU, un seul cœur : échanges sans objet", Simulate(one, 120).Sum.Families.Last() is { State: CpuSummary.NotApplicable, Blocks: 0 });
 
         int tries = 0;

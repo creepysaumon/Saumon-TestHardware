@@ -30,6 +30,9 @@ public sealed class Msg
     public DiskFault? DiskFault { get; set; }    // pour error et replay : preuve d'un écart du test disque
     /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
     public long Beat { get; set; }
+    /// Pour progress du disque : relectures séquentielles complètes, et temps passé dans ces lectures.
+    public long? ReadBytes { get; set; }
+    public double? ReadSeconds { get; set; }
 
     static readonly JsonSerializerOptions Opt = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
@@ -48,7 +51,8 @@ public sealed class WorkerContext : IDisposable
     readonly Stopwatch _sw = Stopwatch.StartNew();
     readonly Dictionary<string, string> _args = [];
     int _errors;
-    long _beat;
+    long _beat, _readBytes;
+    double _readSeconds;
     volatile bool _stop;
     double _stopAt = -1;
     const int MaxReported = 200;
@@ -59,6 +63,9 @@ public sealed class WorkerContext : IDisposable
     public double? StopRequested => _stopAt >= 0 ? _stopAt : null;
     /// Signale une opération terminée : les attentes du pilote ne font pas avancer ce compteur.
     public void Tick() => Interlocked.Increment(ref _beat);
+    public long Beats => Interlocked.Read(ref _beat);
+    /// Relecture séquentielle terminée, pour mesurer un débit sans y mêler préparation, petits accès ni pauses.
+    public void SequentialRead(long bytes, double seconds) { lock (_gate) { _readBytes += bytes; _readSeconds += seconds; } }
     public double Seconds { get; }
     /// Injection volontaire d'erreurs, pour vérifier que le test sait les voir.
     public bool Inject { get; }
@@ -101,7 +108,12 @@ public sealed class WorkerContext : IDisposable
             catch (IOException) { Stop = true; }
         }
     }
-    public void Progress() => Send(new Msg { T = "progress", P = Math.Min(1, Elapsed / Seconds), Beat = Interlocked.Read(ref _beat) });
+    public void Progress()
+    {
+        var m = new Msg { T = "progress", P = Math.Min(1, Elapsed / Seconds), Beat = Beats };
+        lock (_gate) if (_readBytes > 0) (m.ReadBytes, m.ReadSeconds) = (_readBytes, _readSeconds);
+        Send(m);
+    }
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
