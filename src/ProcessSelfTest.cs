@@ -27,24 +27,33 @@ public static class ProcessSelfTest
         public override double StopSeconds => 1;
     }
 
-    sealed record Outcome(BoardSummary Sum, BoardCampaign Camp, List<(double At, BoardStep Step)> Steps, double Took, List<int> Pids);
+    sealed record Outcome(BoardSummary Sum, BoardCampaign Camp, List<(double At, BoardStep Step)> Steps, double Took, List<(int Pid, long Born)> Pids);
 
     static Outcome Board(string dir, Func<string, FakeScript> script, double? stopAt = null, double grace = 1.5, double stall = 90, int seconds = 3)
     {
         using var cts = new CancellationTokenSource();
         if (stopAt is { } s) cts.CancelAfter(TimeSpan.FromSeconds(s));
         var steps = new List<(double, BoardStep)>();
+        var pids = new List<(int, long)>();
         var sw = Stopwatch.StartNew();
         IBoardLauncher launcher = new TestRunner.ProcessLauncher(new ScriptHost(dir, script), _ => { });
         using (launcher)
         {
-            var camp = new BoardCampaign(launcher, new TestRunner.RealClock(cts.Token)) { Tick = 0.1, Grace = grace, StallSeconds = stall, Trace = t => steps.Add((sw.Elapsed.TotalSeconds, t)) };
+            var camp = new BoardCampaign(launcher, new TestRunner.RealClock(cts.Token)) { Tick = 0.1, Grace = grace, StallSeconds = stall, Trace = t => { steps.Add((sw.Elapsed.TotalSeconds, t)); Note(pids, t); } };
             var sum = camp.Run([new("cpu", "Processeur et mémoire", seconds, ["cpu", "ram"]), new("gpu", "Carte graphique", 3, ["gpu"])], "recette");
-            return new(sum, camp, steps, sw.Elapsed.TotalSeconds, camp.Started.Select(w => w.Pid).ToList());
+            return new(sum, camp, steps, sw.Elapsed.TotalSeconds, pids);
         }
     }
 
-    static bool Living(int pid) { try { using var p = Process.GetProcessById(pid); return !p.HasExited; } catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return false; } }
+    /// Heure de départ du processus qui porte ce numéro ; 0 s'il est fini ou si Windows en refuse l'accès, ce qu'il ne fait pas pour les nôtres.
+    static long Born(int pid)
+    {
+        try { using var p = Process.GetProcessById(pid); return p.HasExited ? 0 : p.StartTime.ToUniversalTime().Ticks; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return 0; }
+    }
+    /// Relevé au lancement : ensuite, Windows peut redonner le même numéro à un autre programme.
+    static void Note(List<(int Pid, long Born)> to, BoardStep t) { if (t.What == "lancé") to.Add((t.Pid, Born(t.Pid))); }
+    static bool Living((int Pid, long Born) p) => p.Born != 0 && Born(p.Pid) == p.Born;
 
     public static void Run(Action<string, bool> check, Action<string> info)
     {
@@ -113,21 +122,23 @@ public static class ProcessSelfTest
         C("processus figé : arrêté, chemin en défaut", r["figé"].Sum is { Complete: false, Anomaly: true } ice && ice.Phases[0].Detail.Contains("figé"));
         C("arrêt demandé au changement de phase : interrompu proprement", r["arrêt au changement de phase"].Sum is { Stopped: true, Complete: false, Anomaly: false });
         C("arrêt demandé pendant que des processus sont sourds : rendu en moins de 10 s", r["arrêt pendant un processus sourd"] is { Took: < 10, Sum.Stopped: true });
-        C($"aucun processus restant sur {all} lancés, dans aucun scénario", all > 30 && r.Values.All(o => o.Sum.Orphans == 0) && r.Values.SelectMany(o => o.Pids).All(p => !Living(p)));
+        var me = (Pid: Environment.ProcessId, Born: Born(Environment.ProcessId));
+        C("processus reconnu à son numéro et à son heure de départ : un numéro redonné à un autre programme ne compte pas", Living(me) && !Living((me.Pid, me.Born - 1)));
+        C($"aucun processus restant sur {all} lancés, dans aucun scénario", all > 30 && r.Values.All(o => o.Sum.Orphans == 0 && o.Pids.Count == o.Camp.Started.Count) && r.Values.SelectMany(o => o.Pids).All(p => p.Born != 0 && !Living(p)));
+        info($"numéros de processus déjà redonnés à d'autres programmes : {r.Values.SelectMany(o => o.Pids).Count(p => Born(p.Pid) != 0 && !Living(p))}");
         info($"poignées ouvertes après chaque passage : {string.Join(", ", held)}");
         C("poignées rendues : 21 processus de plus n'en laissent pas une par processus", held[2] - held[1] <= 5);
 
         // Le coordinateur lui-même échoue en plein parcours : les processus voient leur entrée se fermer et s'arrêtent d'eux-mêmes.
-        var left = new List<int>();
+        var left = new List<(int Pid, long Born)>();
         bool threw = false;
         IBoardLauncher owner = new TestRunner.ProcessLauncher(new ScriptHost(dir, _ => new()), _ => { });
         using (owner)
         {
-            var camp = new BoardCampaign(owner, new TestRunner.RealClock(CancellationToken.None)) { Tick = 0.1, Watch = () => throw new FormatException("défaut simulé du coordinateur") };
+            var camp = new BoardCampaign(owner, new TestRunner.RealClock(CancellationToken.None)) { Tick = 0.1, Trace = t => Note(left, t), Watch = () => throw new FormatException("défaut simulé du coordinateur") };
             try { camp.Run([new("cpu", "Processeur et mémoire", 3, ["cpu", "ram"])], "recette"); } catch (FormatException) { threw = true; }
-            left = camp.Started.Select(w => w.Pid).ToList();
         }
-        C("défaut du coordinateur en plein parcours, aucun processus laissé derrière", threw && left.Count == 2 && SpinWait.SpinUntil(() => left.All(p => !Living(p)), 5000));
+        C("défaut du coordinateur en plein parcours, aucun processus laissé derrière", threw && left.Count == 2 && left.All(p => p.Born != 0) && SpinWait.SpinUntil(() => left.All(p => !Living(p)), 5000));
 
         double Delay(string path, string from, string to) => ok.Steps.First(s => s.Step.Path == path && s.Step.What == to).At - ok.Steps.First(s => s.Step.Path == path && s.Step.What == from).At;
         double swap = ok.Steps.First(s => s.Step is { Path: "gpu", What: "lancé" }).At - ok.Steps.First(s => s.Step.What == BoardCampaign.Requested).At;
