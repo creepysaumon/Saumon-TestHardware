@@ -70,6 +70,7 @@ public static class Report
         {
             b.Append($"<section><h3>{E(c.Title)} : <span class='v {c.Verdict}'>{c.VerdictText}</span></h3><ul>");
             foreach (var e in c.Evidence) b.Append($"<li{(e.Effective == 0 ? " class=m" : "")}>{E(e.Display)}{(e.Relief == "" ? "" : $" <i>({E(e.Relief)})</i>")}</li>");
+            if (c.Cpu is { } cover) b.Append($"<li>{E(cover.Headline)}</li>").Append(string.Concat(cover.Lines().Select(l => $"<li>{E(l)}</li>")));
             foreach (var p in c.Passed) b.Append($"<li class=m>{E(p)}</li>");
             b.Append("</ul>");
             if (c.Paths.Count > 0) b.Append("<p class=m>Par chemin :</p><ul>").Append(string.Concat(c.Paths.Select(p => $"<li>{E(p)}</li>"))).Append("</ul>");

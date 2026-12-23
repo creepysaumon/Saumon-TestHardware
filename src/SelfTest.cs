@@ -47,6 +47,7 @@ public static class SelfTest
         foreach (var c in d.Components)
         {
             t.AppendLine($"[{c.VerdictText}] {c.Title}");
+            if (c.Cpu is { } cover) foreach (var l in cover.Lines().Prepend(cover.Headline)) t.AppendLine("   " + l);
             foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Display} {e.Relief}");
         }
         return (d, Report.Html(sys, d, results), Mask.Paths(t.ToString()));

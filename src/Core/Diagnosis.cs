@@ -32,8 +32,10 @@ public sealed class ComponentReport
     public List<string> Passed { get; } = [];
     public List<Advice> Advice { get; } = [];
     public Verdict Verdict { get; set; }
-    /// Les tests réussis suffisent à considérer le composant comme sain.
+    /// Les tests réussis atteignent le repère de durée du composant.
     public bool Proven { get; set; }
+    /// Processeur seulement : cumul, plus longue session et couverture des tests réussis depuis le dernier incident.
+    public CpuCoverage? Cpu { get; set; }
     /// Ce qu'il manque pour lever les soupçons.
     public string Next { get; set; } = "";
     /// Résumé par chemin (carte mère et interconnexions) : exercé, non exercé, observé passivement. Jamais un crédit.
@@ -55,6 +57,8 @@ public sealed class ComponentReport
         Verdict.Faulty => "Erreurs constatées",
         Verdict.Suspect => "Suspect",
         Verdict.Watch => "À surveiller",
+        // Processeur : le cumul ne remplace pas un passage complet. On décrit ce qui a été observé, sans promettre la santé de la pièce.
+        Verdict.Clean when Key == "cpu" => Cpu?.Deep != null ? "Profil approfondi réussi" : "Aucune erreur trouvée",
         Verdict.Clean => Proven ? "Sain d'après les tests" : "Aucune erreur trouvée",
         _ => Observed != "" ? Observed : !Live && Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
     };
@@ -217,7 +221,9 @@ public sealed class Diagnosis
             else if (r.Status == TestStatus.AppCrash)
                 own.Evidence.Add(new(0, $"L'application s'est arrêtée pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} », sans redémarrage de Windows. Cela ne désigne aucun composant. Refaites le même test : un nouvel arrêt à la même étape est à signaler", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
             // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
-            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && Earned(r) > 0) passes.Add(r);
+            // Processeur : une charge soutenue ou un protocole incomplet ne vaut aucune minute, quoi que dise le fichier.
+            bool partial = r.Key == "cpu" && r.Cpu is { Complete: false } or { Mode: "all" };
+            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && !partial && Earned(r) > 0) passes.Add(r);
         }
         var ramErrors = results.Where(r => r.Id == "ram" && Counts(ram, r.Start) && Counts(cpu, r.Start)).SelectMany(r => r.Errors.Select(e => (r.Start, e))).Where(x => x.e.Key == "ram" && x.e.Core >= 0).ToList();
         // Un seul lecteur : il ne désigne le processeur que si les erreurs sont variées (plusieurs endroits, plusieurs motifs).
@@ -422,6 +428,12 @@ public sealed class Diagnosis
         }
         // Système graphique : ses signes ne désignent aucune carte. Seuls les tests de toutes les cartes présentes les atténuent, et jamais plus que la moins testée.
         var legacy = passes.Where(p => p.Key == "gpu").ToList();
+        // Processeur : cumul, plus longue session et couverture, calculés sur les seuls tests qui suivent le dernier incident pertinent.
+        DateTime? cpuFrom = new[] { cpu.Evidence.Where(e => e.Weight > 0).Select(e => e.Last).Max(), cpu.Since }.Max();
+        cpu.Cpu = CpuCoverage.Of(passes.Where(p => p.Key == "cpu" && After(p, cpuFrom ?? DateTime.MinValue)).OrderBy(p => p.Start).ToList(), Earned, cpuFrom,
+            results.Count >= Store.Kept && results.Min(r => r.Start) > (cpuFrom ?? DateTime.MinValue));
+        if (!live && cpu is { Verdict: Verdict.Clean, Proven: true, Cpu: not null and { Deep: null } })
+            cpu.Next = "Le repère de 60 min cumulées est atteint, sans passage complet de 60 min dont la couverture soit connue. Seul le profil approfondi enchaîne toutes ses phases sur cette durée.";
         var testable = cardReports.Where(c => usable.Any(u => u.Key == c.Key)).ToList();
         double CardMinutes(ComponentReport c, DateTime since) => c.Key.StartsWith("gpu:n", StringComparison.Ordinal)
             ? passes.Where(p => p.Key == c.Key && After(p, since)).Select(Earned).DefaultIfEmpty(0).Max() / 60
@@ -492,7 +504,7 @@ public sealed class Diagnosis
             : watch > 0 ? $"{Plural(watch, "composant")} à surveiller, aucun suspect"
             : reset is { } start && order.Any(c => c.Verdict == Verdict.Untested) ? $"Depuis la réinitialisation du {start:dd/MM/yyyy à HH:mm} : aucun nouveau signe, composants à tester"
             : order.Any(c => c.Verdict == Verdict.Untested) ? "Aucun signe d'instabilité pour l'instant, il reste des composants à tester"
-            : order.Where(c => c != soft).All(c => c.Proven) ? "Tous les composants sont sains d'après les tests"
+            : order.Where(c => c != soft).All(c => c.Proven) ? "Aucune erreur trouvée, repères de durée atteints pour tous les composants"
             : "Aucune erreur trouvée";
         return d;
     }
@@ -559,7 +571,7 @@ public sealed class Diagnosis
 
         if (max > 0 && missing > 0) c.Next = Later($"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.");
         else if (max > 0 && c.Evidence.Any(e => e.Effective > 0 && e.Weight >= 10)) c.Next = "Ce composant a déjà produit des erreurs : il reste à surveiller tant qu'il n'est pas réparé ou remplacé.";
-        else if (c.Verdict == Verdict.Clean && !c.Proven && need is { } m) c.Next = $"Encore {Math.Ceiling(m.Clear - total):F0} min de tests réussis pour le considérer comme sain.";
+        else if (c.Verdict == Verdict.Clean && !c.Proven && need is { } m) c.Next = $"Encore {Math.Ceiling(m.Clear - total):F0} min de tests réussis pour {(c.Key == "cpu" ? $"atteindre le repère de {m.Clear:F0} min cumulées" : "le considérer comme sain")}.";
     }
 
     static void AnalyseBugChecks(List<BugCheck> everything, SystemInfo sys, ComponentReport cpu, ComponentReport ram, ComponentReport gpu, ComponentReport soft, ComponentReport platform,

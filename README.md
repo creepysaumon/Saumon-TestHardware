@@ -264,7 +264,7 @@ Le meilleur constat possible est « Aucune anomalie observée sur les chemins te
 
 Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le lèvent ; un nouvel incident remet le compteur à zéro.
 
-| Composant | Soupçon atténué | Sain d'après les tests |
+| Composant | Soupçon atténué | Repère de durée atteint |
 |---|---|---|
 | Processeur | 12 min | 60 min |
 | Mémoire vive | 12 min | 90 min |
@@ -273,6 +273,8 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 | Alimentation, carte mère | 6 min | 30 min |
 
 - Les durées se cumulent. Un test arrêté en route, même une seconde avant la fin, ne compte pas.
+- **Processeur** : la fiche et le rapport donnent séparément le cumul validé, la plus longue session complète et ce qui a été couvert (phases, cœurs, calculs) depuis le dernier incident. Trente tests de 2 min atteignent le repère de 60 min cumulées, mais seul un passage complet de 60 min donne « Profil approfondi réussi ».
+- « Non testé » : aucun test ne l'a vérifié. « Non pris en charge » : ce processeur n'a pas ce jeu d'instructions. « Historique incomplet » : un test d'une ancienne version, ou trop ancien pour être gardé, ne permet pas de le savoir.
 - Le test « Alimentation » ne compte que pour l'alimentation, même s'il fait travailler le processeur.
 - Les cartes graphiques se comptent chacune à part ; le « système graphique » (signes de Windows qui ne désignent aucune carte) ne s'atténue jamais plus que la carte la moins testée ; les tests de la version 0.1.1, sans carte précise, ne comptent que pour lui. Une carte sans UUID matériel a une identité non garantie : ses sessions ne se cumulent pas.
 - Une erreur constatée en test ne s'efface jamais entièrement : le composant reste à surveiller jusqu'à sa réparation.

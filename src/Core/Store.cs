@@ -121,8 +121,10 @@ public static class Store
             catch (Exception e) when (Expected(e)) { return $"l'ancien historique illisible n'a pas pu être mis de côté ({e.Message})"; }
             _unread = null;
         }
-        return WriteThrough(ResultsFile, r.TakeLast(200).ToList());
+        return WriteThrough(ResultsFile, r.TakeLast(Kept).ToList());
     }
+    /// Nombre de tests gardés : au-delà, les plus anciens sont oubliés.
+    public const int Kept = 200;
     public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
     public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
     /// Date de la dernière réparation déclarée, par composant.
