@@ -185,6 +185,7 @@ Le SSD n'est sollicité que sur un disque pour lequel vous avez choisi le test s
 Le temps « réellement ensemble » ne compte que lorsque chaque chemin a terminé du travail : un processus qui compile encore ne compte pas.
 Une donnée fausse, une alerte critique, un support disparu, un incident matériel noté par Windows ou une référence de calcul invalide arrêtent les phases suivantes : retour au repos, aucun processus laissé derrière.
 Pendant le parcours, l'application relève aussi la vitesse des liaisons sous charge et les périphériques USB, réseau ou audio disparus ou passés en erreur. Une erreur PCI Express corrigée empêche le meilleur constat ; répétée sous charge, elle renforce la piste sans désigner de composant.
+Un processus de test qui s'arrête sans qu'on le lui demande, même une fraction de seconde avant la fin d'une phase, ou qui se termine avec un code anormal, empêche tout constat favorable. Le rapport donne alors son code de sortie. Cela seul ne prouve aucune panne de composant. Un processus qui ne répond pas à la demande d'arrêt est fermé de force et signalé comme tel.
 Après un arrêt du PC ou de l'application, la réouverture donne la dernière étape et celles qui étaient vraiment finies. Aucune écriture n'est reprise.
 Le meilleur constat possible est « Aucune anomalie observée sur les chemins testés ». Aucun composant ne reçoit de crédit de ce parcours.
 
@@ -302,7 +303,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.

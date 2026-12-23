@@ -173,6 +173,9 @@ public sealed class BoardSummary
     public List<string> Hypotheses { get; set; } = [];
     public string Halt { get; set; } = "";
     public bool Stopped { get; set; }
+    /// Fins de processus autres qu'une réponse normale à une demande d'arrêt : refus, plantage, fin spontanée, arrêt forcé, bilan manquant.
+    public List<BoardExit> Exits { get; set; } = [];
+    [JsonIgnore] public List<string> CrashLogs { get; set; } = [];
     public int Orphans { get; set; }
     public bool Simulated { get; set; }
     public bool Complete { get; set; }

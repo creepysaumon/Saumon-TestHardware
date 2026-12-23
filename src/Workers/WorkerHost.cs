@@ -38,7 +38,13 @@ public sealed class Msg
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
     public static Msg? Parse(string line)
     {
-        try { return line.StartsWith('{') ? JsonSerializer.Deserialize<Msg>(line, Opt) : null; }
+        try
+        {
+            if (!line.StartsWith('{') || JsonSerializer.Deserialize<Msg>(line, Opt) is not { } m) return null;
+            // Un texte nul dans un message abîmé ne doit pas faire tomber l'application qui le lit.
+            m.T ??= ""; m.Text ??= ""; m.State ??= ""; m.Component ??= "";
+            return m;
+        }
         catch (JsonException) { return null; }
     }
 }

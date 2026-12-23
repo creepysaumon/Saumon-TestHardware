@@ -23,6 +23,29 @@ public sealed class FakeSpec
     public long? CrashAfter { get; set; }
     /// Bilan falsifié : « sans envoi » (compteur absent) ou « double » (deux bilans).
     public string Lie { get; set; } = "";
+    /// Comportement scénarisé, à la place du test disque : processus de charge fictif, sans aucun calcul.
+    public FakeScript? Script { get; set; }
+}
+
+/// Vie d'un processus de charge fictif. Les heures sont absolues : elles visent un instant précis d'une phase du coordinateur.
+public sealed class FakeScript
+{
+    /// Temps de préparation avant le premier travail, en secondes.
+    public double Compile { get; set; } = 0.1;
+    public DateTime? ExitAt { get; set; }
+    /// Code de sortie de cette fin spontanée.
+    public int Code { get; set; } = unchecked((int)0xC0000005);
+    /// Ce qui suit la demande d'arrêt : disparition brutale, attente, silence, dernier message d'erreur, ou aucune réponse.
+    public bool CrashOnStop { get; set; }
+    public double StopDelay { get; set; }
+    public bool Mute { get; set; }
+    public bool LateError { get; set; }
+    public bool IgnoreStop { get; set; }
+    /// Ferme sa sortie à cette heure et continue de tourner.
+    public DateTime? CutAt { get; set; }
+    /// Lignes envoyées telles quelles au démarrage.
+    public string Raw { get; set; } = "";
+    public string StdErr { get; set; } = "";
 }
 
 /// Processus de test factice : vrais arguments, vrai protocole, vrai moteur de test, mais support simulé. Aucun lecteur n'est ouvert.
@@ -33,9 +56,47 @@ public static class FakeWorker
     {
         Native.SetErrorMode(0x8003);
         var spec = JsonSerializer.Deserialize<FakeSpec>(File.ReadAllText(file))!;
-        using var o = Console.OpenStandardOutput();
+        var o = Console.OpenStandardOutput();
+        if (spec.Script is { } script) return Play(script, kind, o);
         int code = Disk(spec, args, o, listen: true).Code;
         return kind == "disk" ? code : 3;
+    }
+
+    static int Play(FakeScript s, string kind, Stream o)
+    {
+        bool stop = false, paused = kind == "disk";
+        object gate = new();
+        var input = new Thread(() =>
+        {
+            while (Console.In.ReadLine() is { } line) { if (line == "stop") break; if (line == "read") paused = false; else if (line == "rest") paused = true; }
+            Volatile.Write(ref stop, true);
+        }) { IsBackground = true };
+        input.Start();
+        void Send(string line)
+        {
+            lock (gate) try { o.Write(Encoding.UTF8.GetBytes(line + "\n")); o.Flush(); } catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+        }
+        if (s.Raw != "") Send(s.Raw);
+        if (s.StdErr != "") { Console.Error.WriteLine(s.StdErr); Console.Error.Flush(); }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long beat = 0;
+        bool ready = false;
+        while (!Volatile.Read(ref stop) || s.IgnoreStop)
+        {
+            if (DateTime.UtcNow >= s.ExitAt) return s.Code;
+            if (DateTime.UtcNow >= s.CutAt) { s.CutAt = null; lock (gate) { o.Dispose(); Native.CloseStandardOutput(); } }
+            if (sw.Elapsed.TotalSeconds >= s.Compile)
+            {
+                if (!ready) { ready = true; Send(new Msg { T = "step", Text = kind == "disk" ? "T:\\ jeu de données prêt" : "travail factice" }.ToJson()); }
+                if (!paused) Send(new Msg { T = "progress", Beat = ++beat }.ToJson());
+            }
+            Thread.Sleep(20);
+        }
+        if (s.CrashOnStop) return unchecked((int)0xC0000005);
+        Thread.Sleep((int)(s.StopDelay * 1000));
+        if (s.LateError) { Send(new Msg { T = "error", Component = kind, Text = "dernier écart", Fault = new CpuFault() }.ToJson()); Send(new Msg { T = "done", P = 1 }.ToJson()); return 2; }
+        if (!s.Mute) Send(new Msg { T = "done" }.ToJson());
+        return 0;
     }
 
     /// Vrai test disque sur le support simulé. listen : arrêt demandé par l'entrée standard, comme un vrai processus.

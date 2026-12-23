@@ -19,17 +19,33 @@ public interface IBoardWorker
     bool Ready { get; }
     /// Arrêté, et tous ses messages lus.
     bool Exited { get; }
+    /// Code de sortie, connu seulement après l'arrêt.
+    int? ExitCode { get; }
+    /// Le processus a envoyé son bilan ou son refus : sans cela, une fin « propre » ne dit pas ce qui a été vérifié.
+    bool Reported { get; }
+    /// Ses messages n'ont pas pu être lus jusqu'au bout ; vide si tout va bien.
+    string Broken => "";
+    /// Dernières lignes de sa sortie d'erreur, seule trace d'un plantage.
+    string CrashLog => "";
+    int Pid => 0;
     IReadOnlyList<Msg> Errors { get; }
     void Send(string line);
     void Kill();
 }
 
-public interface IBoardLauncher
+/// Fin d'un processus, vue par le coordinateur. Kind : l'une des constantes de BoardCampaign.
+public sealed record BoardExit(string Path, string Phase, double At, string Kind, int? Code, string Why = "");
+
+/// Transition notée pour la chronologie : lancement, demande d'arrêt et sa cause, fin.
+public sealed record BoardStep(string What, string Path, int Pid = 0, string Mode = "", string Why = "", int? Code = null);
+
+public interface IBoardLauncher : IDisposable
 {
     IBoardWorker Start(string kind, string args, int seconds);
     /// Bilan final du processus disque, et nombre de bilans reçus : un seul est recevable.
     DiskSummary? DiskDone => null;
     int DiskFinals => 0;
+    void IDisposable.Dispose() { }
 }
 
 public interface IBoardClock
@@ -40,6 +56,9 @@ public interface IBoardClock
 }
 
 /// Coordinateur du parcours carte mère : un seul processus disque garde le jeu de données, les autres chemins sont lancés phase par phase.
+/// Contrat de sortie, le même pour toutes les phases : un processus de charge ne s'arrête jamais de lui-même avant qu'on le lui demande, sauf refus motivé (code 3).
+/// Après la demande, 0, 2 et 3 sont normaux : son propre profil peut rester inachevé. Tout autre code est un plantage, où qu'il tombe dans la phase.
+/// Une coupure de processus ne prouve aucune panne de composant : elle empêche seulement un constat favorable.
 /// Arrêt des phases dépendantes sur intégrité perdue, alerte critique, disparition ou référence de l'hôte invalide ; jamais de charge plus forte ensuite.
 public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
 {
@@ -66,6 +85,19 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     /// Messages d'erreur reçus, avec le chemin qui les a émis.
     public List<(string Path, Msg Msg)> Errors { get; } = [];
 
+    /// Transitions, pour la chronologie locale.
+    public Action<BoardStep> Trace { get; init; } = _ => { };
+    /// Délai laissé à un processus pour s'arrêter de lui-même avant l'arrêt forcé.
+    public double Grace { get; init; } = 5;
+    public const string Requested = "arrêt demandé", Refused = "refus", Forced = "arrêt forcé", Crashed = "plantage", Early = "fin spontanée", Silent = "fin sans bilan";
+
+    /// Fins déjà classées : la première observation d'un processus n'est jamais remplacée.
+    readonly Dictionary<IBoardWorker, BoardExit> _ends = new(ReferenceEqualityComparer.Instance);
+    readonly HashSet<IBoardWorker> _asked = new(ReferenceEqualityComparer.Instance), _killed = new(ReferenceEqualityComparer.Instance);
+    /// Chemins mis en défaut par la seule fin de leur processus, sans écart de calcul.
+    readonly HashSet<string> _cut = [];
+    string _phase = "";
+    double _t0;
     IBoardWorker? _disk;
     /// Raison pour laquelle le SSD n'est plus exercé ; null tant qu'il l'est.
     string? _diskWhy;
@@ -79,7 +111,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         try
         {
             halt = Prepare(phases, s);
-            t0 = clock.Now;
+            t0 = _t0 = clock.Now;
             s.StartAt = Today();
             foreach (var ph in phases)
             {
@@ -92,23 +124,23 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 {
                     // Reprise séparée des seuls chemins encore sains : un chemin en défaut n'est jamais relancé.
                     foreach (var p in ph.Paths.Where(p => _faulty.Contains(p) || p == "disk" && _diskWhy != null))
-                        r.Detail = Join(r.Detail, _faulty.Contains(p) ? $"sans le chemin {Name(p)}, en défaut" : $"sans le SSD : {_diskWhy}");
+                        r.Detail = Join(r.Detail, p == "disk" && _diskWhy != null ? $"sans le SSD : {_diskWhy}" : $"sans le chemin {Name(p)}, en défaut");
                     r.Paths = ph.Paths.Where(p => !_faulty.Contains(p) && !(p == "disk" && _diskWhy != null)).ToArray();
                     if (ph.Paths.Length > 0 && r.Paths.Length == 0) { r.State = $"non lancée : {r.Detail}"; continue; }
                 }
                 else
                 {
-                    if (ph.Paths.FirstOrDefault(_faulty.Contains) is { } bad) { r.State = $"non lancée : chemin {Name(bad)} en défaut, pas de charge plus forte"; continue; }
+                    if (ph.Paths.FirstOrDefault(p => p != "disk" && _faulty.Contains(p)) is { } bad) { r.State = $"non lancée : chemin {Name(bad)} en défaut, pas de charge plus forte"; continue; }
                     if (ph.Paths.Contains("disk") && _diskWhy != null) { r.State = $"contrôle de stockage non exécuté : {_diskWhy}"; continue; }
                 }
-                Entering(ph.Name);
+                Entering(_phase = ph.Name);
                 halt = RunPhase(ph, r, t0, s);
                 Finished(r);
             }
             if (halt != null)
             {
                 // Retour au repos, sans charge, avant de rendre la main.
-                StopAll();
+                StopAll($"arrêt de sécurité : {halt}");
                 double until = clock.Now + Math.Min(10, phases.LastOrDefault()?.Seconds ?? 10);
                 while (clock.Now < until && !clock.Stop) clock.Sleep(Tick);
                 s.Halt = halt;
@@ -116,17 +148,18 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         }
         finally
         {
-            StopAll();
-            double grace = clock.Now + 5;
-            while (Started.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
-            foreach (var w in Started.Where(w => !w.Exited)) w.Kill();
+            StopAll(s.Stopped ? "demande de l'utilisateur" : "fin du parcours");
             // Windows met un instant à terminer un processus arrêté de force : ce n'est pas un orphelin.
-            grace = clock.Now + 5;
+            double grace = clock.Now + 5;
             while (Started.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
             s.Orphans = Started.Count(w => !w.Exited);
             int before = Errors.Count;
             Collect();
             foreach (var (path, m) in Errors.Skip(before)) if (Severe(m) != null) _faulty.Add(path);
+            // Fins que nulle phase n'a encore dites : le plus souvent celle du processus du SSD, gardé jusqu'au bout.
+            foreach (var w in Started.Where(w => w.Exited)) if (Judge(w) is { } odd) { s.Limits.Add(odd); _unclear = true; }
+            s.Exits = _ends.Values.Where(e => e.Kind != Requested).OrderBy(e => e.At).ToList();
+            s.CrashLogs = Started.Where(w => _ends.GetValueOrDefault(w)?.Kind == Crashed && w.CrashLog.Trim() != "").Select(w => GpuText.Clean(w.CrashLog, 2000)).ToList();
             s.Actual = clock.Now - t0;
         }
         Conclude(s);
@@ -139,10 +172,11 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     string? Prepare(IReadOnlyList<BoardPhase> phases, BoardSummary s)
     {
         if (DiskArgs == null || !phases.Any(p => p.Excluded == "" && p.Paths.Contains("disk"))) return null;
-        Entering(Preparation);
+        Entering(_phase = Preparation);
+        _t0 = clock.Now;
         double from = clock.Now;
         var disk = _disk = launcher.Start("disk", DiskArgs, (int)(s.Planned + PrepareSeconds + 120));
-        Track("disk", disk);
+        Track("disk", disk, "mode=serve");
         int seen = Errors.Count;
         string? halt = null, why = null;
         while (!disk.Ready)
@@ -150,7 +184,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             if (clock.Stop) { s.Stopped = true; why = "arrêt demandé pendant la préparation"; break; }
             bool gone = disk.Exited; // relevé avant les messages : la dernière erreur n'est jamais perdue
             if ((halt = Serious(ref seen) ?? Watch()) != null) break;
-            if (gone) { why = disk.Refusal ?? "le fichier temporaire n'a pas pu être préparé"; break; }
+            if (gone) { string? odd = Judge(disk); why = disk.Refusal ?? odd ?? "le fichier temporaire n'a pas pu être préparé"; break; }
             if (clock.Now - from >= PrepareSeconds) { why = $"préparation du fichier temporaire non terminée en {PrepareSeconds:0} s, l'essai du SSD n'est pas lancé"; break; }
             clock.Sleep(Tick);
         }
@@ -158,7 +192,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         s.Preparation = halt != null ? $"arrêtée : {halt}" : why ?? "terminée";
         if (halt == null && why == null) return null;
         _diskWhy = why ?? halt;
-        Retire([disk]);
+        Retire([disk], s.Stopped ? "demande de l'utilisateur" : $"préparation abandonnée : {_diskWhy}");
         return halt;
     }
 
@@ -190,7 +224,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 foreach (var (kind, args) in BoardPlan.Workers(p, CpuCores, GpuDevice))
                 {
                     running[p] = launcher.Start(kind, args, ph.Seconds + 30);
-                    Track(p, running[p]);
+                    Track(p, running[p], args.Split(' ')[0]);
                 }
             // Rien de ce qui a été fait avant cet allumage n'est compté dans la phase.
             if (running.TryGetValue(p, out var w)) { var pulse = _pulse[w]; (pulse.Beats, pulse.Reads, pulse.WorkedAt, pulse.AwakeAt) = (w.Beats, w.Reads, double.NegativeInfinity, clock.Now); }
@@ -200,7 +234,17 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         {
             if (!running.Remove(p, out var w)) return;
             Observe(w, clock.Now, meters[p]);
-            if (p == "disk") w.Send("rest"); else Retire([w]);
+            string? odd = null;
+            if (p != "disk") { Retire([w], s.Stopped ? "demande de l'utilisateur" : final || alt && clock.Now < end ? "fin de la tranche" : "fin de la phase"); odd = Judge(w); }
+            else if (w.Exited) LostDisk();
+            else w.Send("rest");
+            if (odd != null) r.Detail = Join(r.Detail, odd);
+        }
+        void LostDisk()
+        {
+            if (_diskWhy != null) return;
+            _diskWhy = "processus de stockage arrêté : jeu de données invalidé, il n'est pas recréé" + (Judge(_disk!) is { } odd ? $" ({odd})" : "");
+            if (paths.Contains("disk")) r.Detail = Join(r.Detail, _diskWhy);
         }
         void Drop(string p) { running.Remove(p); lit.Remove(p); dropped.Add(p); }
         void Sync()
@@ -232,9 +276,9 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             if (diskGone && _diskWhy == null)
             {
                 // Même au repos : le jeu de données est perdu avec son processus.
-                _diskWhy = "processus de stockage arrêté : jeu de données invalidé, il n'est pas recréé";
+                LostDisk();
                 if (_disk!.Errors.Any(e => e.DiskFault?.Kind == DiskFault.Removed || e.Kind == DiskFault.Removed)) { halt = "le support de stockage a disparu"; break; }
-                if (paths.Contains("disk")) { r.Detail = Join(r.Detail, _diskWhy); Drop("disk"); }
+                if (paths.Contains("disk")) Drop("disk");
             }
             foreach (var (p, w) in running.Where(kv => kv.Key != "disk" || _diskWhy == null).ToList())
             {
@@ -242,15 +286,15 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 {
                     if (p == "disk") continue;
                     Drop(p);
-                    if (w.Refusal is { } refusal) r.Detail = Join(r.Detail, $"chemin {Name(p)} non exercé : {refusal}");
-                    else if (now < end - 1) { _faulty.Add(p); r.Detail = Join(r.Detail, $"chemin {Name(p)} arrêté avant la fin de la phase"); }
+                    r.Detail = Join(r.Detail, Judge(w)!);
                 }
                 else if (Stalled(w, now))
                 {
-                    w.Kill();
+                    string why = $"chemin {Name(p)} figé plus de {StallSeconds:0} s, processus arrêté";
+                    Stop(w, why);
+                    _ends[w] = new(p, _phase, now - t0, Forced, null, why);
                     Drop(p);
                     _faulty.Add(p);
-                    string why = $"chemin {Name(p)} figé plus de {StallSeconds:0} s, processus arrêté";
                     if (p == "disk") _diskWhy = why;
                     r.Detail = Join(r.Detail, why);
                 }
@@ -303,8 +347,9 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     sealed class Pulse { public required string Path; public long Beats; public (long Bytes, double Seconds) Reads; public double WorkedAt, AwakeAt; public int Errors; }
     readonly Dictionary<IBoardWorker, Pulse> _pulse = new(ReferenceEqualityComparer.Instance);
 
-    void Track(string path, IBoardWorker w)
+    void Track(string path, IBoardWorker w, string mode)
     {
+        Trace(new("lancé", path, w.Pid, mode));
         Started.Add(w);
         _pulse[w] = new Pulse { Path = path, WorkedAt = double.NegativeInfinity, AwakeAt = clock.Now };
     }
@@ -348,7 +393,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     bool Active(Dictionary<string, IBoardWorker> running, string p, double now) =>
         running.GetValueOrDefault(p) is { Exited: false } w && now - _pulse[w].WorkedAt < 5;
 
-    static string Join(string a, string b) => a == "" ? b : $"{a} ; {b}";
+    static string Join(string a, string b) => a == "" ? b : a.Contains(b) ? a : $"{a} ; {b}";
 
     /// Raison d'arrêter les phases dépendantes, ou null. Une injection volontaire ou un simple ralentissement n'arrêtent rien.
     static string? Severe(Msg m)
@@ -362,15 +407,51 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         return null;
     }
 
-    void StopAll() => Retire(Started.Where(w => !w.Exited).ToList());
+    void StopAll(string cause) => Retire(Started.Where(w => !w.Exited).ToList(), cause);
 
     /// Arrêt propre demandé, puis arrêt forcé après 5 s : un calcul de carte graphique interrompu brutalement peut faire redémarrer le pilote.
-    void Retire(IReadOnlyCollection<IBoardWorker> ws)
+    /// Un processus déjà arrêté ne reçoit pas de demande : sa fin reste spontanée.
+    void Retire(IReadOnlyCollection<IBoardWorker> ws, string cause)
     {
-        foreach (var w in ws) w.Send("stop");
-        double grace = clock.Now + 5;
+        foreach (var w in ws.Where(w => !w.Exited))
+        {
+            if (_asked.Add(w)) Trace(new(Requested, _pulse[w].Path, w.Pid, Why: cause));
+            w.Send("stop");
+        }
+        double grace = clock.Now + Grace;
         while (ws.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
-        foreach (var w in ws.Where(w => !w.Exited)) w.Kill();
+        foreach (var w in ws.Where(w => !w.Exited)) Stop(w, $"pas de réponse à la demande d'arrêt en {Grace:0} s");
+    }
+
+    /// Arrêt forcé par le coordinateur : jamais confondu avec un plantage, même si Windows met un instant à le terminer.
+    void Stop(IBoardWorker w, string why)
+    {
+        if (_killed.Add(w)) Trace(new(Forced, _pulse[w].Path, w.Pid, Why: why));
+        w.Kill();
+    }
+
+    /// Un bilan partiel, un arrêt forcé ou une fin sans bilan : rien n'est prouvé, mais le parcours n'est plus complet.
+    bool _unclear;
+
+    /// Classe la fin d'un processus, une seule fois. Renvoie ce qu'il faut en dire, ou null si elle était attendue ou déjà dite.
+    string? Judge(IBoardWorker w)
+    {
+        if (_ends.ContainsKey(w)) return null;
+        string p = _pulse[w].Path, name = $"processus « {Name(p)} »";
+        int? code = w.Exited ? w.ExitCode : null;
+        bool known = code is null or 0 or 2 or 3, asked = _asked.Contains(w);
+        var (kind, say) = _killed.Contains(w) ? (Forced, $"{name} arrêté de force : il n'a pas répondu à la demande d'arrêt en {Grace:0} s, son bilan manque")
+            : !known ? (Crashed, $"{name} arrêté brutalement (code {(uint)code!.Value:X8}){(asked ? " pendant son arrêt" : "")}")
+            : w.Refusal is { } refusal && (!asked || w.Beats == 0) ? (Refused, $"chemin {Name(p)} non exercé : {refusal}")
+            : !asked ? (Early, $"chemin {Name(p)} arrêté avant la fin de la phase, sans que ce soit demandé (code {code?.ToString() ?? "inconnu"})")
+            : w.Broken != "" ? (Silent, $"{name} : messages illisibles jusqu'au bout ({w.Broken}), couverture partielle")
+            : !w.Reported ? (Silent, $"{name} terminé sans envoyer son bilan, couverture partielle")
+            : code == 2 && w.Errors.Count == 0 ? (Silent, $"{name} : des erreurs sont annoncées, mais leur détail n'est pas arrivé")
+            : (Requested, (string?)null);
+        if (kind is Crashed or Early) { _faulty.Add(p); _cut.Add(p); }
+        _ends[w] = new(p, _phase, clock.Now - _t0, kind, code, say ?? "");
+        Trace(new(kind == Requested ? "terminé" : kind, p, w.Pid, Why: say ?? "", Code: code));
+        return say;
     }
 
     void Conclude(BoardSummary s)
@@ -383,7 +464,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
             double active = mine.Sum(p => p.Overlap);
             var excluded = mine.FirstOrDefault(p => p.State.StartsWith("exclue", StringComparison.Ordinal) || p.State.StartsWith("contrôle de stockage", StringComparison.Ordinal));
             s.Paths.Add(mine.Count == 0 ? new(label, "non exercé")
-                : _faulty.Contains(path) || path == "cpu" && _faulty.Contains("ram") ? new(label, "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
+                : _faulty.Contains(path) || path == "cpu" && _faulty.Contains("ram") ? new(label, Cut(path) || path == "cpu" && !_faulty.Contains("cpu") && Cut("ram") ? "processus arrêté anormalement" : "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
                 // La raison d'une exclusion appartient au chemin qui manque : ici, seulement le nom de la phase non faite.
                 : active > 0 ? new(label, $"exercé, {Diagnosis.Duration((int)active)} de charge effective", excluded != null ? $"sans la phase « {excluded.Name} »" : "")
                 : new(label, "non exercé", excluded?.State ?? mine.Select(p => p.Detail).FirstOrDefault(d => d != "") ?? "aucune phase menée à terme"));
@@ -393,14 +474,18 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         Compare(s, "Le SSD relit", "la charge de la carte graphique", Rate("ssd", false), Rate("gpu+ssd", false), Rate("final", false));
         Compare(s, "La carte graphique échange avec l'ordinateur", "les relectures du SSD", Rate("gpu", true), Rate("gpu+ssd", true), Rate("final", true));
         s.Anomaly = _faulty.Count > 0 || s.Halt != "";
-        s.Complete = s.Halt == "" && !s.Stopped && s.Orphans == 0 && load.Where(p => !p.State.StartsWith("exclue", StringComparison.Ordinal)).All(p => p.State == "terminée") && load.Any(p => p.State == "terminée");
+        s.Complete = s.Halt == "" && !s.Stopped && !_unclear && _faulty.Count == 0 && s.Orphans == 0 && load.Where(p => !p.State.StartsWith("exclue", StringComparison.Ordinal)).All(p => p.State == "terminée") && load.Any(p => p.State == "terminée");
         s.Verdict = s.Halt != "" ? $"Parcours arrêté par sécurité : {s.Halt}. Les phases suivantes n'ont pas été lancées. {Unlocated}"
             : s.Stopped ? "Parcours interrompu à votre demande : couverture partielle, rien n'est conclu"
+            : _faulty.Count > 0 && _faulty.All(Cut) ? $"Processus de test arrêté anormalement : {string.Join(", ", _faulty.Select(Name))}. {Unlocated} : cela seul ne prouve aucune panne de composant"
             : _faulty.Count > 0 ? $"Anomalie observée sur : {string.Join(", ", _faulty.Select(Name))}. {Unlocated} : voir les hypothèses à vérifier"
             : s.Complete ? BoardSummary.Best
             : BoardSummary.Partial;
         if (s.Orphans > 0) s.Limits.Add($"{s.Orphans} processus de test encore présent(s) après l'arrêt");
     }
+
+    /// Chemin en défaut par la seule fin de son processus : aucun écart vérifié n'est venu de lui.
+    bool Cut(string path) => _cut.Contains(path) && !Errors.Any(e => e.Path == path && Severe(e.Msg) != null);
 
     public const string Unlocated = "Cause non localisée";
 

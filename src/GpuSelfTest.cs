@@ -444,6 +444,14 @@ static class GpuSelfTest
         var link = Go(card, clock, 20, link: true);
         Check("Mode link : transferts vérifiés et calcul dans la même charge, sans crédit", link.S is { Mode: "link", Credit: 0, Complete: true, TransferBytes: > 0, RoundTrips: > 0, Faults: 0 } && link.S.Memory.PeakBytes == 0
             && link.S.Phases.Select(p => p.Name).SequenceEqual([GpuPlan.PhaseName(GpuPhase.Calibrate), GpuPlan.PhaseName(GpuPhase.Link)]));
+        // Fin de phase du parcours : les deux charges, arrêtées en plein travail, tiennent le même contrat (bilan envoyé, code normal, mémoire rendue).
+        foreach (bool viaLink in new[] { false, true })
+            foreach (double cutAt in new[] { 0.5, 3, 7.3, 19.9 })
+            {
+                (card, clock) = Make(8);
+                var cut = Go(card, clock, 50, burn: !viaLink, link: viaLink, stopAt: cutAt);
+                Check($"Mode {(viaLink ? "link" : "burn")} arrêté après {cutAt} s : code normal, aucun écart inventé, aucune ressource oubliée", cut is { Code: 0 or 3, S.Faults: 0, Card.Live: 0 } && cut.LiveAfter == SimCard.BaseObjects);
+            }
         (card, clock) = Make(8);
         var linkBad = Go(card, clock, 20, o: Opt(inject: ["transfer", "burn"]), link: true);
         Check("Mode link : erreurs volontaires de transfert et de calcul retrouvées", linkBad.S.Faults >= 2 && !linkBad.S.Missing.Any(m => m.Contains("non exécutée") || m.Contains("non détectée")));

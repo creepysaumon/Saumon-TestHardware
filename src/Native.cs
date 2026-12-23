@@ -159,6 +159,11 @@ public static unsafe partial class Native
     }
 
     /// \\?\Volume{…}\ monté sur la racine donnée, ou null.
+    /// Ferme la sortie standard de ce processus : le lecteur, à l'autre bout, voit la fin du flux.
+    public static void CloseStandardOutput() => CloseHandle(GetStdHandle(-11));
+    [DllImport("kernel32.dll")] static extern nint GetStdHandle(int which);
+    [DllImport("kernel32.dll")] static extern int CloseHandle(nint handle);
+
     public static string? VolumeGuid(string root)
     {
         char* b = stackalloc char[64];

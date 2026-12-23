@@ -86,6 +86,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 {
     /// Accès au système ; la recette le remplace par des supports, des journaux et des processus simulés.
     public RunnerHost Host { get; init; } = RunnerHost.Real;
+    /// Repère de l'essai en cours, et sa chronologie locale.
+    string _run = "";
+    Chronicle _log = new("");
+    /// Délai laissé à un processus de test pour répondre à la demande d'arrêt de l'utilisateur. Long : arrêter de force un calcul de carte graphique peut faire redémarrer son pilote.
+    public double StopSeconds { get; init; } = 30;
+
     /// Appelés depuis des fils d'arrière-plan.
     public event Action<TestDef, Msg>? Message;
     public event Action<TestResult>? Finished;
@@ -138,12 +144,26 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         {
             if (stop.IsCancellationRequested) break;
             _next = tests.Skip(i + 1).ToList();
-            var r = await RunOne(tests[i], stop, results);
+            _run = Guid.NewGuid().ToString("N")[..12];
+            _log = new Chronicle(_run);
+            _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
+            TestResult r;
+            bool broken = false;
+            try { r = await RunOne(tests[i], stop, results); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Défaut de l'application pendant un essai : dit et gardé, jamais imputé au composant, et la campagne ne continue pas à l'aveugle.
+                broken = true;
+                r = new TestResult { Id = tests[i].Id, Key = tests[i].Key, Title = tests[i].Title, Profile = tests[i].Profile, Planned = tests[i].Seconds, Start = DateTime.Now, Status = TestStatus.Skipped, Credit = 0,
+                    Notes = [$"Erreur interne de l'application ({e.GetType().Name}) : résultat non concluant, cela ne dit rien du composant"] };
+            }
+            _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
             results.Add(r);
             Store.SaveResults(results);
             Store.ClearRunning();
             Finished?.Invoke(r);
+            if (broken) { Halted?.Invoke($"Campagne arrêtée : erreur interne de l'application pendant « {r.Name} ». Les tests suivants n'ont pas été lancés."); break; }
             if (i + 1 < tests.Count && SafetyStop(r, tests.Skip(i + 1).ToList()) is { } why) { Halted?.Invoke(why); break; }
         }
     }
@@ -156,6 +176,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         string? cause = r.Status == TestStatus.Crashed ? "le processus de test s'est arrêté anormalement"
             : !injected && r.Errors.Any(e => e.Fault != null || e.Gpu != null) ? "un écart de calcul a été vérifié"
             : !injected && r.Status == TestStatus.Errors && r.Errors.Any(e => e.Kind != "stall") ? "des erreurs ont été trouvées"
+            : r.Board?.Exits.Any(e => e.Kind == BoardCampaign.Crashed) == true ? "un processus de test s'est arrêté brutalement"
             : r.Windows?.FirstOrDefault(e => e.Weight >= 2) is { } w ? $"Windows a signalé un incident pendant le test ({w.Text})"
             : null;
         if (cause == null) return null;
@@ -183,7 +204,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             if (why != null) return Blocked(res, test, why, before);
             test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
         }
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();
@@ -429,7 +450,16 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
     async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunningTest running, CancellationToken stop)
     {
-        using var p = Launch(Host, Arguments(test, kind, args), keepErrors: true);
+        Process p;
+        try { p = Launch(Host, Arguments(test, kind, args), keepErrors: true); }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            lock (res) res.Notes.Add($"Le processus de test n'a pas pu démarrer ({e.Message}). Ce n'est pas une panne du matériel");
+            return Outcome.Skipped;
+        }
+        using var owned = p;
+        int pid = p.Id;
+        _log.Add("lancé", kind, pid, args.Split(' ').FirstOrDefault(a => a.StartsWith("mode=", StringComparison.Ordinal)) ?? "");
         // Sortie d'erreur : seule trace d'un plantage du processus (les rapports d'erreur de Windows y sont désactivés). Les 4 derniers Kio sont gardés.
         var tail = new StringBuilder();
         var errTask = Task.Run(async () =>
@@ -438,16 +468,21 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             for (int n; (n = await p.StandardError.ReadAsync(buf, CancellationToken.None)) > 0;)
                 lock (tail) { tail.Append(buf, 0, n); if (tail.Length > 4096) tail.Remove(0, tail.Length - 4096); }
         });
-        bool killed = false, stalled = false;
-        using var reg = stop.Register(() => { try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
-        void Kill() { killed = true; try { p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { } }
+        bool killed = false, stalled = false, forced = false;
+        // Demande d'arrêt de l'utilisateur sans réponse : le processus est fermé, sans rien reprocher au composant.
+        using var late = new Timer(_ => { if (Alive()) { forced = true; _log.Add("arrêt forcé", kind, pid, why: $"pas de réponse à la demande d'arrêt en {StopSeconds:0} s"); End(); } });
+        using var reg = stop.Register(() => { _log.Add("arrêt demandé", kind, pid, why: "demande de l'utilisateur"); late.Change(TimeSpan.FromSeconds(StopSeconds), Timeout.InfiniteTimeSpan); try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
+        // Ces deux fonctions servent sur des fils de minuterie : un processus déjà rendu ne doit pas y lever d'exception, elle fermerait l'application.
+        bool Alive() { try { return !p.HasExited; } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; } }
+        void End() { try { p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { } }
+        void Kill(string why) { if (forced || !Alive()) return; killed = true; _log.Add("arrêt forcé", kind, pid, why: why); End(); }
         // Garde-fou : un test figé bien au-delà de sa durée est arrêté.
-        using var watchdog = new Timer(_ => Kill(), null, TimeSpan.FromSeconds(test.Seconds + 120), Timeout.InfiniteTimeSpan);
+        using var watchdog = new Timer(_ => Kill("durée largement dépassée"), null, TimeSpan.FromSeconds(test.Seconds + 120), Timeout.InfiniteTimeSpan);
         // Carte graphique : le minuteur peut avancer alors que le pilote ne rend plus la main. Seul le travail terminé compte.
         long lastBeat = 0;
         var beatSeen = Stopwatch.StartNew();
         // Processeur et mémoire ont leurs propres échéances et des repos voulus : ce garde-fou ne les concerne pas.
-        using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && lastBeat > 0 && beatSeen.Elapsed.TotalSeconds > StallSeconds && !p.HasExited) { stalled = true; Kill(); } }, null, 5000, 5000);
+        using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && lastBeat > 0 && beatSeen.Elapsed.TotalSeconds > StallSeconds && Alive()) { stalled = true; Kill("aucun travail terminé"); } }, null, 5000, 5000);
 
         string key = kind == "disk" ? test.Key : kind;
         string step = "";
@@ -492,6 +527,13 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         await p.WaitForExitAsync(CancellationToken.None);
         await errTask.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { }, TaskScheduler.Default);
         string crashLog; lock (tail) crashLog = tail.ToString();
+        _log.Add("terminé", kind, pid, code: p.ExitCode);
+        if (forced && !killed)
+        {
+            lock (res) res.Notes.Add($"Le processus de test n'a pas répondu à la demande d'arrêt en {StopSeconds:0} s : il a été fermé de force. Cela ne dit rien du composant");
+            if (kind == "disk") _diskFinals = 0;
+            return Outcome.Skipped;
+        }
 
         string gpuMode = args.Contains("mode=burn") ? "burn" : args.Contains("mode=link") ? "link" : "full";
         if (kind == "disk") _diskFinals = dones;

@@ -24,7 +24,7 @@ static partial class BoardSelfTest
 
     /// Script d'un processus : temps de compilation ou de préparation, cadence, gel, arrêt, erreurs datées (relatives au lancement).
     sealed record Script(double Compile = 1, double Rate = 4, double? FreezeAt = null, double? ExitAt = null, (double At, Msg Msg)[]? Errors = null, double SlowWithGpu = 1,
-        string? Refusal = null, bool IgnoresStop = false, double KillLag = 0, Msg? OnStop = null);
+        string? Refusal = null, bool IgnoresStop = false, double KillLag = 0, Msg? OnStop = null, int? Code = null, bool Mute = false, string Broken = "");
 
     sealed class SimWorker(SimClock clock, string kind, Script s, Func<bool> gpuBusy) : IBoardWorker
     {
@@ -41,6 +41,11 @@ static partial class BoardSelfTest
         public (long Bytes, double Seconds) Reads => (_read, _reading);
         public string? Refusal => Exited ? s.Refusal : null;
         public bool Exited => clock.Now >= _killedAt + s.KillLag || _stopped && !s.IgnoresStop || s.ExitAt is { } x && clock.Now >= _t0 + x;
+        /// Sans autre consigne : 0 après une demande d'arrêt, 3 après un refus, et un accès mémoire impossible pour une disparition spontanée.
+        public int? ExitCode => !Exited ? null : _killedAt != null ? -1 : s.Code ?? (_stopped && !Vanished ? 0 : s.Refusal != null ? 3 : unchecked((int)0xC0000005));
+        bool Vanished => s.ExitAt is { } x && clock.Now >= _t0 + x;
+        public bool Reported => Exited && !s.Mute && (s.Refusal != null || _stopped && _killedAt == null);
+        public string Broken => s.Broken;
         public IReadOnlyList<Msg> Errors => [.. (s.Errors ?? []).Where(e => clock.Now >= _t0 + e.At).Select(e => e.Msg), .. _stopped && s.OnStop != null ? new[] { s.OnStop } : []];
         public int Kills;
         public void Send(string line)
@@ -218,6 +223,7 @@ static partial class BoardSelfTest
         Topology(C);
         Regressions(C);
         Orchestration(C);
+        Exits(C);
         Evidence(C, disks);
         Privacy(C);
         Incidents(C, disks);

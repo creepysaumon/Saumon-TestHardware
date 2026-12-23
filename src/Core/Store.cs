@@ -70,6 +70,8 @@ public sealed class TestResult
 /// Ce qui tourne en ce moment. Écrit sur le disque avant chaque étape, pour être retrouvé après un écran bleu.
 public sealed class RunningTest
 {
+    /// Repère unique de cet essai, repris par le résultat et par la chronologie ; vide dans les fichiers d'une version précédente.
+    public string Run { get; set; } = "";
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Key { get; set; } = "";
@@ -176,13 +178,15 @@ public static class Store
     public static TestResult? Recover(RunningTest t, DateTime boot)
     {
         bool pc = boot > t.Updated; // sinon Windows n'a pas redémarré : seule l'application s'est arrêtée
-        return new TestResult
+        var res = new TestResult
         {
             Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
             Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign,
             Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
                 : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
         };
+        if (Chronicle.Of(t.Run) is { Count: > 0 } lines) res.Notes.Add($"Dernières transitions notées : {string.Join(" ; ", lines.TakeLast(8).Select(l => l.Text))}. Elles situent l'arrêt dans le temps, elles n'en disent pas la cause.");
+        return res;
     }
 
     internal static T? Load<T>(string file) where T : class
