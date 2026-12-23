@@ -45,7 +45,9 @@ public static partial class WindowSelfTest
         var w = OpenWith(h, s.Service());
         C("premier lancement : question non bloquante, aucune demande à GitHub", Shown(w.UpdateCard) && w.UpdateCardText.Text.Contains("Rechercher automatiquement") && w.StartButton.IsEnabled && s.Net.Asked.Count == 0);
         C("la question dit ce que GitHub reçoit et ce qui n'est pas envoyé", w.UpdateCardNote.Text.Contains("adresse IP") && w.UpdateCardNote.Text.Contains("Aucun rapport"));
-        C("version installée visible à côté de l'entrée « Mises à jour »", w.UpdateEntryText.Text == "Version 0.2.1 · jamais vérifié" && Shown(w.UpdateButton));
+        C("version installée visible à côté de l'entrée « Mises à jour »", w.UpdateEntryText.Text == "Version 0.2.1 · mises à jour jamais vérifiées" && Shown(w.UpdateButton));
+        Press(w, "UpdateMore");
+        C("« En savoir plus » : détails dépliés sur place, sans réponse donnée ni demande envoyée", Shown(w.UpdateCardMore) && w.UpdateCardMore.Text.Contains("sans votre accord") && w.UpdateCardNote.Text.StartsWith("Facultatif", StringComparison.Ordinal) && Shown(w.UpdateCard) && s.Net.Asked.Count == 0);
         Press(w, "UpdateNo");
         C("« Non merci » : la question disparaît, toujours aucune demande", !Shown(w.UpdateCard) && s.Net.Asked.Count == 0);
         Close(w);

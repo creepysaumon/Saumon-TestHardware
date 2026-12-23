@@ -34,6 +34,8 @@ public partial class MainWindow
             Headline.Text = w.Title;
             SubHeadline.Text = w.Text;
             look = w.LookFirst;
+            NowSummary.Children.Clear();
+            if (w.Detail != "") NowSummary.Children.Add(Ui.Text(w.Detail, 6, "Muted"));
         }
         else
         {
@@ -42,7 +44,8 @@ public partial class MainWindow
             Fill(NowSummary, s, _now!, Cards, "Now");
         }
         SubHeadline.Visibility = SubHeadline.Text == "" ? Visibility.Collapsed : Visibility.Visible;
-        LookButton.Visibility = look ? Visibility.Visible : Visibility.Collapsed;
+        SubHeadline.FontWeight = look ? FontWeights.SemiBold : FontWeights.Normal;
+        Kicker.Visibility = LookButton.Visibility = look ? Visibility.Visible : Visibility.Collapsed;
         // Une seule action mise en avant : lire les faits déjà relevés passe avant une nouvelle charge.
         if (look || s.Urgent) StartButton.ClearValue(StyleProperty); else StartButton.SetResourceReference(StyleProperty, "Primary");
         StartButton.Padding = new Thickness(16, 9, 16, 9);

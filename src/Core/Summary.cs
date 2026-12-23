@@ -210,13 +210,14 @@ public sealed class Summary
 
 /// Écran d'accueil de l'onglet « Maintenant », tant que rien n'a été testé : une situation, une phrase, une action.
 /// LookFirst : des faits anciens méritent d'être lus avant de lancer une charge.
-public sealed record Welcome(string Title, string Text, bool LookFirst)
+/// Le fait et sa première précaution d'abord ; Detail (date, portée) ensuite.
+public sealed record Welcome(string Title, string Text, bool LookFirst, string Detail = "")
 {
     public static Welcome Of(Diagnosis now, Summary past, Diagnosis history, string profile)
     {
         string unread = history.History.Readable ? "" : " Le journal de Windows est illisible : absence d'information ne veut pas dire absence d'incident. Les tests restent possibles.";
         if (past.First != "")
-            return new("Avant de tester, regardez ce qui a déjà été relevé", $"{past.Fact} {past.Detail} {past.First}{unread}", true);
+            return new(past.Fact, "➜ " + past.First, true, $"{past.Detail}{unread}".Trim());
         string quiet = !history.History.Readable ? unread : history.Incidents.Count == 0 ? " Aucun incident matériel dans la période lue." : $" {Diagnosis.Plural(history.Incidents.Count, "incident ancien ou isolé est consultable", "incidents anciens ou isolés sont consultables")} dans l'historique.";
         return new(now.Headline, $"Le parcours {profile} est prêt à lancer. Vous pouvez aussi ne choisir qu'un composant ci-dessous.{quiet}", false);
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 CreepySaumon
 
+using System.Text.RegularExpressions;
 using Saumon.Workers;
 
 namespace Saumon.Core;
@@ -13,8 +14,11 @@ public static class PlanText
     {
         if (s < 90) return $"{s:0} s";
         int m = (int)Math.Round(s / 60);
-        return m < 60 ? $"{m} min" : m % 60 == 0 ? $"{m / 60} h" : $"{m / 60} h {m % 60:00}";
+        return m < 60 ? $"{m} min" : m % 60 == 0 ? $"{m / 60} h" : $"{m / 60} h {m % 60:00} min";
     }
+
+    /// Pour l'affichage : un nombre ne passe jamais à la ligne sans son unité.
+    public static string Tie(string text) => Regex.Replace(text, @"(?<=\d) (?=(h|min|s|Gio|Mio|Go)\b)|(?<=\d h) (?=\d)", "\u00A0");
 
     /// Lecture d'un état, sans charge ni fichier d'essai.
     public static bool Passive(TestDef t) => t.Workers.Length == 0 && !WriteApproval.IsActiveBoard(t);
@@ -29,19 +33,6 @@ public static class PlanText
         _ => ("Approfondi, à lancer la nuit", "Même long, un essai réussi ne prouve pas qu'une pièce est saine."),
     };
 
-    /// Résumé du lancement. La première ligne se suffit à elle-même quand la place manque.
-    public static List<string> Summary(IReadOnlyList<TestDef> tests, IReadOnlyList<DiskInfo> disks)
-    {
-        if (tests.Count == 0) return ["Aucun composant choisi.", "Cochez au moins un composant pour pouvoir lancer les tests."];
-        int read = tests.Count(Passive), run = tests.Count - read;
-        string what = string.Join(" et ", new[] { run > 0 ? Diagnosis.Plural(run, "test") : "", read > 0 ? Diagnosis.Plural(read, "consultation") : "" }.Where(s => s != ""));
-        var lines = new List<string> { $"{what} · environ {Length(tests.Sum(t => t.Seconds))}" };
-        var written = disks.Where(d => tests.Any(t => WriteApproval.IsSsd(t) && t.Key == d.Key || WriteApproval.IsActiveBoard(t) && t.BoardDisk == d.Key)).Select(d => d.Title).ToList();
-        lines.Add(written.Count == 0 ? "Aucun fichier de test écrit." : $"Écritures de test à autoriser avant le départ : {string.Join(", ", written)}.");
-        if (run > 0) lines.Add(tests.Any(t => t.Id == "power") ? "Charge combinée : processeur, mémoire et carte graphique ensemble." : tests.Any(WriteApproval.IsActiveBoard) ? "Charge combinée : les chemins de la carte mère, ensemble." : "Aucune charge combinée.");
-        if (Preparation(tests) is > 0 and var p) lines.Add($"En plus, jusqu'à {Length(p)} pour préparer le fichier du parcours carte mère.");
-        return lines;
-    }
 
     /// Ce qui a été retiré de la campagne par rapport au choix de l'utilisateur, avec la raison.
     public static List<string> Dropped(IReadOnlyList<TestDef> asked, CampaignPlan plan)
@@ -52,6 +43,54 @@ public static class PlanText
         lines.AddRange(asked.Where(a => WriteApproval.IsSsd(a) && plan.Refused.ContainsKey(a.Key)).Select(a => $"{a.Title} : aucune écriture ne sera faite, {plan.Refused[a.Key]}."));
         return lines;
     }
+}
+
+/// Écriture de test prévue sur un disque : plafond du profil. L'espace libre peut le réduire au moment de l'accord, jamais l'augmenter.
+public sealed record PlannedWrite(DiskInfo Disk, long Cap, string Folder)
+{
+    public string Text => PlanText.Tie($"{Disk.Title}, disque n° {Disk.Number} : au plus {DiskSummary.Size(Cap)} dans {(Folder == "" ? Disk.TestPath : Folder)}");
+}
+
+/// Récapitulatif du prochain lancement, ou de la campagne en cours : des valeurs lues une seule fois sur le plan, et les textes construits dessus.
+public sealed record PlanSummary(int Tests, int Reads, double Seconds, double Preparation, IReadOnlyList<PlannedWrite> Writes, bool Power, bool Board, bool Accepted)
+{
+    /// accepted : campagne en cours. Seules comptent alors les écritures autorisées, avec le nombre d'octets accepté.
+    public static PlanSummary Of(IReadOnlyList<TestDef> tests, IReadOnlyList<DiskInfo> disks, CampaignPlan? accepted = null)
+    {
+        var writes = new List<PlannedWrite>();
+        foreach (var d in disks.DistinctBy(d => d.Key))
+        {
+            var ssd = tests.FirstOrDefault(t => WriteApproval.IsSsd(t) && t.Key == d.Key);
+            var board = tests.FirstOrDefault(t => WriteApproval.IsActiveBoard(t) && t.BoardDisk == d.Key);
+            if ((ssd ?? board) is not { } t) continue;
+            if (accepted == null) writes.Add(new(d, WriteApproval.ProfileCap(ssd), t.Folder));
+            else if (accepted.Consents.TryGetValue(d.Key, out var c)) writes.Add(new(d, c.Cap, c.Folder));
+        }
+        int reads = tests.Count(PlanText.Passive);
+        return new(tests.Count - reads, reads, tests.Sum(t => t.Seconds), PlanText.Preparation(tests), writes, tests.Any(t => t.Id == "power"), tests.Any(WriteApproval.IsActiveBoard), accepted != null);
+    }
+
+    public bool Empty => Tests + Reads == 0;
+    public string Time => Seconds > 0 ? PlanText.Tie(PlanText.Length(Seconds)) : "inconnue";
+    public string Counts => PlanText.Tie(string.Join(" et ", new[] { Tests > 0 ? Diagnosis.Plural(Tests, "test") : "", Reads > 0 ? Diagnosis.Plural(Reads, "consultation") : "" }.Where(s => s != "")));
+    /// Préparation du fichier du parcours carte mère : en plus de la durée estimée. Vide si rien n'est à préparer.
+    public string Extra => Preparation > 0 ? PlanText.Tie($"+ jusqu'à {PlanText.Length(Preparation)} pour préparer le fichier de la carte mère") : "";
+    public string Load => Power || Board ? "Charge combinée · " + string.Join(" ; ", new[] { Power ? "processeur, mémoire et carte graphique" : "", Board ? "chemins de la carte mère" : "" }.Where(s => s != "")) : "";
+
+    /// Toujours dit, dans un sens comme dans l'autre : cible, plafond et accord demandé.
+    public string Written
+    {
+        get
+        {
+            if (Writes.Count == 0) return "Aucun fichier de test écrit";
+            string cap = DiskSummary.Size(Writes.Sum(w => w.Cap));
+            return PlanText.Tie(Writes is [var one] ? $"Écriture de test sur {one.Disk.Title}, au plus {cap}, " + (Accepted ? "autorisée" : "après votre accord")
+                : $"Écritures de test sur {Writes.Count} disques ({string.Join(", ", Writes.Select(w => w.Disk.Letters == "" ? w.Disk.Model : string.Join(" ", w.Disk.Letters.Select(l => l + ":"))))}), au plus {cap} en tout, " + (Accepted ? "autorisées" : "après votre accord pour chacun"));
+        }
+    }
+
+    /// Tout le récapitulatif en une phrase, pour un lecteur d'écran.
+    public string Spoken => Empty ? "Aucun test sélectionné" : string.Join(". ", new[] { $"{(Accepted ? "Durée prévue" : "Durée totale estimée")} : {(Seconds > 0 ? "environ " : "")}{Time}", Extra.TrimStart('+', ' '), Counts, Written, Load }.Where(s => s != "")) + ".";
 }
 
 /// Test précis proposé par un conseil : la cible, l'opération et la durée affichées sont celles qui seront lancées.

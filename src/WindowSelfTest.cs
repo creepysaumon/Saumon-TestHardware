@@ -67,7 +67,8 @@ public static partial class WindowSelfTest
     static void Choose(MainWindow w, params string[] titles) { foreach (var b in Ui.Find<CheckBox>(w.TestList).ToList()) b.IsChecked = titles.Any(t => Name(b).StartsWith(t, StringComparison.Ordinal)); }
     static ComboBox Combo(MainWindow w, string name) => Ui.Find<ComboBox>(w.TestList).First(c => Name(c).StartsWith(name, StringComparison.Ordinal));
     static bool Idle(MainWindow w) => w.StartButton.Visibility == Visibility.Visible && w.ResetButton.IsEnabled;
-    static string Texts(DependencyObject o) => o is TextBlock t ? t.Text : string.Join("\n", LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().Select(Texts));
+    /// Espaces insécables ramenées à des espaces : elles tiennent un nombre et son unité ensemble, sans changer ce qui est dit.
+    static string Texts(DependencyObject o) => o is TextBlock t ? t.Text.Replace('\u00A0', ' ') : string.Join("\n", LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().Select(Texts));
 
     public static void Run(Action<string, bool> check) => Isolated(check, "Fenêtre : ", Recovery, Crashes, CpuCover, Closing, Writes);
 

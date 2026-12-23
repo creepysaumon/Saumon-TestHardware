@@ -30,7 +30,7 @@ L'application n'a pas de signature Windows : si SmartScreen s'affiche, cliquez s
 ## Utiliser
 
 1. **Regardez d'abord ce que l'écran dit.** Si des faits demandent votre attention (disque qui a cessé de répondre, donnée fausse, risque pour vos fichiers), l'application propose de les lire avant de lancer une charge. Sinon, le parcours Standard est prêt.
-2. **Choisissez.** Un profil de durée, ou un seul composant avec « Choisir ce test seul ». Le résumé près du bouton dit combien de tests vont tourner, combien de temps, s'il y a une charge combinée et si une écriture sera à autoriser. Consulter l'état d'un disque prend environ 5 s et n'écrit aucun fichier de test ; tester son intégrité écrit un fichier temporaire.
+2. **Choisissez.** Un profil de durée, ou un seul composant avec « Choisir ce test seul ». Juste au-dessus du bouton, la durée totale estimée se lit en premier, puis le nombre de tests et de consultations, si un fichier de test sera écrit (sur quel disque, combien au plus) et s'il y a une charge combinée. Consulter l'état d'un disque prend environ 5 s et n'écrit aucun fichier de test ; tester son intégrité écrit un fichier temporaire.
 3. **Lancez, arrêtez quand vous voulez.** L'écran montre le composant, l'étape, le rang du test et le temps restant quand il est connu. Une durée écoulée n'est jamais présentée comme un résultat. Si vous remontez dans le journal, il cesse de défiler ; « Revenir au direct » reprend la suite.
 4. **Lisez le résultat dans l'ordre** : le fait le plus important, la première précaution, les autres risques, puis quatre lignes distinctes.
 
@@ -286,7 +286,7 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 ### Deux onglets : « Maintenant » et « Historique »
 
 - **Maintenant** ne parle que du présent : les tests lancés depuis l'ouverture de l'application, les alertes de Windows survenues depuis, et l'état actuel
-  des composants (par exemple un SSD en alerte critique). Les anciennes erreurs ne changent pas ses fiches. À l'ouverture, l'écran dit « Prêt à tester », ou « Avant de tester, regardez ce qui a déjà été relevé »
+  des composants (par exemple un SSD en alerte critique). Les anciennes erreurs ne changent pas ses fiches. À l'ouverture, l'écran dit « Prêt à tester », ou directement le fait relevé et la première précaution, sous « À lire avant de tester »
   si l'historique contient un fait à lire avant une nouvelle charge ;
   les compteurs que les disques gardent depuis leur mise en service restent un simple contexte, seule leur hausse compte.
 - Si le PC ou l'application s'est arrêté pendant un test, la campagne coupée reste dans « Maintenant » à la réouverture, dans les 24 heures.

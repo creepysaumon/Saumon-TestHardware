@@ -74,14 +74,23 @@ public partial class MainWindow : Window
 
     internal bool Compact { get; private set; }
 
+    /// 360, puis jusqu'à 420 une fois la largeur de lecture des résultats servie (820, marges et barre de défilement comprises : 880).
+    static double SideWidth(double client) => Math.Clamp(client - 880, 360, 420);
+    bool _wasPreparing;
+
     /// Trop peu de largeur ou de hauteur pour deux colonnes : la préparation devient un onglet, l'action reste visible sous la fenêtre.
     void Arrange()
     {
         NoticeScroll.MaxHeight = Math.Max(70, ActualHeight * 0.28);
+        WriteScroll.MaxHeight = Math.Max(54, ActualHeight * 0.16);
         bool compact = ActualWidth < 900 || ActualHeight < 600;
+        // Avant le retour anticipé : la colonne suit aussi une largeur qui change sans changer de disposition.
+        SideColumn.Width = new GridLength(compact ? 0 : SideWidth(((FrameworkElement)Content).ActualWidth));
         if (compact == Compact) return;
         Compact = compact;
-        var focus = Keyboard.FocusedElement as FrameworkElement;
+        var focus = (Keyboard.FocusedElement ?? FocusManager.GetFocusedElement(this)) as FrameworkElement;
+        bool preparing = focus != null && PrepareScroll.IsAncestorOf(focus) || _wasPreparing && NowTab.IsSelected;
+        double at = PrepareScroll.VerticalOffset;
         if (compact)
         {
             SideBody.Child = null; SideFoot.Child = null;
@@ -89,26 +98,29 @@ public partial class MainWindow : Window
             PrepareScroll.Margin = new Thickness(0, 14, 0, 0);
             CompactFoot.Child = ActionBar;
             DockPanel.SetDock(ActionButtons, Dock.Right);
-            TotalTime.Margin = new Thickness(0, 0, 16, 0);
-            ActionButtons.MinWidth = 150;
+            Recap.Margin = new Thickness(0, 0, 12, 0);
+            ActionButtons.MinWidth = 132;
         }
         else
         {
-            if (PrepareTab.IsSelected) NowTab.IsSelected = true;
+            _wasPreparing = PrepareTab.IsSelected;
+            if (_wasPreparing) NowTab.IsSelected = true;
             PrepareTab.Content = null; CompactFoot.Child = null;
             PrepareScroll.Margin = default;
             SideBody.Child = PrepareScroll; SideFoot.Child = ActionBar;
             DockPanel.SetDock(ActionButtons, Dock.Bottom);
-            TotalTime.Margin = new Thickness(0, 0, 0, 10);
+            Recap.Margin = new Thickness(0, 0, 0, 10);
             ActionButtons.MinWidth = 0;
         }
         Side.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        SideColumn.Width = compact ? new GridLength(0) : new GridLength(360);
         PrepareTab.Visibility = CompactFoot.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         Main.Margin = compact ? new Thickness(16, 8, 8, 8) : new Thickness(24, 16, 16, 16);
         if (_run == null) RunDetails.IsExpanded = !compact;
+        // Les réglages en cours restent sous les yeux : leur onglet s'ouvre si le clavier y était ou si on l'avait quitté en agrandissant.
+        if (compact && preparing && PrepareTab.IsEnabled && _prep == null && !UpdateView.IsVisible) PrepareTab.IsSelected = true;
         UpdateTotal();
         focus?.Focus();
+        Dispatcher.BeginInvoke(() => { PrepareScroll.ScrollToVerticalOffset(at); if (focus is { IsVisible: true, IsKeyboardFocused: false }) focus.Focus(); }, DispatcherPriority.Loaded);
     }
 
     // ---- Messages

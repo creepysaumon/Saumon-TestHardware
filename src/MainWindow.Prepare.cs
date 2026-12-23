@@ -23,7 +23,7 @@ public partial class MainWindow
     string? _gpuCard;   // repère de la carte choisie ; null pour toutes
     readonly Dictionary<string, string> _diskFolders = []; // dossier accessible choisi quand la racine d'un disque est refusée, gardé pendant la session
 
-    sealed record Row(FrameworkElement Group, CheckBox Box, TextBlock Title, TextBlock Text);
+    sealed record Row(FrameworkElement Group, CheckBox Box, TextBlock Title, TextBlock Time, TextBlock Text);
     readonly Dictionary<string, Row> _rows = [];
     readonly List<ComboBox> _profileTimes = [];
     TextBlock? _gpuNote;
@@ -45,7 +45,7 @@ public partial class MainWindow
         {
             var (intent, limit) = PlanText.Profile(depth);
             double s = _sys == null ? 0 : Chosen(PlanAt(depth)).Sum(t => t.Seconds);
-            string time = s > 0 ? $"Environ {PlanText.Length(s)}. " : "";
+            string time = s > 0 ? $"Environ {PlanText.Tie(PlanText.Length(s))}. " : "";
             if (radio.Content is not StackPanel p)
             {
                 radio.Content = p = new StackPanel();
@@ -65,17 +65,25 @@ public partial class MainWindow
         _profileTimes.Clear();
         _gpuNote = null; _diskTime = null; _gpuWhich = null;
         var all = TestDef.Plan(_sys!, Depth.Standard);
-        bool cards = false;
+        bool cards = false, disks = false;
         foreach (var t in all)
         {
             if (!cards && (t.Key.StartsWith("gpu", StringComparison.Ordinal) || t.Key.StartsWith("disk:", StringComparison.Ordinal) || t.Id == "power")) { cards = true; if (_sys!.GpuCards != null) TestList.Children.Add(GpuChoices()); }
             if (_diskTime == null && t.Id == "power" && _sys!.Disks.Any(d => d.Testable)) TestList.Children.Add(_diskTime = DiskTime());
+            // Ce que les disques ont en commun est dit une fois ; le mode, la durée et les écritures restent sur chacun.
+            if (!disks && t.Key.StartsWith("disk:", StringComparison.Ordinal)) { disks = true; TestList.Children.Add(Ui.Note("Disques : « Consulter l'état » lit la santé déclarée et le journal de Windows, sans rien écrire.")); }
             var text = new StackPanel();
             var title = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            // Durée à part, sur une seule ligne : le nom peut passer à la ligne, jamais « min » seul.
+            var time = new TextBlock { Margin = new Thickness(12, 0, 0, 0) };
             var note = Ui.Note("");
-            text.Children.Add(title);
+            var line = new DockPanel();
+            DockPanel.SetDock(time, Dock.Right);
+            line.Children.Add(time);
+            line.Children.Add(title);
+            text.Children.Add(line);
             text.Children.Add(note);
-            var box = new CheckBox { Content = text, IsChecked = !_unchecked.Contains(t.Id), Margin = new Thickness(0, 2, 0, 4) };
+            var box = new CheckBox { Content = text, IsChecked = !_unchecked.Contains(t.Id), Margin = new Thickness(0, 2, 0, 4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetAutomationId(box, "Test-" + Short(t.Id));
             box.Checked += (_, _) => { _unchecked.Remove(t.Id); UpdateTotal(); };
             box.Unchecked += (_, _) => { _unchecked.Add(t.Id); UpdateTotal(); };
@@ -85,7 +93,7 @@ public partial class MainWindow
             if (t.Key.StartsWith("disk:", StringComparison.Ordinal)) group.Children.Add(DiskChoices(t));
             if (t.Id == "board") group.Children.Add(BoardChoices());
             TestList.Children.Add(group);
-            _rows[t.Id] = new(group, box, title, note);
+            _rows[t.Id] = new(group, box, title, time, note);
         }
         RefreshPlan();
     }
@@ -102,20 +110,24 @@ public partial class MainWindow
             var t = _plan.FirstOrDefault(t => t.Id == id);
             row.Group.Visibility = t == null ? Visibility.Collapsed : Visibility.Visible;
             if (t == null) continue;
-            row.Title.Text = $"{t.Title}, {PlanText.Length(t.Seconds)}";
+            var disk = _sys!.Disks.FirstOrDefault(d => d.Key == id);
+            row.Title.Text = disk != null ? "Disque " + disk.Title : t.Title;
+            row.Time.Text = PlanText.Length(t.Seconds);
             row.Text.Text = t.Description;
-            AutomationProperties.SetName(row.Box, row.Title.Text);
+            // Simple consultation : la liste juste dessous dit déjà « rien d'écrit », et l'explication est en tête des disques.
+            row.Text.Visibility = disk is { Testable: true } && PlanText.Passive(t) ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetName(row.Box, $"{t.Title}, {PlanText.Length(t.Seconds)}");
         }
         if (_diskTime != null) _diskTime.Visibility = _plan.Any(WriteApproval.IsSsd) ? Visibility.Visible : Visibility.Collapsed;
         var gpus = _plan.Where(t => t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
-        if (_gpuNote != null) _gpuNote.Text = gpus.Count == 0 ? "" : gpus.Count == 1 ? $"{PlanText.Length(gpus[0].Seconds)} pour cette carte."
-            : $"{gpus.Count} cartes × {PlanText.Length(gpus[0].Seconds)} par carte = {PlanText.Length(gpus.Sum(t => t.Seconds))} en tout. Chaque carte a son propre résultat.";
+        if (_gpuNote != null) _gpuNote.Text = PlanText.Tie(gpus.Count == 0 ? "" : gpus.Count == 1 ? $"{PlanText.Length(gpus[0].Seconds)} pour cette carte."
+            : $"{gpus.Count} cartes × {PlanText.Length(gpus[0].Seconds)} par carte = {PlanText.Length(gpus.Sum(t => t.Seconds))} en tout. Chaque carte a son propre résultat.");
         var kept = new List<string>();
         if (_cpuSeconds is { } c) kept.Add($"processeur {PlanText.Length(c)}");
         if (_gpuSeconds is { } g) kept.Add($"chaque carte graphique {PlanText.Length(g)}");
         if (_diskSeconds is { } s) kept.Add($"tests de disque sur fichier {PlanText.Length(s)}");
         OverridePanel.Visibility = kept.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        OverrideText.Text = $"Durées choisies à la main, gardées quel que soit le profil : {string.Join(" ; ", kept)}.";
+        OverrideText.Text = PlanText.Tie($"Durées choisies à la main, gardées quel que soit le profil : {string.Join(" ; ", kept)}.");
         ProfileLabels();
         UpdateTotal();
     }
@@ -130,7 +142,6 @@ public partial class MainWindow
     {
         if (_rows[id].Group.Visibility != Visibility.Visible && _gpuWhich != null) _gpuWhich.SelectedIndex = 0; // carte écartée par le choix d'une autre
         foreach (var (key, row) in _rows) row.Box.IsChecked = key == id;
-        Announce(TotalTime);
         StartButton.Focus();
     }
 
@@ -163,13 +174,10 @@ public partial class MainWindow
         var d = _sys!.Disks.First(x => x.Key == t.Key);
         foreach (var l in DiskText.Identity(d).Skip(1)) p.Children.Add(Ui.Note(l));
         if (!d.Testable) { p.Children.Add(Ui.Note($"Test sur fichier indisponible : {d.Untestable}. La consultation de l'état reste possible.")); return p; }
-        var note = Ui.Note("Un fichier temporaire neuf est créé, relu puis supprimé. Vos fichiers ne sont jamais lus ni modifiés. La cible et les limites sont rappelées avant le départ.");
         var level = Times($"Que faire avec le disque {d.Title}", "Mode-" + Short(d.Key), ["Consulter l'état (rien d'écrit)", "Tester avec un fichier temporaire"], _diskLevels.GetValueOrDefault(d.Key) == DiskLevel.File ? 1 : 0,
-            i => { _diskLevels[d.Key] = i == 1 ? DiskLevel.File : DiskLevel.State; note.Visibility = i == 1 ? Visibility.Visible : Visibility.Collapsed; });
+            i => _diskLevels[d.Key] = i == 1 ? DiskLevel.File : DiskLevel.State);
         level.Margin = new Thickness(0, 0, 0, 4);
-        note.Visibility = level.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
         p.Children.Add(level);
-        p.Children.Add(note);
         return p;
     }
 
@@ -177,6 +185,7 @@ public partial class MainWindow
     StackPanel DiskTime()
     {
         var p = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+        p.Children.Add(Ui.Note("Test avec un fichier temporaire : un fichier neuf est créé, relu puis supprimé. Vos fichiers ne sont jamais lus ni modifiés. La cible et les limites sont rappelées avant le départ."));
         p.Children.Add(Ui.Note("Durée de chaque test de disque sur fichier (la même pour tous les disques)"));
         p.Children.Add(Profiled("Durée de chaque test de disque sur fichier", "Duree-disque", DiskProfile.All.Select(x => x.Label), [.. DiskProfile.All.Select(x => x.Seconds)], _diskSeconds, s => _diskSeconds = s));
         return p;
@@ -217,14 +226,64 @@ public partial class MainWindow
         return p;
     }
 
-    /// Résumé près du bouton : ce que le prochain clic va faire. Sans choix ou pendant une lecture, il dit comment débloquer le lancement.
+    bool _writesOpen, _telling;
+    string? _told;
+
+    /// Récapitulatif au-dessus du bouton : ce que le prochain clic va faire, ou la campagne en cours. Toutes les valeurs viennent de PlanSummary.
+    void ShowRecap()
+    {
+        var p = _launched is { } c ? PlanSummary.Of(c.Tests, _sys!.Disks, c) : PlanSummary.Of(_prep?.Tests ?? Selected, _sys!.Disks);
+        string state = _launched != null ? Compact ? "" : "En cours. Vous pouvez arrêter à tout moment."
+            : _prep != null ? "Test ciblé en préparation. Votre sélection revient avec « Retour »."
+            : !_guard.Idle && _guard.Why != "" ? $"{_guard.Why} : le lancement sera possible juste après."
+            : p.Empty ? "Cochez au moins un composant pour lancer les tests." : "";
+        void Line(TextBlock t, string text) { Put(t, text); Show(t, text != ""); }
+
+        Put(TotalLabel, p.Empty ? "Aucun test sélectionné" : p.Accepted ? "Durée prévue" : "Durée totale estimée");
+        Line(TotalTime, p.Empty ? "" : p.Time);
+        AutomationProperties.SetName(TotalTime, p.Empty ? "" : $"{TotalLabel.Text} : {(p.Seconds > 0 ? "environ " : "")}{p.Time}");
+        Line(TotalExtra, p.Extra);
+        // Peu de place : la charge combinée tient en deux mots à côté des nombres, son détail reste sur la ligne du test.
+        Line(TotalCount, p.Empty ? "" : p.Counts + (Compact && p.Load != "" ? " · charge combinée" : ""));
+        Line(TotalLoad, Compact ? "" : p.Load);
+        Line(TotalState, state);
+        Line(TotalWrites, p.Empty ? "" : p.Written);
+        TotalWrites.FontWeight = p.Writes.Count > 0 ? FontWeights.SemiBold : FontWeights.Normal;
+        Show(WriteDetail, p.Writes.Count > 1);
+        WriteList.Children.Clear();
+        foreach (var w in p.Writes) WriteList.Children.Add(Ui.Note("• " + w.Text));
+        WriteList.Children.Add(Ui.Note("Moins si l'espace libre est réduit. Vos fichiers ne sont ni lus ni modifiés."));
+        // Une écriture prévue passe juste après la durée, pour l'œil comme pour un lecteur d'écran.
+        int after = Recap.Children.IndexOf(TotalExtra) + 1;
+        if ((Recap.Children[after] == TotalWrites) != p.Writes.Count > 0)
+        {
+            Recap.Children.Remove(TotalCount);
+            Recap.Children.Insert(Recap.Children.IndexOf(p.Writes.Count > 0 ? WriteDetail : TotalExtra) + 1, TotalCount);
+        }
+        AutomationProperties.SetHelpText(StartButton, p.Spoken);
+
+        // Dit une fois par changement de choix, jamais au rythme du chronomètre ni pendant l'ouverture.
+        if (_launched != null || !_guard.Idle || p.Spoken == _told) return;
+        bool first = _told == null;
+        _told = p.Spoken;
+        if (first || _telling) return;
+        _telling = true;
+        Dispatcher.BeginInvoke(() => { _telling = false; Announce(TotalTime.IsVisible ? TotalTime : TotalLabel); if (TotalWrites.IsVisible) Announce(TotalWrites); }, System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    void WriteDetail_Click(object sender, RoutedEventArgs e)
+    {
+        _writesOpen = !_writesOpen;
+        Show(WriteScroll, _writesOpen);
+        WriteButton.Content = _writesOpen ? "Masquer le détail" : "Détail par disque";
+        AutomationProperties.SetName(WriteButton, _writesOpen ? "Masquer le détail des écritures par disque" : "Voir le détail des écritures par disque");
+    }
+
     void UpdateTotal()
     {
-        if (_run != null) return; // la barre décrit alors la campagne en cours
         if (_sys == null) return;
-        var lines = _prep != null ? ["Un test ciblé est en préparation.", "Votre sélection est gardée : elle revient avec « Retour »."] : PlanText.Summary(Selected, _sys.Disks);
-        if (!_guard.Idle && _guard.Why != "") lines.Add($"{_guard.Why} : le lancement sera possible juste après.");
-        TotalTime.Text = string.Join(Compact ? " " : "\n", Compact && lines.Count > 1 ? [lines[0] + ".", .. lines.Skip(1)] : lines).Replace("..", ".");
+        ShowRecap();
+        if (_launched != null) return; // la barre décrit alors la campagne en cours
         StartButton.IsEnabled = CanStart;
         StartButton.Visibility = _prep != null ? Visibility.Collapsed : Visibility.Visible;
         StartButton.Content = Selected.Count > 0 && Selected.All(PlanText.Passive) ? "Lancer la lecture" : "Lancer les tests";
