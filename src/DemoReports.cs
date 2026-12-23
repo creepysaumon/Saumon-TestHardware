@@ -106,6 +106,12 @@ public static class DemoReports
         var g0 = at.AddHours(-4);
         RawEvent[] guide = [Ev(g0, "stornvme", 129, 3, @"\Device\RaidPort0"), Ev(g0.AddSeconds(12), "Microsoft-Windows-WHEA-Logger", 17, 3, "PCI\\VEN_10DE&DEV_2684"), Ev(g0.AddSeconds(25), "Display", 4101, 3)];
         Page("8-cas-guide-gel-en-jeu.html", "Cas guide : gel pendant le chargement d'une zone. Quelles observations sont liées, vos données sont-elles en danger, que vérifier d'abord ?", guide, [state], Period.Empty, at);
+
+        // 9. Plantages de programmes sans rapport entre eux. Un programme qui replante au même endroit ne compte pas.
+        RawEvent App(double days, string app, string module, string offset) => Ev(at.AddDays(-days), "Application Error", 1000, 2, app, "1.0", "0", module, "1.0", "0", "c0000005", offset, "0x1", "0x1", "", "");
+        Page("9-plantages-programmes.html", "Plantages de programmes sans rapport entre eux : quand Windows note ce que les tests n'ont pas encore vu.",
+            [App(1, "jeu-fictif.exe", "jeu-fictif.exe", "a10"), App(3, "navigateur-fictif.exe", "ntdll.dll", "b20"), App(5, "tableur-fictif.exe", "unknown", "1"), App(8, "musique-fictive.exe", "ucrtbase.dll", "c30"), App(9, "photo-fictive.exe", "coreclr.dll", "d40"),
+             App(2, "meteo-fictive.exe", "meteo.dll", "e50"), App(4, "meteo-fictive.exe", "meteo.dll", "e50"), App(6, "meteo-fictive.exe", "meteo.dll", "e50")], [], Period.Empty, at);
         return 0;
     }
 

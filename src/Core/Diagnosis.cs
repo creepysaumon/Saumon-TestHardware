@@ -151,7 +151,7 @@ public sealed class Diagnosis
         static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Since is not { } s || Period.ToUtc(t) > Period.ToUtc(s));
         // Éléments archivés par la seule réinitialisation globale, pour l'annoncer (jamais pour un verdict).
         d.Archived = period.StartUtc == null || live ? 0
-            : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time))
+            : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time)) + Programs.Varied(history.Faults).Count(f => period.Archived(f.Time))
               + history.Events.Concat(results.SelectMany(r => r.Windows ?? [])).Where(e => period.Archived(e.Time)).Select(e => (e.Record, e.Time, e.Text)).Distinct().Count();
 
         // 1. Tests de l'application.
@@ -252,6 +252,7 @@ public sealed class Diagnosis
             Get(g.Key.Key)!.Evidence.Add(new(weight, text, last) { When = [.. g.Select(e => e.Time)], Solidity = g.Key.Key == "platform" || g.Key.Text == EventHistory.AbruptText ? "Cause indéterminée" : "" });
         }
         AnalyseBugChecks(history.BugChecks, sys, cpu, ram, gpu, soft, platform, Get, (c, t) => Counts(c, t), period.Archived);
+        Programs.Analyse(history, cpu, ram, soft, Counts, Corruption.Contains);
 
         // 2 bis. Historique croisé des disques et de leurs emplacements : une même unité sur plusieurs chemins, ou plusieurs unités sur un seul.
         var failures = results.Where(r => r.Disk is { Path: not "", Simulated: false } && Counts(Get(r.Key) ?? platform, r.Start)
@@ -395,7 +396,7 @@ public sealed class Diagnosis
         foreach (var b in history.BugChecks.Where(b => !period.Archived(b.Time)))
             obs.Add(new Observation { Source = ObservationSource.BlueScreen, Kind = "ecran-bleu", Time = Period.ToUtc(b.Time), BugCheck = b.Code, TargetReliable = false, Weight = 1, Text = $"Écran bleu 0x{b.Code:X}" + (b.Module != null ? $", module cité : {b.Module}" : "") });
         d.Incidents.AddRange(Correlation.Group(obs));
-        d.Coverage = !history.Readable ? "Le journal de Windows était illisible : couverture limitée, des événements peuvent manquer." : "";
+        d.Coverage = !history.Readable ? "Le journal de Windows était illisible : couverture limitée, des événements peuvent manquer." : !history.ProgramsReadable ? "Les plantages de programmes notés par Windows étaient illisibles : couverture limitée." : "";
         d.FalseComparisons = d.Incidents.Sum(i => i.Comparisons);
         d.IndependentSessions = d.Incidents.SelectMany(i => i.Members.Select(m => m.Session)).OfType<string>().Distinct().Count();
         // Chaque signe est rattaché aux incidents de ses occurrences : même cible (ou cible inconnue) et même heure, ou pendant la session.

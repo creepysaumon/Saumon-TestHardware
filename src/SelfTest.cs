@@ -19,7 +19,7 @@ public static class SelfTest
         Store.MigrateDiskKeys(results, sys.Disks);
         Store.MigrateWindowsErrors(results);
         // Même période et mêmes règles que l'application : rapport, ligne de commande et interface concordent.
-        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs(), Store.LoadPeriod());
+        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks, programs: true), results, Store.LoadRepairs(), Store.LoadPeriod());
         File.WriteAllText(path, html);
         Out.Write(text);
         return 0;
@@ -55,7 +55,7 @@ public static class SelfTest
         // Chaque partie peut tourner seule ; sans nom, toutes s'enchaînent dans cet ordre.
         (string Name, Action Run)[] parts =
         [
-            ("regles", () => Rules(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
+            ("regles", () => Rules(Check)), ("programmes", () => ProgramSelfTest.Run(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];
