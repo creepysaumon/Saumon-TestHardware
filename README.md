@@ -2,7 +2,7 @@
 
 Application Windows qui cherche les composants instables d'un PC. Elle croise deux sources :
 
-- **l'historique de Windows** sur 60 jours : écrans bleus, arrêts brutaux, erreurs WHEA, disques, carte graphique ;
+- **l'historique de Windows** sur 60 jours : écrans bleus, arrêts brutaux, erreurs WHEA, disques, carte graphique, plantages de programmes ;
 - **des tests de charge vérifiés** : chaque calcul, motif mémoire ou bloc disque est comparé à la valeur attendue.
 
 | Composant | Test |
@@ -268,10 +268,15 @@ Règles particulières :
 | Port de stockage partagé par plusieurs disques | Aucun disque accusé : « impossible de savoir lequel ». |
 | Disque figé plus de 3 s | Ralentissement, pas une corruption : compté à part. |
 | Plusieurs types d'écrans bleus, ou un module cité | Piste à vérifier, pas une preuve de pilote. |
+| Plantages de programmes sans rapport entre eux, à des endroits variés, en moins de 30 jours | Processeur et mémoire vive : à surveiller dès 3 programmes, suspects à partir de 5, ou de 3 avec des écrans bleus variés. Jamais une preuve. |
+| Même programme, même éditeur, ou même endroit du même module | Défaut probable du logiciel : rien contre le matériel. |
+| Même module étranger dans 3 programmes ou plus (surcouche, antivirus, pilote) | Piste logicielle, matériel épargné. |
 | Deux cartes graphiques | Un incident de Windows ne dit pas laquelle : chaque carte se teste seule. |
 | Erreur du processeur et alerte NVMe | Deux alertes indépendantes, gardées séparées. |
 
 Pendant une campagne, un incident grave (plantage du test, calcul faux vérifié, erreurs, incident de Windows pendant le test) arrête proprement les tests suivants, avec une explication : ce n'est pas une erreur de calcul en soi, et rien n'est relancé automatiquement. Une référence indécidable ou un simple ralentissement de disque n'arrête pas la campagne.
+
+Les plantages de programmes viennent du journal Application de Windows. Seuls comptent les accès mémoire impossibles, les instructions invalides et les arrêts internes du moteur .NET ; ceux de l'application elle-même sont écartés. Le rapport cite le nom des programmes, jamais leur chemin.
 
 Des rapports de démonstration, sur données fictives, sont dans `docs/demo` (régénérés par `Saumon-TestHardware.exe --demo docs/demo`).
 
@@ -287,7 +292,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
-  `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
+  `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
   `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.

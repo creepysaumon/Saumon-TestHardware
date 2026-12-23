@@ -256,7 +256,7 @@ public partial class MainWindow : Window
         // Lecture du journal hors du fil de l'interface. Une analyse plus récente a pu être lancée entre-temps : la plus ancienne est écartée.
         var (diag, live) = await Task.Run(() =>
         {
-            var history = EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks);
+            var history = EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks, programs: true);
             return (Diagnosis.Build(sys, history, results, repairs, null, period), Diagnosis.Now(sys, history, results, session));
         });
         if (!_guard.IsCurrent(generation)) return;

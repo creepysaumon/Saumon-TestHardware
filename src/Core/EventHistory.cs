@@ -32,17 +32,21 @@ public sealed class EventHistory
     public List<HwEvent> Events { get; } = [];
     public List<BugCheck> BugChecks { get; } = [];
     public List<Restart> Restarts { get; } = [];
+    /// Plantages de programmes (journal Application), lus seulement pour le diagnostic complet.
+    public List<AppFault> Faults { get; } = [];
+    public bool ProgramsReadable { get; set; } = true;
     public bool Readable { get; set; } = true;
     public DateTime Since { get; internal set; }
 
     /// Même journal, limité à ce qui suit une date.
     public EventHistory After(DateTime start)
     {
-        var h = new EventHistory { Readable = Readable, Since = start };
+        var h = new EventHistory { Readable = Readable, ProgramsReadable = ProgramsReadable, Since = start };
         bool Later(DateTime t) => Period.ToUtc(t) > Period.ToUtc(start);
         h.Events.AddRange(Events.Where(e => Later(e.Time)));
         h.BugChecks.AddRange(BugChecks.Where(b => Later(b.Time)));
         h.Restarts.AddRange(Restarts.Where(r => Later(r.Time)));
+        h.Faults.AddRange(Faults.Where(f => Later(f.Time)));
         return h;
     }
 
@@ -52,7 +56,8 @@ public sealed class EventHistory
         "Display", "nvlddmkm", "amdkmdag", "amdwddmg", "igfx", "igfxn", "disk", "stornvme", "storahci", "iaStorAC", "iaStorVD", "Ntfs", "Microsoft-Windows-Ntfs",
     ];
 
-    public static EventHistory Read(DateTime since, List<DiskInfo> disks)
+    /// programs : lit aussi les plantages de programmes. Inutile pendant un test, qui ne surveille que les incidents matériels.
+    public static EventHistory Read(DateTime since, List<DiskInfo> disks, bool programs = false)
     {
         var raw = new List<RawEvent>();
         bool ok = true;
@@ -72,8 +77,17 @@ public sealed class EventHistory
             }
             catch (EventLogException) { ok &= provider != "Microsoft-Windows-Kernel-Power"; }
             catch (UnauthorizedAccessException) { ok = false; }
+        bool seen = true;
+        if (programs)
+            try
+            {
+                using var r = new EventLogReader(new EventLogQuery("Application", PathType.LogName, $"*[System[Provider[@Name='Application Error'] and (EventID=1000) and TimeCreated[@SystemTime>='{from}']]]"));
+                while (r.ReadEvent() is { } e) using (e) raw.Add(Parse(e));
+            }
+            catch (Exception x) when (x is EventLogException or UnauthorizedAccessException) { seen = false; }
         var h = Classify(raw, disks);
         h.Readable = ok;
+        h.ProgramsReadable = seen;
         h.Since = since;
         return h;
     }
@@ -94,10 +108,11 @@ public sealed class EventHistory
         string? DiskByNumber(RawEvent e) => Find(e, @"Harddisk(\d+)") is { } n ? disks.FirstOrDefault(d => d.Number == int.Parse(n))?.Key : null;
         string? DiskByLetter(RawEvent e) => Find(e, @"^\\?\\?\??\\?([A-Z]):") is { } l ? disks.FirstOrDefault(d => d.Letters.Contains(l[0]))?.Key : null;
 
-        var read = new HashSet<(long, DateTime)>();
+        var read = new HashSet<(string, long, DateTime)>();
+        // Le journal Application numérote à part : un même numéro n'y désigne pas le même événement.
         foreach (var e in raw.OrderBy(e => e.Time))
         {
-            if (e.Record != 0 && !read.Add((e.Record, e.Time))) continue; // même enregistrement lu deux fois
+            if (e.Record != 0 && !read.Add((e.Provider == "Application Error" ? "a" : "", e.Record, e.Time))) continue; // même enregistrement lu deux fois
             if (e.Level is < 1 or > 3) continue; // WHEA écrit aussi des messages purement informatifs
             void Add(string? key, int weight, string text, string[]? candidates = null) { if (key != null) h.Events.Add(new HwEvent(e.Time, key, weight, text, e.Record) { Provider = e.Provider, Code = e.Id, Candidates = candidates }); }
             void Port(int weight, string text)
@@ -133,6 +148,8 @@ public sealed class EventHistory
                     int near = h.BugChecks.FindLastIndex(b => Math.Abs((b.Time - e.Time).TotalSeconds) < 60);
                     if (near >= 0 && e.Values.Length > 0) h.BugChecks[near] = h.BugChecks[near] with { Module = e.Values[0] };
                     break;
+
+                case ("Application Error", 1000): if (Programs.Parse(e) is { } fault) h.Faults.Add(fault); break;
 
                 case ("Display", 4101): Add("gpu", 2, "Le pilote graphique a cessé de répondre puis a redémarré (4101)"); break;
                 case ("nvlddmkm", 153): Add("gpu", 2, "Réinitialisation de la carte graphique (nvlddmkm 153)"); break;
