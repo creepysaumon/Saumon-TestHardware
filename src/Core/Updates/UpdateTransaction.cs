@@ -46,6 +46,8 @@ public sealed class Journal
     public string From { get; set; } = "";
     public string To { get; set; } = "";
     public Stage Stage { get; set; }
+    /// Fichiers sortis du paquet vérifié : taille et empreinte, contrôlées de nouveau avant l'installation.
+    public List<PackageFile> Received { get; set; } = [];
     public List<JournalFile> Files { get; set; } = [];
     /// Fenêtre qui a donné l'accord : l'auxiliaire attend la fin de celle-ci et d'aucune autre.
     public int Parent { get; set; }
@@ -74,7 +76,7 @@ public sealed class UpdateTransaction
 {
     public const string FolderName = "Saumon-TestHardware-mise-a-jour", Backup = "ancien";
     const string Fresh = "nouveau", Aside = "retire", Again = "repris", Rejected = "rejete";
-    const string JournalFileName = "journal.json", Zip = "paquet.zip", ManifestFile = "manifeste.json", SignatureFile = "manifeste.sig", Proof = "confirmation.json", ReadMe = "LISEZ-MOI.txt";
+    const string JournalFileName = "journal.json", Zip = "paquet.zip", Proof = "confirmation.json", ReadMe = "LISEZ-MOI.txt";
     static readonly JsonSerializerOptions Opt = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, Converters = { new JsonStringEnumConverter() } };
 
     /// Dossier de l'installation et dossier de travail.
@@ -111,6 +113,7 @@ public sealed class UpdateTransaction
             var j = JsonSerializer.Deserialize<Journal>(File.ReadAllText(file), Opt);
             bool ok = j is { Schema: Journal.CurrentSchema } && Guid.TryParseExact(j.Id, "N", out _) && AppVersion.Parse(j.From) != null && AppVersion.Parse(j.To) != null && Enum.IsDefined(j.Stage)
                 && j.Files.All(f => Package.Names.Contains(f.Name) && Package.IsHash(f.Old) && Package.IsHash(f.New)) && j.Files.Select(f => f.Name).Distinct().Count() == j.Files.Count
+                && j.Received.All(f => Package.Names.Contains(f.Name) && f.Size > 0 && Package.IsHash(f.Sha256)) && j.Received.Select(f => f.Name).Distinct().Count() == j.Received.Count
                 && (j.Stage is Stage.Download or Stage.Ready or Stage.Confirmed or Stage.Restored || j.Files.Any(f => f.Name == Package.Exe))
                 && new[] { Fresh, Backup, Aside, Again, Rejected }.All(d => !Directory.Exists(Path.Combine(root, d)) || !Link(Path.Combine(root, d)));
             return ok ? (FolderState.Mine, new(dir, j!)) : (FolderState.Unreadable, null);
@@ -161,39 +164,36 @@ public sealed class UpdateTransaction
 
     public FileStream CreateZip() => new(At(Zip), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16);
 
-    /// Extrait le paquet déjà authentifié, le relit depuis le disque, puis jette le ZIP. Renvoie la raison du refus, ou une chaîne vide.
-    public string Prepare(FileStream zip, byte[] manifest, byte[] signature, TrustedKeys keys, CancellationToken stop)
+    /// Relit le paquet reçu, exige son empreinte, l'extrait et le relit depuis le disque, puis jette le ZIP. Renvoie la raison du refus, ou une chaîne vide.
+    public string Prepare(FileStream zip, string sha256, Func<string, AppVersion?> versionOf, CancellationToken stop)
     {
-        if (!ManifestSignature.Verify(manifest, signature, keys)) return "la signature du mainteneur n'est pas valable";
-        if (PackageManifest.Read(manifest) is not ({ } m, _)) return "le manifeste est refusé";
+        zip.Position = 0;
+        if (Package.Hash(zip) != sha256) return "le paquet a changé sur le disque";
         Directory.CreateDirectory(At(Fresh));
         zip.Position = 0;
-        if (PackageArchive.Extract(zip, m, At(Fresh), stop) is { Length: > 0 } why) return why;
-        File.WriteAllBytes(At(ManifestFile), manifest);
-        File.WriteAllBytes(At(SignatureFile), signature);
-        if (VerifyStaged(keys) is { Length: > 0 } again) return again;
+        var (files, why) = PackageArchive.Extract(zip, At(Fresh), stop);
+        if (why != "") return why;
+        Journal.Received = files;
+        if (VerifyStaged() is { Length: > 0 } again) return again;
+        if (versionOf(At(Fresh, Package.Exe)) != AppVersion.Parse(Journal.To)) return $"le programme reçu n'est pas {Package.Product} {Journal.To}";
         zip.Dispose();
         File.Delete(At(Zip));
         Move(Stage.Ready);
         return "";
     }
 
-    /// Contrôle complet à partir du disque seul : signature, version, noms, tailles et empreintes. Refait avant chaque utilisation.
-    public string VerifyStaged(TrustedKeys keys)
+    /// Contrôle des fichiers préparés, relus sur le disque : version, noms, tailles et empreintes. Refait avant chaque utilisation.
+    public string VerifyStaged()
     {
         try
         {
-            if (new FileInfo(At(ManifestFile)).Length > Package.MaxManifest || new FileInfo(At(SignatureFile)).Length != Package.SignatureBytes) return "le manifeste ou sa signature a changé";
-            var bytes = File.ReadAllBytes(At(ManifestFile));
-            if (!ManifestSignature.Verify(bytes, File.ReadAllBytes(At(SignatureFile)), keys)) return "la signature du mainteneur n'est pas valable";
-            var (m, why) = PackageManifest.Read(bytes);
-            if (m == null) return why;
-            if (m.Version != Journal.To || !(m.Number > AppVersion.Parse(Journal.From)!.Value)) return "la version du paquet n'est pas celle attendue";
-            if (!Directory.EnumerateFileSystemEntries(At(Fresh)).Select(Path.GetFileName).Order(StringComparer.Ordinal).SequenceEqual(m.Files.Select(f => f.Name).Order(StringComparer.Ordinal))) return "le contenu préparé a changé";
-            foreach (var f in m.Files) if (new FileInfo(At(Fresh, f.Name)).Length != f.Size || Package.Hash(At(Fresh, f.Name)) != f.Sha256) return $"{f.Name} a changé depuis le téléchargement";
+            if (!(AppVersion.Parse(Journal.To)!.Value > AppVersion.Parse(Journal.From)!.Value)) return "la version du paquet n'est pas celle attendue";
+            var names = Package.Names.Order(StringComparer.Ordinal).ToList();
+            if (!Journal.Received.Select(f => f.Name).Order(StringComparer.Ordinal).SequenceEqual(names) || !Directory.EnumerateFileSystemEntries(At(Fresh)).Select(e => Path.GetFileName(e)).Order(StringComparer.Ordinal).SequenceEqual(names)) return "le contenu préparé a changé";
+            foreach (var f in Journal.Received) if (new FileInfo(At(Fresh, f.Name)).Length != f.Size || Package.Hash(At(Fresh, f.Name)) != f.Sha256) return $"{f.Name} a changé depuis le téléchargement";
             return "";
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or CryptographicException) { return $"le paquet préparé est illisible ({e.Message.TrimEnd('.')})"; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"le paquet préparé est illisible ({e.Message.TrimEnd('.')})"; }
     }
 
     // ---- Accord donné
@@ -202,12 +202,11 @@ public sealed class UpdateTransaction
     /// Un fichier LICENSE différent appartient à autre chose : il n'est ni sauvegardé, ni remplacé. Absent, il n'est pas créé.
     public void Engage(string license, int results, int parent, DateTime parentStart)
     {
-        var fresh = PackageManifest.Read(File.ReadAllBytes(At(ManifestFile))).Manifest ?? throw new IOException("Le manifeste a changé.");
         Directory.CreateDirectory(At(Backup));
         foreach (var n in Package.Names) File.Delete(At(Backup, n));
         File.Delete(At(Proof));
         var files = new List<JournalFile>();
-        foreach (var f in fresh.Files.OrderBy(f => f.Name == Package.Exe)) // l'exécutable en dernier
+        foreach (var f in Journal.Received.OrderBy(f => f.Name == Package.Exe)) // l'exécutable en dernier
         {
             string target = Target(f.Name);
             if (f.Name != Package.Exe && (!File.Exists(target) || Package.Hash(target) is var h && (h != license || h == f.Sha256))) continue;
@@ -359,7 +358,7 @@ public sealed class UpdateTransaction
             Try(() => { if (!Directory.EnumerateFileSystemEntries(sub).Any()) Directory.Delete(sub); });
         }
         if (!all) return false;
-        foreach (var n in new[] { Zip, ManifestFile, SignatureFile, Proof, Proof + ".tmp", ReadMe, JournalFileName + ".tmp" }) Try(() => File.Delete(At(n)));
+        foreach (var n in new[] { Zip, Proof, Proof + ".tmp", ReadMe, JournalFileName + ".tmp" }) Try(() => File.Delete(At(n)));
         if (!all) return false;
         Try(() => File.Delete(At(JournalFileName))); // en dernier : tant qu'il existe, le dossier est reconnu
         Try(() => { if (!Directory.EnumerateFileSystemEntries(Root).Any()) Directory.Delete(Root); });

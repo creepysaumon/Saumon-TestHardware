@@ -3,7 +3,7 @@
 #
 # Essai réel des mises à jour sur ce PC, sans Internet et sans publication :
 #   powershell -ExecutionPolicy Bypass -File tools\recette-maj.ps1
-# Compile deux versions de recette (0.2.1 et 0.2.2), les signe avec une clé jetable, puis joue la mise à jour et ses pannes.
+# Compile deux versions de recette (0.2.1 et 0.2.2), puis joue la mise à jour et ses pannes.
 # Tout se passe dans dist\recette-maj. Aucun composant du PC n'est testé, vos résultats et votre installation ne sont pas lus.
 param(
     [switch]$Garder,                       # réutilise les deux versions déjà compilées
@@ -17,49 +17,35 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $utf8 = New-Object Text.UTF8Encoding $false
 
 function Write-Check([string]$nom, [bool]$ok) { if ($ok) { Write-Host "OK     $nom" } else { Write-Host "ECHEC  $nom" -ForegroundColor Red; $script:echecs++ } }
-function Invoke-Tool([string[]]$arguments, [string]$entree = '') {
+function Invoke-Tool([string[]]$arguments) {
     $avant = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    $sortie = if ($entree) { $entree | & "$base\outil\livraison.exe" @arguments 2>&1 | Out-String } else { & "$base\outil\livraison.exe" @arguments 2>&1 | Out-String }
+    $sortie = & "$base\outil\livraison.exe" @arguments 2>&1 | Out-String
     $script:codeOutil = $LASTEXITCODE; $ErrorActionPreference = $avant
     $sortie
 }
 
-# ---- Compilation et signature
+# ---- Compilation
 
 if (-not $Garder) {
     if (Test-Path $base) { Remove-Item $base -Recurse -Force -Confirm:$false }
     New-Item -ItemType Directory $base | Out-Null
     [Console]::OutputEncoding = $utf8
-    $OutputEncoding = $utf8
     dotnet build "$depot\tools\livraison" -c Release -v q -nologo -o "$base\outil" | Out-Null
     if ($LASTEXITCODE) { throw "L'outil de livraison ne compile pas." }
-    # Clé jetable, hors du dépôt comme une vraie, supprimée dès les paquets signés. La phrase passe par l'entrée standard.
-    $coffre = Join-Path ([IO.Path]::GetTempPath()) ('saumon-cle-jetable-' + [Guid]::NewGuid().ToString('N'))
-    $phrase = [Guid]::NewGuid().ToString('N')
-    try {
-        $texte = Invoke-Tool @('creer-cle', $coffre) $phrase
-        if ($codeOutil) { throw $texte }
-        $publique = [regex]::Match($texte, '-----BEGIN PUBLIC KEY-----[\s\S]+?-----END PUBLIC KEY-----').Value
-        [IO.File]::WriteAllText("$base\cles-recette.pem", $publique + "`n", $utf8)
-        Invoke-Tool @('creer-cle', "$base\cle-refusee") $phrase | Out-Null
-        Write-Check 'Outil : une clé privée dans le dépôt est refusée' ($codeOutil -ne 0 -and -not (Test-Path "$base\cle-refusee"))
-        foreach ($v in '0.2.1', '0.2.2') {
-            Write-Host "Compilation de la recette $v..."
-            dotnet publish "$depot\src" -c Release -r win-x64 --self-contained true -v q -nologo -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
-                -p:Version=$v -p:Recette=true "-p:ClesPubliques=$base\cles-recette.pem" -o "$base\versions\$v" | Out-Host
-            if ($LASTEXITCODE) { throw "La version $v ne compile pas. Sur un PC instable, relancez avant de chercher une erreur dans le code." }
-            $pub = "$base\publication\$v"; New-Item -ItemType Directory $pub | Out-Null
-            $zip = "$pub\Saumon-TestHardware-v$v-win-x64.zip"
-            $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
-            foreach ($n in 'LICENSE', 'Saumon-TestHardware.exe') { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, "$base\versions\$v\$n", $n) | Out-Null }
-            $z.Dispose()
-            $r = Invoke-Tool @('manifeste', $zip); if ($codeOutil) { throw $r }
-            $r = Invoke-Tool @('signer', "$pub\Saumon-TestHardware-v$v-win-x64.manifest.json", (Get-ChildItem $coffre)[0].FullName) $phrase; if ($codeOutil) { throw $r }
-        }
-        $r = Invoke-Tool @('verifier', "$base\publication\0.2.2", "$base\cles-recette.pem")
-        Write-Check 'Outil : signature et contenu acceptés, mais version de recette refusée à la publication' ($codeOutil -ne 0 -and $r -match 'OK +contenu' -and $r -match 'recette')
+    foreach ($v in '0.2.1', '0.2.2') {
+        Write-Host "Compilation de la recette $v..."
+        dotnet publish "$depot\src" -c Release -r win-x64 --self-contained true -v q -nologo -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true `
+            -p:Version=$v -p:Recette=true -o "$base\versions\$v" | Out-Host
+        if ($LASTEXITCODE) { throw "La version $v ne compile pas. Sur un PC instable, relancez avant de chercher une erreur dans le code." }
+        $pub = "$base\publication\$v"; New-Item -ItemType Directory $pub | Out-Null
+        $z = [IO.Compression.ZipFile]::Open("$pub\Saumon-TestHardware-v$v-win-x64.zip", 'Create')
+        foreach ($n in 'LICENSE', 'Saumon-TestHardware.exe') { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, "$base\versions\$v\$n", $n) | Out-Null }
+        $z.Dispose()
     }
-    finally { if (Test-Path $coffre) { Remove-Item $coffre -Recurse -Force -Confirm:$false } }
+    $r = Invoke-Tool @('empaqueter', "$base\versions\0.2.2", "$base\refuse")
+    Write-Check 'Outil : une version de recette ne peut pas être empaquetée' ($codeOutil -ne 0 -and $r -match 'recette' -and -not (Test-Path "$base\refuse"))
+    $r = Invoke-Tool @('verifier', "$base\publication\0.2.2")
+    Write-Check 'Outil : contenu accepté, mais version de recette refusée à la publication' ($codeOutil -ne 0 -and $r -match 'OK +contenu' -and $r -match 'recette')
 }
 
 # ---- Scénarios

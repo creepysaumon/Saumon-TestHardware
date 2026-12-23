@@ -77,7 +77,7 @@ C'est aussi la solution quand l'installation intégrée n'est pas possible : dos
 | Quand | Ce qui part |
 |---|---|
 | Recherche (accord automatique, ou « Vérifier maintenant ») | Une demande Internet ordinaire à `api.github.com` : votre adresse IP et la version de l'application |
-| « Télécharger » | La même chose, plus le téléchargement de trois fichiers depuis le stockage de GitHub |
+| « Télécharger » | La même chose, plus le téléchargement du `.zip` depuis le stockage de GitHub |
 | « Ouvrir la page de téléchargement » | Votre navigateur ouvre la page GitHub |
 
 Ni compte, ni identifiant du PC, ni résultat, rapport, numéro de série, chemin ou événement Windows. Aucun contact pendant un test, avec `--worker`, `--selftest`, `--report`, `--demo`, `--captures`, ni pendant une restauration.
@@ -90,8 +90,9 @@ Ni compte, ni identifiant du PC, ni résultat, rapport, numéro de série, chemi
 
 ### Ce qui est vérifié, et les limites
 
-- Chaque version porte la signature du mainteneur (ECDSA P-256). L'application la contrôle avec une clé qu'elle contient déjà, puis contrôle la taille et l'empreinte de chaque fichier, une première fois au téléchargement et de nouveau juste avant l'installation. Un paquet non signé est toujours refusé.
-- Ce n'est **pas** une signature Windows (Authenticode) : SmartScreen peut réapparaître à la première ouverture d'une nouvelle version.
+- Le `.zip` reçu doit avoir exactement la taille et l'empreinte SHA-256 données par GitHub, contenir seulement `LICENSE` et `Saumon-TestHardware.exe`, et le programme doit porter le numéro annoncé. Les fichiers sont contrôlés de nouveau juste avant l'installation. Une version sans empreinte n'est jamais installée.
+- L'empreinte détecte un fichier abîmé ou différent de celui publié. Elle ne protège pas contre un piratage du compte GitHub du projet : les versions ne sont pas signées.
+- Il n'y a pas non plus de signature Windows (Authenticode) : SmartScreen peut réapparaître à la première ouverture d'une nouvelle version.
 - L'installation intégrée demande un disque NTFS ou ReFS de ce PC, un dossier que vous pouvez modifier et environ 450 Mo libres.
 - L'ancienne version est gardée sur le même disque. Une panne de ce disque, ou une coupure de courant qui abîme aussi la sauvegarde, peut empêcher le retour automatique : il reste l'installation à la main.
 - Tant que la nouvelle version n'a pas confirmé qu'elle fonctionne, aucun test ne peut commencer.
@@ -371,7 +372,7 @@ Des rapports de démonstration, sur données fictives, sont dans `docs/demo` (r�
 dotnet publish src -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
 ```
 
-Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Une version compilée ainsi annonce les mises à jour, mais ne les installe elle-même que si `src/cles-publiques.pem` contient la clé publique du mainteneur. Préparer et signer une version : [docs/livraison/publier.md](docs/livraison/publier.md).
+Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer et publier une version : [docs/livraison/publier.md](docs/livraison/publier.md).
 
 ## Vérifier
 
@@ -379,7 +380,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Une versi
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
   `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
-- `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2), les signe avec une clé jetable et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
+- `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2) et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.

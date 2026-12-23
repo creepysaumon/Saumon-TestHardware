@@ -18,7 +18,6 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
     <NoWarn>$(NoWarn);CA2014;WPF0001</NoWarn>
-    <ClesPubliques Condition="'$(ClesPubliques)' == ''">cles-publiques.pem</ClesPubliques>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <!-- Pas de chemin du PC de compilation dans le fichier publié. -->
@@ -33,8 +32,6 @@
     <Using Include="System.IO" />
     <None Include="../LICENSE" Link="LICENSE" CopyToPublishDirectory="Always" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Resource Include="saumon.ico" />
-    <!-- Confiance des mises à jour. ClesPubliques : fichier de clés d'essai, pour la recette locale seulement. -->
-    <EmbeddedResource Include="$(ClesPubliques)" LogicalName="cles-publiques.pem" />
     <EmbeddedResource Include="../LICENSE" LogicalName="LICENSE" />
     <PackageReference Include="System.Management" Version="9.0.0" />
   </ItemGroup>

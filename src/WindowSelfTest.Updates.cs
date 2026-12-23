@@ -127,11 +127,11 @@ public static partial class WindowSelfTest
         C("« Retour » : le clavier revient sur le bouton d'entrée", Focused(w) == w.UpdateButton);
         Close(w);
 
-        // Compilation sans clé publique.
-        s = Place(data).S; s.New();
-        w = OpenWith(h, s.Service(TrustedKeys.None));
+        // GitHub ne donne pas l'empreinte du paquet.
+        s = Place(data).S; s.New(); s.Net.Digest = _ => null;
+        w = OpenWith(h, s.Service());
         Click(w.UpdateButton); Pump(); Click(w.UpdateCheck); Until(() => Shown(w.UpdateNew));
-        C("sans clé publique : version annoncée, téléchargement intégré absent et expliqué, page proposée", !Shown(w.UpdateDownload) && Shown(w.UpdatePage) && w.UpdateNewWhy.Text.Contains("clé publique") && w.UpdateNewWhy.Text.Contains(".zip"));
+        C("sans empreinte : version annoncée, téléchargement intégré absent et expliqué, page proposée", !Shown(w.UpdateDownload) && Shown(w.UpdatePage) && w.UpdateNewWhy.Text.Contains("empreinte") && w.UpdateNewWhy.Text.Contains(".zip"));
         Close(w);
     }
 

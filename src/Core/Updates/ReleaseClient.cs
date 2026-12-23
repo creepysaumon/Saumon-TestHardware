@@ -24,7 +24,7 @@ public sealed class ReleaseException(NetFail kind, string message, DateTime? not
 public sealed record ReleaseAsset(long Id, string Name, long Size, string? Sha256);
 
 /// Dernière version stable publiée. Problem : elle peut être annoncée, mais pas installée d'ici, et pourquoi.
-public sealed record Release(AppVersion Version, string Notes, ReleaseAsset? Zip, ReleaseAsset? Manifest, ReleaseAsset? Signature, string Problem)
+public sealed record Release(AppVersion Version, string Notes, ReleaseAsset? Zip, string Problem)
 {
     public bool Installable => Problem == "";
     public string Page => $"https://github.com/{ReleaseClient.Repository}/releases/tag/v{Version}";
@@ -61,13 +61,22 @@ public sealed class ReleaseClient(HttpMessageHandler transport, AppVersion local
     /// Métadonnées de la dernière version stable, et rien d'autre.
     public async Task<Release> LatestAsync(CancellationToken stop)
     {
-        var bytes = await Bounded(new Uri($"https://{Api}/repos/{Repository}/releases/latest"), "application/vnd.github+json", MaxMetadata, null, stop).ConfigureAwait(false);
-        return Parse(bytes);
+        using var t = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        t.CancelAfter(MetadataTimeout);
+        return Parse(await Explain(async () =>
+        {
+            using var r = await Send(new Uri($"https://{Api}/repos/{Repository}/releases/latest"), "application/vnd.github+json", t.Token).ConfigureAwait(false);
+            using var from = await r.Content.ReadAsStreamAsync(t.Token).ConfigureAwait(false);
+            using var all = new MemoryStream();
+            var buf = new byte[1 << 14];
+            for (int n; (n = await from.ReadAsync(buf, t.Token).ConfigureAwait(false)) > 0;)
+            {
+                if (all.Length + n > MaxMetadata) throw new ReleaseException(NetFail.Invalid, "La réponse de GitHub est plus grande que prévu.");
+                all.Write(buf, 0, n);
+            }
+            return all.ToArray();
+        }, stop).ConfigureAwait(false));
     }
-
-    /// Manifeste ou signature : petit fichier, taille exacte exigée.
-    public Task<byte[]> SmallAsync(ReleaseAsset a, int max, CancellationToken stop) =>
-        a.Size <= 0 || a.Size > max ? throw new ReleaseException(NetFail.Invalid, $"{a.Name} n'a pas une taille plausible.") : Bounded(Address(a), "application/octet-stream", max, a.Size, stop);
 
     static Uri Address(ReleaseAsset a) => new($"https://{Api}/repos/{Repository}/releases/assets/{a.Id.ToString(CultureInfo.InvariantCulture)}");
 
@@ -97,26 +106,6 @@ public sealed class ReleaseClient(HttpMessageHandler transport, AppVersion local
             }
             if (total != a.Size) throw new ReleaseException(NetFail.Offline, "La connexion s'est coupée avant la fin du téléchargement.");
             return Convert.ToHexStringLower(sha.GetHashAndReset());
-        }, stop).ConfigureAwait(false);
-    }
-
-    async Task<byte[]> Bounded(Uri uri, string accept, int max, long? exact, CancellationToken stop)
-    {
-        using var t = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        t.CancelAfter(MetadataTimeout);
-        return await Explain(async () =>
-        {
-            using var r = await Send(uri, accept, t.Token).ConfigureAwait(false);
-            using var from = await r.Content.ReadAsStreamAsync(t.Token).ConfigureAwait(false);
-            using var all = new MemoryStream();
-            var buf = new byte[1 << 14];
-            for (int n; (n = await from.ReadAsync(buf, t.Token).ConfigureAwait(false)) > 0;)
-            {
-                if (all.Length + n > (exact ?? max)) throw new ReleaseException(NetFail.Invalid, "La réponse de GitHub est plus grande que prévu.");
-                all.Write(buf, 0, n);
-            }
-            if (exact is { } e && all.Length != e) throw new ReleaseException(NetFail.Invalid, "La réponse de GitHub est incomplète.");
-            return all.ToArray();
         }, stop).ConfigureAwait(false);
     }
 
@@ -210,17 +199,11 @@ public sealed class ReleaseClient(HttpMessageHandler transport, AppVersion local
                 string? digest = a.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
                 all.Add(new(a.GetProperty("id").GetInt64(), name, a.GetProperty("size").GetInt64(), digest?.StartsWith("sha256:", StringComparison.Ordinal) == true ? digest[7..].ToLowerInvariant() : null));
             }
-            string problem = "";
-            ReleaseAsset? One(string name, string what)
-            {
-                var same = all.Where(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (same is [var one] && one.Name == name && one.Id > 0 && one.Size > 0) return one;
-                if (problem == "") problem = same.Count == 0 ? $"{what} est absent de cette version" : $"{what} est ambigu dans cette version";
-                return null;
-            }
-            var zip = One(Package.ZipName(v), "le paquet pour Windows 64 bits");
-            if (zip?.Size > Package.MaxZip) problem = "le paquet dépasse la taille acceptée";
-            return new(v, Plain(o.TryGetProperty("body", out var b) ? b.GetString() : ""), zip, One(Package.ManifestName(v), "le manifeste"), One(Package.SignatureName(v), "la signature du mainteneur"), problem);
+            var same = all.Where(a => a.Name.Equals(Package.ZipName(v), StringComparison.OrdinalIgnoreCase)).ToList();
+            var zip = same is [var one] && one.Name == Package.ZipName(v) && one.Id > 0 && one.Size > 0 ? one : null;
+            string problem = same.Count == 0 ? "le paquet pour Windows 64 bits est absent de cette version" : zip == null ? "le paquet pour Windows 64 bits est ambigu dans cette version"
+                : zip.Size > Package.MaxZip ? "le paquet dépasse la taille acceptée" : !Package.IsHash(zip.Sha256) ? "GitHub ne donne pas l'empreinte SHA-256 du paquet, il ne pourrait pas être vérifié" : "";
+            return new(v, Plain(o.TryGetProperty("body", out var b) ? b.GetString() : ""), zip, problem);
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
         { throw new ReleaseException(NetFail.Invalid, "La réponse de GitHub est illisible."); }

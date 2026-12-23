@@ -16,10 +16,10 @@
 ## Installer cette version
 
 Depuis la 0.2.0 ou plus ancien, faites-le une dernière fois à la main : fermez l'application, téléchargez le `.zip` ci-dessous et décompressez-le par-dessus l'ancien dossier. Vos résultats sont retrouvés.
-Les fichiers `.manifest.json` et `.sig` servent à l'application : vous n'en avez pas besoin.
 
 ## À savoir
 
-- L'application n'a pas de signature Windows : SmartScreen peut s'afficher. La signature des mises à jour est contrôlée par l'application elle-même, pas par Windows.
+- L'application n'a pas de signature Windows : SmartScreen peut s'afficher.
+- Avant d'installer une mise à jour, l'application vérifie que le fichier reçu est exactement celui publié sur GitHub (empreinte SHA-256). Cela ne protège pas contre un piratage du compte GitHub du projet.
 - L'installation intégrée demande un dossier modifiable sur un disque NTFS ou ReFS du PC. Sinon, l'installation manuelle reste possible.
 - Les tests, leurs durées et leurs seuils ne changent pas. Ils fonctionnent toujours sans Internet.
