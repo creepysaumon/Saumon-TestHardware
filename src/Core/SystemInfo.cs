@@ -101,7 +101,15 @@ public sealed class SystemInfo
     public sealed record PhysicalProbe(int Number, Native.DiskId? Id, int Port, long Size, string Pnp, int? MediaType, int? Health, int? Bus);
 
     /// État des SSD relu maintenant : une hausse d'erreurs ou une alerte apparue pendant les tests doit se voir. Illisible : l'état précédent reste.
-    public void RefreshHealth() => Disks = Disks.Select(d => Native.ReadNvmeHealth(d.Number) is { } n ? d with { Nvme = n } : d).ToList();
+    public void RefreshHealth() => Disks = Disks.Select(d => DiskSafety.Health(d) is { } n ? d with { Nvme = n } : d).ToList();
+
+    /// État de santé déclaré maintenant par Windows pour un disque ; null s'il est inconnu.
+    public static int? HealthNow(int disk)
+    {
+        foreach (var o in Query("SELECT DeviceId,HealthStatus FROM MSFT_PhysicalDisk", @"root\Microsoft\Windows\Storage"))
+            if (o["DeviceId"] as string == disk.ToString(CultureInfo.InvariantCulture) && o["HealthStatus"] is { } h) return HealthOf(new Dictionary<int, int> { [disk] = Convert.ToInt32(h) }, disk);
+        return null;
+    }
 
     static List<DiskInfo> ReadDisks()
     {

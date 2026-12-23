@@ -61,6 +61,23 @@ public sealed class DiskSession : IDisposable
         return null;
     }
 
+    /// Dossier proposé à la place de la racine : même volume, existant, sans lien ni point de réanalyse. Null : accepté, sinon la raison du refus.
+    public static string? CheckFolder(string root, string folder)
+    {
+        if (CheckForm(root, folder) is { } why) return why;
+        if (!Directory.Exists(folder)) return $"le dossier {folder} n'existe pas";
+        if (!string.Equals(Native.VolumePath(folder), root, StringComparison.OrdinalIgnoreCase)) return $"{folder} n'est pas sur le volume {root} (point de montage ou lien) : essai refusé";
+        return Redirected(folder, root);
+    }
+
+    /// Aucun élément du chemin ne doit être un lien ou un point de réanalyse.
+    static string? Redirected(string dir, string root)
+    {
+        for (var d = new DirectoryInfo(dir); d != null && d.FullName.Length > root.Length; d = d.Parent)
+            if (d.Exists && d.Attributes.HasFlag(FileAttributes.ReparsePoint)) return $"{d.FullName} est un lien ou un point de réanalyse : essai refusé";
+        return null;
+    }
+
     /// Identifie le volume d'une racine : lecteur fixe local, monté directement (pas de lettre substituée), avec un GUID.
     public static VolumeId Identify(string root)
     {
@@ -84,15 +101,10 @@ public sealed class DiskSession : IDisposable
         if (CheckForm(root, folder) is { } why) throw new ArgumentException(why);
         var v = Identify(root);
         string dir = folder ?? System.IO.Path.Combine(root, FolderName);
-        if (folder != null && !string.Equals(Native.VolumePath(folder), root, StringComparison.OrdinalIgnoreCase))
-            throw new NotSupportedException($"{folder} n'est pas sur le volume {root} (point de montage ou lien) : essai refusé");
-        // Aucun élément du chemin ne doit être un lien ou un point de réanalyse.
-        for (var d = new DirectoryInfo(dir); d != null && d.FullName.Length > root.Length; d = d.Parent)
-            if (d.Exists && d.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new NotSupportedException($"{d.FullName} est un lien ou un point de réanalyse : essai refusé");
+        if ((folder != null ? CheckFolder(root, folder) : Redirected(dir, root)) is { } refused) throw new NotSupportedException(refused);
         bool created = false;
         if (!Directory.Exists(dir))
         {
-            if (folder != null) throw new NotSupportedException($"le dossier {folder} n'existe pas");
             Directory.CreateDirectory(dir);
             created = true;
         }
@@ -142,7 +154,9 @@ public sealed class DiskSession : IDisposable
         if (_disposed) return;
         _disposed = true;
         Handle.Dispose(); // DeleteOnClose : le système supprime ce fichier, et lui seul
-        if (!File.Exists(Path)) Change(l => l.RemoveAll(x => x.Guid == _entry.Guid && x.FileId == _entry.FileId && x.Name == _entry.Name));
+        // Registre occupé : l'inscription reste, le prochain démarrage constatera que le fichier n'existe plus.
+        try { if (!File.Exists(Path)) Change(l => l.RemoveAll(x => x.Guid == _entry.Guid && x.FileId == _entry.FileId && x.Name == _entry.Name)); }
+        catch (IOException) { }
         if (_entry.CreatedDir) TryRemoveDir(_dir);
     }
 
@@ -155,7 +169,25 @@ public sealed class DiskSession : IDisposable
 
     public static List<LedgerEntry> Ledger() { lock (Gate) return Store.Load<List<LedgerEntry>>(LedgerPath) ?? []; }
 
-    /// Modifie le registre sous verrou, inter-processus compris.
+    /// Un seul essai à la fois sur un même support, toutes instances et lignes de commande confondues. Null : un autre essai est en cours.
+    /// À libérer sur le même fil. Le verrou disparaît avec le processus.
+    public static IDisposable? Claim(string support)
+    {
+        Mutex m;
+        try { m = new Mutex(false, $@"Global\Saumon-TestHardware-essai-{support}"); }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException) { return null; } // tenu par un autre compte
+        try { if (m.WaitOne(0)) return new Hold(m); }
+        catch (AbandonedMutexException) { return new Hold(m); } // l'essai précédent s'est arrêté brutalement : la place est libre
+        m.Dispose();
+        return null;
+    }
+
+    sealed class Hold(Mutex m) : IDisposable
+    {
+        public void Dispose() { m.ReleaseMutex(); m.Dispose(); }
+    }
+
+    /// Modifie le registre sous verrou, inter-processus compris. Sans le verrou, rien n'est modifié : IOException.
     public static void Change(Action<List<LedgerEntry>> edit)
     {
         lock (Gate)
@@ -165,6 +197,7 @@ public sealed class DiskSession : IDisposable
             try
             {
                 try { owned = m.WaitOne(5000); } catch (AbandonedMutexException) { owned = true; }
+                if (!owned) throw new IOException("le registre des fichiers d'essai est occupé par une autre instance de l'application");
                 var l = Store.Load<List<LedgerEntry>>(LedgerPath) ?? [];
                 edit(l);
                 Store.WriteThrough(LedgerPath, l);
@@ -182,7 +215,11 @@ public sealed class DiskSession : IDisposable
     {
         int deleted = 0;
         var kept = new List<string>();
-        Change(list =>
+        try { Change(Clean); }
+        catch (IOException e) { kept.Add($"nettoyage remis à plus tard : {e.Message}"); }
+        return new CleanReport(deleted, kept);
+
+        void Clean(List<LedgerEntry> list)
         {
             foreach (var e in list.ToList())
             {
@@ -210,8 +247,7 @@ public sealed class DiskSession : IDisposable
                 }
                 if (doubt != null) { e.Doubt = doubt; kept.Add($"{where} : préservé, {doubt}"); }
             }
-        });
-        return new CleanReport(deleted, kept);
+        }
     }
 
     static bool Alive(int pid, long start)

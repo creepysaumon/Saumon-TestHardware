@@ -32,7 +32,9 @@ public partial class MainWindow : Window
     readonly Dictionary<string, DiskLevel> _diskLevels = []; // niveau par disque ; absent : « État du support », sans écriture
     int? _diskSeconds;  // profil du test SSD sur fichier temporaire ; null suit le profil
     int _boardSeconds;  // parcours carte mère : 0 = analyse passive
-    List<TestDef> PlanNow() => TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds);
+    readonly Dictionary<string, string> _diskFolders = []; // dossier accessible choisi quand la racine d'un disque est refusée, gardé pendant la session
+    List<TestDef> PlanNow() => TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds)
+        .Select(t => _diskFolders.TryGetValue(t.BoardDisk ?? t.Key, out var f) ? t with { Folder = f } : t).ToList();
     string? _gpuCard;   // repère de la carte choisie ; null pour toutes
     readonly Dictionary<int, Border> _cores = [];
     readonly HashSet<int> _badCores = [];
@@ -473,6 +475,7 @@ public partial class MainWindow : Window
     {
         var faults = r.Errors.Where(e => e.Disk is { Kind: DiskFault.Data } && e.Disk.Origin == CpuFault.Divergence).Select(e => e.Disk!).ToList();
         var disk = _sys?.Disks.FirstOrDefault(d => d.Key == r.Key);
+        if (disk != null && r.Disk?.End == DiskSummary.Denied && disk.Testable) return FolderChoice(disk);
         if (faults.Count == 0 || disk == null) return null;
         var p = new StackPanel();
         foreach (var f in faults.Take(3))
@@ -487,12 +490,43 @@ public partial class MainWindow : Window
                 _guard.Replay = true;
                 replay.IsEnabled = false;
                 replay.Content = "Rejeu en cours…";
-                try { ShowBanner(await TestRunner.ReplayAsync(f, disk)); }
+                try { ShowBanner(await TestRunner.ReplayAsync(f, disk, _diskFolders.GetValueOrDefault(disk.Key, ""))); }
                 catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
                 finally { _guard.Replay = false; replay.IsEnabled = true; replay.Content = "Refaire ce motif (fichier neuf, 30 s)"; UpdateTotal(); }
             };
             p.Children.Add(replay);
         }
+        return p;
+    }
+
+    /// Racine du disque refusée par Windows : proposer un dossier accessible du même disque, contrôlé comme la racine. Jamais un autre disque, jamais de demande de droits.
+    StackPanel FolderChoice(DiskInfo disk)
+    {
+        var p = new StackPanel();
+        p.Children.Add(new TextBlock { Text = $"Windows refuse la création du fichier d'essai à la racine de {disk.TestPath}. Rien n'a été écrit. Vous pouvez choisir un dossier de ce même disque où vous avez le droit d'écrire.", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
+        var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        void Use(string folder)
+        {
+            if (DiskSession.CheckFolder(disk.TestPath, folder) is { } why) { ShowBanner($"Dossier non retenu : {why}."); return; }
+            _diskFolders[disk.Key] = folder;
+            BuildPlan();
+            ShowBanner($"Les prochains essais sur {disk.TestPath} utiliseront un fichier temporaire neuf dans {folder}. Relancez le test quand vous le souhaitez.");
+        }
+        string temp = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()));
+        if (DiskSession.CheckFolder(disk.TestPath, temp) == null)
+        {
+            var mine = new Button { Content = "Utiliser mon dossier temporaire", ToolTip = temp, Margin = new Thickness(0, 0, 8, 4) };
+            mine.Click += (_, _) => Use(temp);
+            row.Children.Add(mine);
+        }
+        var pick = new Button { Content = "Choisir un dossier de ce disque…", Margin = new Thickness(0, 0, 8, 4) };
+        pick.Click += (_, _) =>
+        {
+            var dlg = new Microsoft.Win32.OpenFolderDialog { Title = $"Dossier accessible sur {disk.TestPath}", InitialDirectory = disk.TestPath };
+            if (dlg.ShowDialog(this) == true) Use(System.IO.Path.TrimEndingDirectorySeparator(dlg.FolderName));
+        };
+        row.Children.Add(pick);
+        p.Children.Add(row);
         return p;
     }
 
@@ -646,19 +680,30 @@ public partial class MainWindow : Window
 
     async void Start_Click(object sender, RoutedEventArgs e) => await RunTests(Selected);
 
+    /// Dernière réparation déclarée : les essais plus anciens ne bloquent plus. Une simple réinitialisation des alertes ne lève pas un risque pour les données.
+    DateTime? SinceFor(string key) => _repairs.TryGetValue(key, out var r) ? r : null;
+
     async Task RunTests(List<TestDef> tests)
     {
         if (tests.Count == 0 || !_guard.Idle) return;
         if (tests.Any(t => t.Workers.Length > 0 || t.Id == "board" && t.Seconds > 10) && MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
             "Avant de commencer", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        // Écriture de test : cible, volume, durée, octets maximum et espace laissé, rappelés et acceptés support par support.
-        foreach (var t in tests.Where(t => t.Workers is [("disk", _)]).ToList())
+        // Écriture de test : cible, durée, octets maximum et espace laissé, rappelés et acceptés support par support, préparation du parcours carte mère comprise.
+        foreach (var d in _sys!.Disks)
         {
-            var d = _sys!.Disks.First(x => x.Key == t.Key);
+            int ssd = tests.FindIndex(t => t.Key == d.Key && t.Workers is [("disk", _)]), board = tests.FindIndex(t => t.Id == "board" && t.Seconds > 10 && t.BoardDisk == d.Key);
+            if (ssd < 0 && board < 0) continue;
             long free;
             try { free = new DriveInfo(d.TestPath).AvailableFreeSpace; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { free = 0; }
-            if (MessageBox.Show(this, DiskSafety.Announce(d, DiskProfile.For(t.Seconds), free) + "\n\nLancer ce test d'écriture ?", "Test d'intégrité sur fichier temporaire", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
-                tests.Remove(t);
+            string what = ssd >= 0 ? DiskSafety.Announce(d, DiskProfile.For(tests[ssd].Seconds).Cap, Diagnosis.Duration(tests[ssd].Seconds), free, tests[ssd].Folder)
+                + (board >= 0 ? " Le parcours carte mère préparera lui aussi un fichier temporaire sur ce disque : ses écritures sont comprises dans cette limite." : "")
+                : DiskSafety.Announce(d, DiskProfile.BoardCap, "préparation du parcours carte mère", free, tests[board].Folder);
+            bool ok = MessageBox.Show(this, what + "\n\nAutoriser ces écritures de test ?", "Écritures de test sur un disque", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            if (ok && DiskSafety.HistoryBlock(_results, d.Key, SinceFor(d.Key)) is { } bad)
+                ok = MessageBox.Show(this, $"Attention, {bad}.\n\nVos fichiers importants de ce disque sont-ils sauvegardés ailleurs ?", "Vos données d'abord", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+            if (board >= 0) tests[board] = ok ? tests[board] with { DataSafe = true } : tests[board] with { BoardDisk = null, BoardDiskWhy = "vous n'avez pas autorisé l'écriture d'un fichier temporaire" };
+            if (ssd >= 0 && ok) tests[ssd] = tests[ssd] with { DataSafe = true };
+            else if (ssd >= 0) tests.RemoveAt(ssd);
         }
         if (tests.Count == 0) return;
 
@@ -669,7 +714,7 @@ public partial class MainWindow : Window
         _guard.Campaign = true;
         _session = _session.ForCampaign(DateTime.UtcNow, _results, _sys!.Disks);
         SetRunning(true);
-        var runner = new TestRunner(_sys!.Disks);
+        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor };
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
         string? halted = null;

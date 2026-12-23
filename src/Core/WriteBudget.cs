@@ -42,6 +42,7 @@ public sealed class WriteBudget
             if (sent is { } s && s >= 0 && s < granted) _used[disk] = Math.Max(0, _used.GetValueOrDefault(disk) - (granted - s));
     }
 
+    public long CapOf(string disk) { lock (_gate) return _cap.GetValueOrDefault(disk); }
     public long Used(string disk) { lock (_gate) return _used.GetValueOrDefault(disk); }
     public long Remaining(string disk) { lock (_gate) return _cap.TryGetValue(disk, out long c) ? c - _used.GetValueOrDefault(disk) : 0; }
 }

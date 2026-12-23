@@ -160,7 +160,8 @@ public static class WorkerHost
                 default: throw new NotSupportedException($"Test inconnu : {kind}");
             }
         }
-        catch (Exception e) when (e is NotSupportedException or DllNotFoundException or OutOfMemoryException or ArgumentException or InvalidDataException or InconclusiveException)
+        catch (Exception e) when (e is NotSupportedException or DllNotFoundException or OutOfMemoryException or ArgumentException or InvalidDataException or InconclusiveException
+            || kind == "disk" && e is IOException or UnauthorizedAccessException)
         {
             ctx.Send(new Msg { T = "skip", Text = e is DllNotFoundException ? "OpenCL n'est pas installé (pilote graphique manquant ?)." : e.Message });
             return ctx.Errors > 0 ? 2 : 3;

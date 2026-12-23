@@ -9,7 +9,7 @@ namespace Saumon;
 
 /// Recette du test disque et du diagnostic SSD : entrées-sorties simulées en mémoire, horloge contrôlée, fichiers seulement dans un dossier temporaire privé.
 /// Aucun vrai lecteur n'est parcouru, aucun fichier de l'utilisateur n'est lu ni écrit.
-public static class DiskSelfTest
+public static partial class DiskSelfTest
 {
     /// Horloge de recette : avance d'un pas fixe à chaque accès.
     public sealed class Clock(double step = 0.01) : IDiskClock
@@ -99,6 +99,8 @@ public static class DiskSelfTest
         Compatibility(C);
         Health(C);
         Protocol(C);
+        Regressions(C);
+        Safety(C);
     }
 
     static void Integrity(Action<string, bool> C)

@@ -50,6 +50,8 @@ public interface IDiskSink
     void SequentialRead(long bytes, double seconds);
 }
 
+public delegate void PatternFill(Span<byte> buf, string pattern, ulong seed, long offset);
+
 public sealed class DiskOptions
 {
     public string Target { get; set; } = "";
@@ -72,6 +74,8 @@ public sealed class DiskOptions
     public double Rest { get; set; }
     /// Contrôle du générateur de l'hôte avant de juger un écart ; remplaçable par la recette.
     public Func<bool> ReferenceCheck { get; set; } = DiskPattern.SelfCheck;
+    /// Générateur du motif ; la recette le remplace pour simuler un processeur qui se trompe.
+    public PatternFill Fill { get; set; } = DiskPattern.Fill;
     /// Mode « serve » (parcours carte mère) : le coordinateur dit quand relire. Vrai : relectures en pause, le fichier reste ouvert et intact.
     public Func<bool>? Paused { get; set; }
 }
@@ -115,6 +119,17 @@ public static unsafe class DiskEngine
             r2 = (byte*)NativeMemory.AlignedAlloc(Block, 4096);
             var faults = 0;
             bool stopAll = false;
+            // Vrai après une vérification dont toute la plage demandée a été reçue et retrouvée identique : c'est la seule chose qui compte comme couverture.
+            bool matched = false;
+
+            // Calcul des données attendues : temps du processeur compté à part, jamais dans les débits du disque.
+            void Compute(byte* buf, int len, long at)
+            {
+                double t0 = clock.Elapsed;
+                o.Fill(new Span<byte>(buf, len), o.Pattern, o.Seed, at);
+                s.CpuSeconds += clock.Elapsed - t0;
+                s.CpuBytes += len;
+            }
 
             bool Expired() => clock.Stop || clock.Elapsed >= o.Seconds || stopAll;
             void Timed(double ms, string what)
@@ -176,6 +191,7 @@ public static unsafe class DiskEngine
             bool Verify(long at, int len, string op, int depth = 1, byte* buf = null, int got = -1, double ms = -1)
             {
                 buf = buf == null ? r : buf;
+                matched = false;
                 if (got < 0)
                 {
                     Gate();
@@ -189,12 +205,12 @@ public static unsafe class DiskEngine
                 s.ReadTotal += got;
                 sink.Tick();
                 if (op == Sequential && got == len) sink.SequentialRead(got, ms / 1000);
-                DiskPattern.Fill(new Span<byte>(w, len), o.Pattern, o.Seed, at);
-                var exp = new ReadOnlySpan<byte>(w, len);
-                var seen = new ReadOnlySpan<byte>(buf, got);
-                bool equal = seen.SequenceEqual(exp[..got]);
-                if (got == len && equal) return true;
-                if (!equal) return Mismatch(at, len, got, buf);
+                Compute(w, len, at);
+                double c0 = clock.Elapsed;
+                bool equal = new ReadOnlySpan<byte>(buf, got).SequenceEqual(new ReadOnlySpan<byte>(w, got));
+                s.CpuSeconds += clock.Elapsed - c0;
+                if (!equal && !Mismatch(at, len, got, buf)) return false;
+                if (got == len) return matched = true;
                 s.ShortReads++;
                 if (faults < MaxDetailed)
                     sink.Error($"{o.Target} : lecture courte à {DiskSummary.Size(at)} ({got} octets reçus sur {len}). La partie reçue est correcte ; le reste n'est pas vérifié et ne compte pas",
@@ -202,24 +218,61 @@ public static unsafe class DiskEngine
                 return true;
             }
 
+            DiskFault Describe(ReadOnlySpan<byte> exp, ReadOnlySpan<byte> seen, int first, string origin, long at)
+            {
+                long bits = 0, bytes = 0;
+                for (int i = first; i < seen.Length; i++) if (seen[i] != exp[i]) { bytes++; bits += BitOperations.PopCount((uint)(seen[i] ^ exp[i])); }
+                return new DiskFault
+                {
+                    Id = ++faults, Kind = DiskFault.Data, Origin = origin, Target = o.Target, Offset = at, Block = at / Block, Requested = exp.Length, Received = seen.Length, Pattern = o.Pattern,
+                    Seed = o.Seed, ByteOffset = at + first, Expected = exp[first], Read = seen[first], BitsDiffering = bits, BytesDiffering = bytes,
+                };
+            }
+
+            // Relecture indépendante, dans un autre tampon : elle complète la première observation, déjà transmise.
+            void Reread(DiskFault f, long at, int len, int got, byte* buf)
+            {
+                try
+                {
+                    int again = ReadFull(r2, at, len);
+                    s.ReadTotal += again;
+                    var second = new ReadOnlySpan<byte>(r2, again);
+                    f.Reread = again < len ? "impossible (lecture courte)"
+                        : second[..got].SequenceEqual(new ReadOnlySpan<byte>(buf, got)) ? "identique : écart persistant"
+                        : second.SequenceEqual(new ReadOnlySpan<byte>(w, len)) ? "correcte : écart passager"
+                        : "différente des deux";
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { f.Reread = $"impossible ({e.Message})"; }
+                sink.Update(f);
+            }
+
             bool Mismatch(long at, int len, int got, byte* buf)
             {
-                var exp = new ReadOnlySpan<byte>(w, len);
+                var exp = new Span<byte>(w, len);
                 var seen = new ReadOnlySpan<byte>(buf, got);
+                // L'erreur volontaire est un octet précis et un seul bit. Elle est retirée de la comparaison : tout autre écart de la même plage reste un vrai écart.
+                long mark = Block + 777 - at;
+                if (o.Inject && mark >= 0 && mark < got && (seen[(int)mark] ^ exp[(int)mark]) == 4)
+                {
+                    int m = (int)mark;
+                    if (!s.InjectSeen)
+                    {
+                        s.InjectSeen = true;
+                        var one = Describe(exp[..(m + 1)], seen[..(m + 1)], m, CpuFault.Injection, at);
+                        (one.Requested, one.Received) = (len, got);
+                        sink.Error($"{o.Target} : erreur volontaire retrouvée à l'octet {one.ByteOffset:N0} du fichier temporaire (bloc {one.Block}), comme prévu", one);
+                        Reread(one, at, len, got, buf);
+                    }
+                    exp[m] ^= 4;
+                    if (seen.SequenceEqual(exp[..got])) return true;
+                }
                 int first = 0;
                 while (first < got && seen[first] == exp[first]) first++;
-                long bits = 0, bytes = 0;
-                for (int i = first; i < got; i++) if (seen[i] != exp[i]) { bytes++; bits += BitOperations.PopCount((uint)(seen[i] ^ exp[i])); }
                 long abs = at + first;
-                bool injected = o.Inject && abs >= Block + 776 && abs < Block + 784;
-                if (injected && s.InjectSeen) return true; // déjà retrouvée : comptée une fois
-                bool refOk = injected || o.ReferenceCheck();
-                var f = new DiskFault
-                {
-                    Id = ++faults, Kind = DiskFault.Data, Origin = injected ? CpuFault.Injection : refOk ? CpuFault.Divergence : DiskFault.Reference, Target = o.Target,
-                    Offset = at, Block = at / Block, Requested = len, Received = got, Pattern = o.Pattern, Seed = o.Seed,
-                    ByteOffset = abs, Expected = exp[first], Read = seen[first], BitsDiffering = bits, BytesDiffering = bytes,
-                };
+                // L'hôte est contrôlé avant d'accuser le disque : valeurs connues, puis même plage recalculée dans un autre tampon.
+                Compute(r2, len, at);
+                bool refOk = o.ReferenceCheck() && r2[first] == exp[first];
+                var f = Describe(exp, seen, first, refOk ? CpuFault.Divergence : DiskFault.Reference, at);
                 // Motif v2 : le repère de la page lue dit d'où viennent les données.
                 if (o.Pattern == DiskPattern.V2)
                 {
@@ -231,33 +284,16 @@ public static unsafe class DiskEngine
                         if (from >= 0 && from != expected) f.FoundBlock = from * DiskPattern.Page / Block;
                     }
                 }
-                if (injected) s.InjectSeen = true;
-                else if (f.Origin == DiskFault.Reference) s.ReferenceFaults++;
+                if (f.Origin == DiskFault.Reference) s.ReferenceFaults++;
                 else s.DataFaults++;
                 string where = $"à l'octet {abs:N0} du fichier temporaire (bloc {at / Block})";
-                string text = f.Origin switch
-                {
-                    CpuFault.Injection => $"{o.Target} : erreur volontaire retrouvée {where}, comme prévu",
-                    DiskFault.Reference => $"{o.Target} : écart {where}, mais le calcul de référence de l'hôte est douteux : écart conservé, non attribué au disque",
-                    _ => $"{o.Target} : données relues différentes {where} : attendu 0x{f.Expected:X2}, lu 0x{f.Read:X2}, {bits} bit(s) différent(s)" + (f.FoundBlock >= 0 ? $", données du bloc {f.FoundBlock} lues à la place" : ""),
-                };
+                string text = f.Origin == DiskFault.Reference
+                    ? $"{o.Target} : écart {where}, mais le calcul de référence de l'hôte est douteux : écart conservé, non attribué au disque"
+                    : $"{o.Target} : données relues différentes {where} : attendu 0x{f.Expected:X2}, lu 0x{f.Read:X2}, {f.BitsDiffering} bit(s) différent(s)" + (f.FoundBlock >= 0 ? $", données du bloc {f.FoundBlock} lues à la place" : "");
                 sink.Error(text, f); // première observation transmise avant tout nouvel essai
-                // Relecture indépendante, dans un autre tampon.
-                try
-                {
-                    int again = ReadFull(r2, at, len);
-                    s.ReadTotal += again;
-                    var second = new ReadOnlySpan<byte>(r2, again);
-                    f.Reread = again < len ? "impossible (lecture courte)"
-                        : second.SequenceEqual(exp) ? "correcte : écart passager"
-                        : second[..got].SequenceEqual(seen) ? "identique : écart persistant"
-                        : "différente des deux";
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { f.Reread = $"impossible ({e.Message})"; }
-                sink.Update(f);
-                if (injected) return true;
+                Reread(f, at, len, got, buf);
                 // Risque d'intégrité : aucune charge supplémentaire. La sauvegarde passe avant tout nouvel essai.
-                s.End = f.Origin == DiskFault.Reference ? "référence de l'hôte douteuse" : DiskSummary.Integrity;
+                s.End = f.Origin == DiskFault.Reference ? DiskSummary.HostDoubt : DiskSummary.Integrity;
                 stopAll = true;
                 return false;
             }
@@ -274,7 +310,22 @@ public static unsafe class DiskEngine
                     s.Missing.Add($"espace libre passé sous la réserve de {DiskSummary.Size(o.Reserve)} pendant la préparation");
                     return false;
                 }
-                DiskPattern.Fill(new Span<byte>(w, Block), o.Pattern, o.Seed, at);
+                // Calculées deux fois et comparées avant l'envoi : un processeur qui se trompe ici ferait accuser le disque à la relecture.
+                Compute(w, Block, at);
+                Compute(r2, Block, at);
+                var ready = new ReadOnlySpan<byte>(w, Block);
+                var twice = new ReadOnlySpan<byte>(r2, Block);
+                if (!ready.SequenceEqual(twice))
+                {
+                    int diff = ready.CommonPrefixLength(twice);
+                    s.ReferenceFaults++;
+                    var f = Describe(ready, twice, diff, DiskFault.Reference, at);
+                    f.Reread = "sans objet : rien n'a été écrit";
+                    sink.Error($"{o.Target} : le processeur a calculé deux valeurs différentes pour la même donnée, avant toute écriture de ce bloc. Le disque n'est pas en cause ; essai arrêté", f);
+                    s.End = DiskSummary.HostDoubt;
+                    stopAll = true;
+                    return false;
+                }
                 bool inject = o.Inject && at == Block;
                 if (inject) w[777] ^= 4;
                 s.Submitted += Block; // réservé avant soumission : une écriture d'issue inconnue n'est jamais remboursée
@@ -333,16 +384,17 @@ public static unsafe class DiskEngine
                 string kind = pass == 1 ? "relecture" : pass == 2 ? "relecture inversée" : "relecture permutée";
                 sink.Step($"{o.Target} {kind}, passe {pass}");
                 long[] order = Order(blocks, pass, o.Seed);
-                long done = 0;
+                long good = 0;
                 foreach (long b in order)
                 {
                     if (Expired() || TargetChanged()) break;
                     if (!Verify(b * Block, Block, Sequential)) break;
+                    if (!matched) continue; // lecture courte : signalée, jamais comptée comme vérifiée
                     seenBlocks[b] = true;
-                    done++;
+                    good++;
                 }
                 s.Verified = seenBlocks.LongCount(x => x) * Block;
-                if (done == blocks) s.Passes++;
+                if (good == blocks) s.Passes++;
                 if (Expired()) break;
 
                 sink.Step($"{o.Target} lectures aléatoires et franchissements de frontières");
@@ -384,16 +436,26 @@ public static unsafe class DiskEngine
             bool QueueDepth(IDiskQueue q, int depth)
             {
                 const int len = DiskPattern.Page;
+                if (len % ls != 0) return true;
                 Gate();
                 double until = Math.Min(o.Seconds, clock.Elapsed + Math.Max(2, o.Seconds * 0.04));
                 var bufs = new byte*[depth];
                 var mems = new NativeMemoryManager[depth];
+                var pending = new (Task<int> Task, long At, double T0)[depth];
+                long span = s.Written - len;
+                void Submit(int i)
+                {
+                    long at = rnd.NextInt64(span / align + 1) * align;
+                    new Span<byte>(bufs[i], len).Fill(0xA5);
+                    double t0 = clock.Elapsed;
+                    pending[i] = (q.ReadAsync(at, mems[i].Memory), at, t0);
+                }
                 try
                 {
                     for (int i = 0; i < depth; i++) { bufs[i] = (byte*)NativeMemory.AlignedAlloc(len, 4096); mems[i] = new NativeMemoryManager(bufs[i], len); }
-                    var pending = new (Task<int> Task, long At, double T0)[depth];
-                    long span = s.Written - len;
-                    for (int i = 0; i < depth; i++) { long at = rnd.NextInt64(span / align + 1) * align; new Span<byte>(bufs[i], len).Fill(0xA5); pending[i] = (q.ReadAsync(at, mems[i].Memory), at, clock.Elapsed); }
+                    double begun = clock.Elapsed, last = begun;
+                    try { for (int i = 0; i < depth; i++) Submit(i); }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Failed(e, 0, len, "une lecture en file"); return false; }
                     bool ok = true;
                     while (true)
                     {
@@ -402,17 +464,22 @@ public static unsafe class DiskEngine
                         int got;
                         try { got = task.GetAwaiter().GetResult(); }
                         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Failed(e, at, len, "une lecture en file"); ok = false; break; }
-                        if (!Verify(at, len, "lecture aléatoire en file", depth, bufs[k], got, (clock.Elapsed - t0) * 1000)) { ok = false; break; }
+                        last = clock.Elapsed;
+                        if (!Verify(at, len, "lecture aléatoire en file", depth, bufs[k], got, (last - t0) * 1000)) { ok = false; break; }
                         if (Expired() || clock.Elapsed >= until) break;
-                        long next = rnd.NextInt64(span / align + 1) * align;
-                        new Span<byte>(bufs[k], len).Fill(0xA5);
-                        pending[k] = (q.ReadAsync(next, mems[k].Memory), next, clock.Elapsed);
+                        try { Submit(k); }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Failed(e, at, len, "une lecture en file"); ok = false; break; }
                     }
-                    // Les lectures encore en vol se terminent avant la libération des tampons.
-                    try { Task.WaitAll(pending.Select(p => (Task)p.Task).ToArray()); } catch (AggregateException) { }
+                    // Lectures simultanées : le débit se calcule sur le temps écoulé, pas sur la somme des attentes.
+                    if (hist.TryGetValue(("lecture aléatoire en file", len, depth), out var h)) h.Wall = (h.Wall ?? 0) + last - begun;
                     return ok;
                 }
-                finally { for (int i = 0; i < depth; i++) if (bufs[i] != null) NativeMemory.AlignedFree(bufs[i]); }
+                finally
+                {
+                    // Les lectures encore en vol se terminent avant la libération des tampons, même après une erreur.
+                    try { Task.WaitAll(pending.Where(p => p.Task != null).Select(p => (Task)p.Task).ToArray()); } catch (AggregateException) { }
+                    for (int i = 0; i < depth; i++) if (bufs[i] != null) NativeMemory.AlignedFree(bufs[i]);
+                }
             }
         }
         finally
@@ -463,6 +530,7 @@ public static unsafe class DiskEngine
         readonly long[] _bins = new long[128];
         long _n, _bytes;
         double _sum, _max;
+        public double? Wall;
         public void Add(double ms, long bytes)
         {
             _n++; _bytes += bytes; _sum += ms; _max = Math.Max(_max, ms);
@@ -477,7 +545,7 @@ public static unsafe class DiskEngine
         }
         public LatencyStat Stat(string op, int size, int depth) => new()
         {
-            Op = op, Size = size, Depth = depth, Count = _n, Bytes = _bytes, Seconds = _sum / 1000, MedianMs = Q(0.5), P95Ms = Q(0.95), P99Ms = Q(0.99), MaxMs = _max,
+            Op = op, Size = size, Depth = depth, Count = _n, Bytes = _bytes, Seconds = _sum / 1000, WallSeconds = Wall, MedianMs = Q(0.5), P95Ms = Q(0.95), P99Ms = Q(0.99), MaxMs = _max,
         };
     }
 }

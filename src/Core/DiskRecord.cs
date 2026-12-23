@@ -10,7 +10,7 @@ namespace Saumon.Core;
 public sealed class DiskSummary
 {
     public const string Done = "terminé", Stopped = "arrêté", Deadline = "échéance atteinte avant la couverture minimale", IoError = "erreur d'entrée-sortie",
-        Removed = "support disparu", Denied = "accès refusé", Full = "espace insuffisant", Refused = "essai refusé", Integrity = "arrêt après une donnée fausse";
+        HostDoubt = "référence de l'hôte douteuse", Removed = "support disparu", Denied = "accès refusé", Full = "espace insuffisant", Refused = "essai refusé", Integrity = "arrêt après une donnée fausse";
 
     /// Volume visé, tel que demandé (« D:\ »). Le parent vérifie qu'il correspond au test lancé.
     public string Target { get; set; } = "";
@@ -50,6 +50,10 @@ public sealed class DiskSummary
     public int IoErrors { get; set; }
     public int Stalls { get; set; }
     public double SlowestMs { get; set; }
+
+    /// Temps du processeur pour calculer et comparer les données attendues, mesuré à part des accès au disque ; 0 dans les anciens bilans.
+    public double CpuSeconds { get; set; }
+    public long CpuBytes { get; set; }
 
     public List<LatencyStat> Latency { get; set; } = [];
     public string End { get; set; } = "";
@@ -92,14 +96,17 @@ public sealed class LatencyStat
     public long Bytes { get; set; }
     /// Temps cumulé des accès de cette catégorie, en secondes.
     public double Seconds { get; set; }
+    /// Lectures simultanées : temps écoulé pendant lequel elles ont été servies. Absent : accès un par un, le temps cumulé suffit.
+    public double? WallSeconds { get; set; }
     public double MedianMs { get; set; }
     public double P95Ms { get; set; }
     public double P99Ms { get; set; }
     public double MaxMs { get; set; }
 
     [JsonIgnore] public bool Small => Count < 20;
-    [JsonIgnore] public double MBps => Seconds > 0 ? Bytes / 1e6 / Seconds : 0;
-    [JsonIgnore] public double Iops => Seconds > 0 ? Count / Seconds : 0;
+    [JsonIgnore] public double Span => WallSeconds is > 0 and var w ? w : Seconds;
+    [JsonIgnore] public double MBps => Span > 0 ? Bytes / 1e6 / Span : 0;
+    [JsonIgnore] public double Iops => Span > 0 ? Count / Span : 0;
     [JsonIgnore] public string Label => $"{Op}, {DiskSummary.Size(Size)}, profondeur {Depth}";
 }
 

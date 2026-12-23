@@ -22,16 +22,14 @@ public sealed partial class TestRunner
         Native.NvmeHealth? before = null;
         if (disk != null)
         {
-            before = Native.ReadNvmeHealth(disk.Number);
-            var last = history.LastOrDefault(r => r.Key == disk.Key && r.Disk?.After != null)?.Disk?.After ?? disk.Nvme;
-            if (DiskSafety.WriteBlock(disk, before ?? disk.Nvme, last) is { } why) diskWhy = why;
+            (var why, before, string tag) = Clearance(disk, history, test.DataSafe);
+            if (why != null) diskWhy = why;
             else
             {
                 // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
-                Budget.Cap(disk.Key, 2L << 30);
-                granted = Budget.Reserve(disk.Key, 2L << 30);
+                granted = Budget.Reserve(disk.Key, Wanted(Budget, test, _next));
                 if (granted < DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); diskWhy = "budget d'écriture de la campagne épuisé pour ce support"; }
-                else diskArgs = BoardDiskArgs(disk.TestPath, granted);
+                else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, tag);
             }
         }
         var phases = BoardPlan.Build(test.Seconds, test.BoardGpu == null ? test.BoardGpuWhy : null, diskArgs == null ? diskWhy ?? "SSD non exercé" : null);
@@ -43,7 +41,7 @@ public sealed partial class TestRunner
             if (disk == null || diskArgs == null || watchClock.Elapsed.TotalSeconds < nextCheck) return null;
             nextCheck = watchClock.Elapsed.TotalSeconds + 10;
             if (!Directory.Exists(disk.TestPath)) return "le support de stockage a disparu";
-            return Native.ReadNvmeHealth(disk.Number) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
+            return DiskSafety.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
         }
         var campaign = new BoardCampaign(launcher, new RealClock(stop))
         {
@@ -68,8 +66,9 @@ public sealed partial class TestRunner
         return res;
     }
 
-    public static string BoardDiskArgs(string root, long bytes) =>
-        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve");
+    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "") =>
+        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve")
+        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
 
     static string HalfCores()
     {
@@ -119,7 +118,7 @@ public sealed partial class TestRunner
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
             };
-            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. args.Split(' ', StringSplitOptions.RemoveEmptyEntries)]) psi.ArgumentList.Add(a);
+            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)]) psi.ArgumentList.Add(a);
             var w = new ProcessWorker(kind, Process.Start(psi)!, forward, d => DiskDone = d);
             return w;
         }

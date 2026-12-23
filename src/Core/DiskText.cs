@@ -65,6 +65,7 @@ public static class DiskText
             yield return $"{l.Label} : {l.Count} accès, {l.MBps:0} Mo/s utiles, {l.Iops:0} accès/s, latence médiane {l.MedianMs:0.##} ms, p95 {l.P95Ms:0.##} ms, p99 {l.P99Ms:0.##} ms, max {l.MaxMs:0.##} ms"
                 + (l.Small ? " (échantillon trop petit pour les centiles)" : "");
         if (s.Latency.Count > 0) yield return "Les relectures peuvent être servies par le cache interne du SSD : ces débits ne sont pas une mesure brute de sa mémoire flash.";
+        if (s.CpuSeconds > 0) yield return $"Calcul et comparaison par le processeur, mesurés à part : {s.CpuSeconds:0.#} s pour {DiskSummary.Size(s.CpuBytes)}. Ce temps n'entre pas dans les débits du disque.";
         if (s.Stalls > 0) yield return $"{s.Stalls} accès de plus de 3 s : retard notable, qui ne prouve aucune corruption.";
         if (s.ShortReads > 0) yield return $"{s.ShortReads} lecture(s) courte(s) : partie non vérifiée, signalée à part.";
         if (s.MaxTempC is { } t) yield return $"Température maximale relevée pendant l'essai : {t} °C.";
