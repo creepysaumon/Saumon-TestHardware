@@ -29,7 +29,7 @@ public static class ProcessSelfTest
 
     sealed record Outcome(BoardSummary Sum, BoardCampaign Camp, List<(double At, BoardStep Step)> Steps, double Took, List<int> Pids);
 
-    static Outcome Board(string dir, Func<string, FakeScript> script, double? stopAt = null, double grace = 1.5, double stall = 90)
+    static Outcome Board(string dir, Func<string, FakeScript> script, double? stopAt = null, double grace = 1.5, double stall = 90, int seconds = 3)
     {
         using var cts = new CancellationTokenSource();
         if (stopAt is { } s) cts.CancelAfter(TimeSpan.FromSeconds(s));
@@ -39,7 +39,7 @@ public static class ProcessSelfTest
         using (launcher)
         {
             var camp = new BoardCampaign(launcher, new TestRunner.RealClock(cts.Token)) { Tick = 0.1, Grace = grace, StallSeconds = stall, Trace = t => steps.Add((sw.Elapsed.TotalSeconds, t)) };
-            var sum = camp.Run([new("cpu", "Processeur et mémoire", 3, ["cpu", "ram"]), new("gpu", "Carte graphique", 3, ["gpu"])], "recette");
+            var sum = camp.Run([new("cpu", "Processeur et mémoire", seconds, ["cpu", "ram"]), new("gpu", "Carte graphique", 3, ["gpu"])], "recette");
             return new(sum, camp, steps, sw.Elapsed.TotalSeconds, camp.Started.Select(w => w.Pid).ToList());
         }
     }
@@ -81,7 +81,7 @@ public static class ProcessSelfTest
             ["flux coupé"] = () => Board(dir, k => On(k, "ram", () => new() { CutAt = In(1) })),
             ["message abîmé"] = () => Board(dir, k => On(k, "ram", () => new() { Raw = "{\"T\":\"step\",\"Text\":null}\n{\"T\":null}\n{\"T\":\"progress\",\n\u0000\u0001" })),
             ["sourd à l'arrêt"] = () => Board(dir, k => On(k, "gpu", () => new() { IgnoreStop = true })),
-            ["figé"] = () => Board(dir, k => On(k, "cpu", () => new() { CutAt = In(0.6), IgnoreStop = true }), stall: 1),
+            ["figé"] = () => Board(dir, k => On(k, "cpu", () => new() { FreezeAfter = 0.3, IgnoreStop = true }), stall: 1, seconds: 8),
             ["arrêt au changement de phase"] = () => Board(dir, _ => new(), stopAt: 3.0),
             ["arrêt pendant un processus sourd"] = () => Board(dir, _ => new() { IgnoreStop = true }, stopAt: 1.5),
         };

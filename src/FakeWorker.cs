@@ -45,6 +45,8 @@ public sealed class FakeScript
     public bool IgnoreStop { get; set; }
     /// Ferme sa sortie à cette heure et continue de tourner.
     public DateTime? CutAt { get; set; }
+    /// Se tait et ne répond plus, ce délai après son premier travail : un démarrage lent ne se confond pas avec un blocage.
+    public double? FreezeAfter { get; set; }
     /// Lignes envoyées telles quelles au démarrage.
     public string Raw { get; set; } = "";
     public string StdErr { get; set; } = "";
@@ -83,6 +85,7 @@ public static class FakeWorker
         var sw = System.Diagnostics.Stopwatch.StartNew();
         long beat = 0;
         bool ready = false;
+        double worked = 0;
         while (!Volatile.Read(ref stop) || s.IgnoreStop)
         {
             if (DateTime.UtcNow >= s.ExitAt) return s.Code;
@@ -90,8 +93,8 @@ public static class FakeWorker
             if (DateTime.UtcNow >= s.CutAt) { s.CutAt = null; lock (gate) { o.Dispose(); Native.CloseStandardOutput(); } }
             if (sw.Elapsed.TotalSeconds >= s.Compile)
             {
-                if (!ready) { ready = true; Send(new Msg { T = "step", Text = kind == "disk" ? "T:\\ jeu de données prêt" : "travail factice" }.ToJson()); }
-                if (!paused) Send(new Msg { T = "progress", Beat = ++beat }.ToJson());
+                if (!ready) { ready = true; worked = sw.Elapsed.TotalSeconds; Send(new Msg { T = "step", Text = kind == "disk" ? "T:\\ jeu de données prêt" : "travail factice" }.ToJson()); }
+                if (!paused && !(sw.Elapsed.TotalSeconds >= worked + s.FreezeAfter)) Send(new Msg { T = "progress", Beat = ++beat }.ToJson());
             }
             Thread.Sleep(20);
         }
