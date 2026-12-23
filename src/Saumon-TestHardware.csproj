@@ -11,7 +11,7 @@
     <AssemblyName>Saumon-TestHardware</AssemblyName>
     <Copyright>Copyright (C) 2026 CreepySaumon</Copyright>
     <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
-    <Version>0.2.2</Version>
+    <Version>0.2.3</Version>
     <RepositoryUrl>https://github.com/creepysaumon/Saumon-TestHardware</RepositoryUrl>
     <StartupObject>Saumon.Program</StartupObject>
     <ApplicationIcon>saumon.ico</ApplicationIcon>
