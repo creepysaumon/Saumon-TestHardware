@@ -162,6 +162,16 @@ public static partial class WindowSelfTest
         C("processeur : cumul et plus longue session distincts sur la fiche et dans le rapport", new[] { shown, page }.All(t => t.Contains("60 min validées au total en 30 tests, plus longue session complète 2 min") && !t.Contains("Profil approfondi réussi")));
         C("processeur : couverture identique à l'écran et dans le rapport", lines.Count >= 3 && lines.All(page.Contains));
         Close(w);
+
+        // Journal illisible pendant le test, puis lisible à la réouverture : le résultat garde ce qu'il savait.
+        dir = data();
+        Store.SaveResults([new TestResult { Run = "j", Id = "cpu", Key = "cpu", Title = "Processeur", Profile = "Rapide · 2 min", Status = TestStatus.Ok, Start = DateTime.Now.AddHours(-2), Seconds = 121, Credit = 120, Cpu = sum, WindowsReadable = false, Notes = ["Journal de Windows illisible : note du test"] }]);
+        w = Open(new Host(dir, _ => Short()), _ => Answer.Yes);
+        page = System.Net.WebUtility.HtmlDecode(w.Compose(true));
+        foreach (var e in Ui.Find<Expander>(w.PastCards).ToList()) e.IsExpanded = true;
+        shown = Texts(w.PastCards);
+        C("journal illisible et température absente : mêmes constats sur la ligne du test et dans le rapport", new[] { shown, page }.All(t => t.Contains("Calculs réussis · incidents Windows non vérifiables") && t.Contains("Incidents Windows : non vérifiables") && t.Contains(CpuText.NoTemperature)));
+        Close(w);
     }
 
     static void Closing(Action<string, bool> C, Func<string> data)

@@ -52,11 +52,39 @@ public static class CpuText
         {
             TestStatus.Ok when s.Mode == "full" => $"Aucune erreur de calcul, et tout ce qui était prévu a été vérifié sur {Diagnosis.Plural(s.Cores.Count, "cœur")}.",
             TestStatus.Stopped => "Test arrêté avant la fin : il ne compte pas.",
-            TestStatus.Skipped when r.Windows is { Count: > 0 } => "Aucune erreur de calcul, mais Windows a relevé un incident matériel pendant le test.",
+            TestStatus.Skipped when r.Windows?.Any(e => Related(r, e)) == true => "Aucune erreur de calcul, mais Windows a relevé un incident matériel pendant le test.",
             TestStatus.Skipped => "Test non concluant : tout ce qui était prévu n'a pas pu être vérifié. Aucune erreur de calcul relevée.",
             _ => s.Faults == 0 ? "Aucune erreur de calcul du processeur." : "Des erreurs de calcul ont été relevées.",
         };
     }
+
+    /// Incident qui concerne ce que le test sollicitait : lui seul empêche la validation.
+    static bool Related(TestResult r, HwEvent e) => e.Key == r.Key || r.Cpu != null && e.Key == "cpu" || r.Gpus != null && e.Key.Split(':')[0] == "gpu";
+
+    const string Unread = "Journal de Windows illisible";
+    public const string NoTemperature = "Température CPU non mesurée.";
+
+    /// Ce que le journal de Windows permet de dire de ce test. Un journal absent ou une ancienne version ne vaut jamais « aucun incident ».
+    public static string Incidents(TestResult r)
+    {
+        int related = r.Windows?.Count(e => Related(r, e)) ?? 0, other = (r.Windows?.Count ?? 0) - related;
+        var seen = new List<string>();
+        if (related > 0) seen.Add(Diagnosis.Plural(related, "incident matériel relevé pendant ce test", "incidents matériels relevés pendant ce test"));
+        if (other > 0) seen.Add(Diagnosis.Plural(other, "incident relevé sans lien avec ce test", "incidents relevés sans lien avec ce test"));
+        string found = string.Join(", ", seen);
+        // Les versions précédentes notaient seulement un journal illisible, en toutes lettres.
+        bool? readable = r.WindowsReadable ?? (r.Notes.Any(n => n.StartsWith(Unread, StringComparison.Ordinal)) ? false : null);
+        return "Incidents Windows : " + readable switch
+        {
+            true => found == "" ? "aucun relevé pendant ce test." : found + ".",
+            false => (found == "" ? "" : found + " ; ") + "non vérifiables, le journal de Windows était illisible. Des incidents peuvent manquer.",
+            null => (found == "" ? "" : found + " ; ") + "l'état du journal n'a pas été enregistré avec ce résultat. Des incidents peuvent manquer.",
+        };
+    }
+
+    /// Notes du test, sans celle que la ligne « Incidents Windows » dit déjà.
+    public static IEnumerable<string> Notes(TestResult r) => Observed(r) ? r.Notes.Where(n => !n.StartsWith(Unread, StringComparison.Ordinal)) : r.Notes;
+    static bool Observed(TestResult r) => r.Cpu != null || r.Key == "cpu";
 
     public static string Times(TestResult r) => r.Cpu is not { } s ? "" :
         $"Durée prévue {Diagnosis.Duration(s.Planned)}, réelle {Exact(s.Elapsed)}, comptée {(r.Key == "cpu" ? Diagnosis.Duration(r.Credit ?? 0) : "pour l'alimentation seulement")}.";
@@ -69,10 +97,15 @@ public static class CpuText
         return $"Couverture : {solo}{s.Cores.Count(c => c.Together > 0)} sur {n} en charge commune, {s.Families.Count(f => f.Blocks > 0)} familles de calculs sur {families}, {Number(s.Blocks)} blocs vérifiés, {Number(s.Cycles)} {(s.Cycles > 1 ? "cycles" : "cycle")} de charge et de repos.";
     }
 
-    /// Conclusion, durée, couverture et limites, dans cet ordre.
+    /// Calculs, incidents Windows et température, puis durée, couverture et limites, dans cet ordre.
     public static IEnumerable<string> Lines(TestResult r)
     {
         if (Conclusion(r) is { Length: > 0 } c) yield return c;
+        if (Observed(r))
+        {
+            yield return Incidents(r);
+            yield return NoTemperature;
+        }
         if (r.Cpu is not { } s) yield break;
         yield return Times(r);
         yield return Coverage(s);
@@ -94,7 +127,7 @@ public static class CpuText
     public static void Html(StringBuilder b, TestResult r)
     {
         static string E(string s) => WebUtility.HtmlEncode(s);
-        b.Append($"<section><h3>{E(r.Name)}, {r.Start:dd/MM/yyyy HH:mm} : {E(Report.StatusText(r.Status))}</h3>");
+        b.Append($"<section><h3>{E(r.Name)}, {r.Start:dd/MM/yyyy HH:mm} : {E(Report.StatusText(r))}</h3>");
         foreach (var l in Lines(r)) b.Append($"<p>{E(l)}</p>");
         var faults = r.Errors.Where(e => e.Fault != null).Select(e => e.Fault!).ToList();
         foreach (var f in faults)

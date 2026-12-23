@@ -378,6 +378,26 @@ static class CpuSelfTest
         check("Verdict : WHEA hors de la fenêtre du test, sans effet", End(def[0], TestRunner.Outcome.Finished, false, H(W("cpu", -5), W("cpu", 45))).Status == TestStatus.Ok);
         check("Verdict : WHEA PCI Express pendant le test du processeur, noté sans l'accuser", End(def[0], TestRunner.Outcome.Finished, false, H(W("power", 5))) is { Status: TestStatus.Ok, Windows.Count: 1, Notes.Count: 1 });
         check("Verdict : journal illisible, mention visible", End(def[0], TestRunner.Outcome.Finished, false, new() { Readable = false }).Notes.Any(n => n.Contains("illisible")));
+        // Calculs, incidents Windows et température : trois constats séparés, jamais déduits l'un de l'autre.
+        string Says(TestResult r) => string.Join("\n", CpuText.Lines(r));
+        var quiet = End(def[0], TestRunner.Outcome.Finished, false, H());
+        check("Limites : journal lisible et vide, « aucun relevé »", quiet.WindowsReadable == true && Says(quiet).Contains("Incidents Windows : aucun relevé pendant ce test.") && Report.StatusText(quiet) == "Réussi");
+        var blind = End(def[0], TestRunner.Outcome.Finished, false, new() { Readable = false });
+        check("Limites : journal illisible, calculs réussis et incidents non vérifiables", blind is { Status: TestStatus.Ok, Credit: 1800, WindowsReadable: false } && Report.StatusText(blind) == "Calculs réussis · incidents Windows non vérifiables" && Says(blind).Contains("non vérifiables") && !Says(blind).Contains("aucun relevé"));
+        check("Limites : l'état du journal est gardé avec le résultat", Store.Decode(Store.Encode([blind, quiet])) is [{ WindowsReadable: false }, { WindowsReadable: true }]);
+        check("Limites : journal illisible et écart de calcul, l'erreur reste le titre", Report.StatusText(End(def[0], TestRunner.Outcome.Finished, false, new() { Readable = false }, r => r.Errors.Add(new("cpu", "x")))) == "Erreurs");
+        check("Limites : incident pertinent, non concluant, crédit nul, dit à part", whea is { Status: TestStatus.Skipped, Credit: 0, WindowsReadable: true } && Says(whea).Contains("Aucune erreur de calcul, mais") && Says(whea).Contains("Incidents Windows : 1 incident matériel relevé pendant ce test."));
+        var half = new EventHistory { Readable = false }; half.Events.Add(W("cpu", 5));
+        check("Limites : journal en partie lisible, l'incident vu compte et le reste est dit incertain", End(def[0], TestRunner.Outcome.Finished, false, half) is { Status: TestStatus.Skipped, Credit: 0 } h5 && Says(h5).Contains("1 incident matériel relevé pendant ce test ; non vérifiables"));
+        var apart = End(def[0], TestRunner.Outcome.Finished, false, H(W("power", 5)));
+        check("Limites : incident sans lien, test validé et incident visible", apart is { Status: TestStatus.Ok, Credit: 1800 } && Says(apart).Contains("Incidents Windows : 1 incident relevé sans lien avec ce test.") && Says(apart).Contains("Aucune erreur de calcul, et tout"));
+        var before = Store.Decode("""[{"Id":"cpu","Title":"Processeur","Key":"cpu","Status":0,"Start":"2026-12-14T04:00:49+01:00","Seconds":3600.1,"Errors":[],"Notes":["n"]},{"Id":"cpu","Title":"Processeur","Key":"cpu","Status":0,"Start":"2026-12-15T04:00:49+01:00","Seconds":3600.1,"Errors":[],"Notes":["Journal de Windows illisible : ses erreurs matérielles éventuelles pendant ce test n'ont pas pu être vérifiées"]}]""");
+        check("Limites : ancien résultat, état du journal dit non enregistré, rien d'inventé", before[0].WindowsReadable == null && Report.StatusText(before[0]) == "Réussi" && Says(before[0]).Contains("n'a pas été enregistré") && !Says(before[0]).Contains("aucun relevé"));
+        check("Limites : ancien résultat qui notait un journal illisible, l'information est reprise une seule fois", Says(before[1]).Contains("était illisible") && !CpuText.Notes(before[1]).Any());
+        check("Limites : température du processeur toujours dite non mesurée", new[] { quiet, blind, whea, apart, before[0] }.All(r => CpuText.Lines(r).Count(l => l == "Température CPU non mesurée.") == 1));
+        List<TestResult> told = [quiet, blind, whea, apart];
+        string sheet = System.Net.WebUtility.HtmlDecode(Report.Html(new SystemInfo(), Diagnosis.Build(new SystemInfo(), new(), told), told));
+        check("Limites : mêmes constats dans le rapport", told.All(r => sheet.Contains(CpuText.Incidents(r)) && sheet.Contains(Report.StatusText(r))) && sheet.Contains(CpuText.NoTemperature) && sheet.Contains("Incidents Windows non vérifiables pour 1 test réussi."));
         check("Verdict : test combiné, crédit à l'alimentation seulement", End(def.First(t => t.Id == "power"), TestRunner.Outcome.Finished, false, H()) is { Key: "power", Status: TestStatus.Ok, Credit: 360 });
     }
 

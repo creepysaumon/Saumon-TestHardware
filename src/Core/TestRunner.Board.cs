@@ -111,6 +111,7 @@ public sealed partial class TestRunner
         // Tous les signes de Windows comptent ici, même corrigés : ils empêchent le meilleur constat, sans désigner de composant.
         var events = seen.Events.Where(e => e.Weight >= 1 && e.Time >= res.Start && e.Time <= end).ToList();
         if (events.Count > 0) res.Windows = events;
+        res.WindowsReadable = seen.Readable;
         var b = res.Board!;
         BoardPhaseResult? During(DateTime t) => b.StartAt is { } at ? b.Phases.FirstOrDefault(p => p.Actual > 0 && t >= at.AddSeconds(p.From) && t <= at.AddSeconds(p.From + p.Actual)) : null;
         foreach (var g in events.GroupBy(e => e.Text))
