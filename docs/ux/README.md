@@ -48,6 +48,17 @@ A est retenue : elle évite un assistant obligatoire et garde les habitudes. Les
 
 Mises à jour : [question du premier lancement](apres/13-maj-question-petit-150.png), [annonce discrète](apres/14-maj-annonce-normal.png), [nouveautés](apres/15-maj-nouveautes-normal.png), [les mêmes sur un petit écran](apres/15-maj-nouveautes-petit-150.png), [paquet prêt à installer](apres/16-maj-prete-normal.png).
 
+## Lisibilité de la préparation (après la 0.2.2)
+
+La durée totale passait inaperçue dans un paragraphe de même poids. Elle est maintenant la valeur la plus visible, juste au-dessus du bouton. Mêmes données fictives des deux côtés.
+
+| Situation | Avant (0.2.2) | Après |
+|---|---|---|
+| Grande fenêtre, alerte disque et question de mise à jour | ![](avant/17-reference-grand.png) | ![](apres/17-reference-grand.png) |
+| Fenêtre minimale, 480×380 | ![](avant/17-reference-minimal.png) | ![](apres/17-reference-minimal.png) |
+| Écriture prévue sur un disque, fenêtre minimale | ![](avant/18-ecriture-un-disque-minimal.png) | ![](apres/18-ecriture-un-disque-minimal.png) |
+| Écriture prévue sur deux disques | ![](avant/18-ecriture-deux-disques-normal.png) | ![](apres/18-ecriture-deux-disques-normal.png) |
+
 ## À essayer par une personne
 
 Non fait. Objectif de chaque tâche : première décision juste en moins de 15 s. **État : à évaluer.**

@@ -124,6 +124,18 @@ public static class DemoReports
         return all;
     }
 
+    /// Situation signalée sur la 0.2.2, refaite sur données fictives : trois disques, deux cartes, une écriture différée échouée sur D:, rien encore testé.
+    internal static Case Reference(DateTime at)
+    {
+        var s = Machine();
+        s.Cpu = "Processeur fictif 24 cœurs"; s.Ram = "2 × 32 Go fictifs";
+        s.Disks.Clear();
+        DiskInfo Disk(int n, string model, char letter) => new(n, model, "1.0", 2_000_000_000_000, letter.ToString(), $@"{letter}:\", n, 0, new Native.NvmeHealth(0, 40, 100, 10, 5, 4, 0, 2100) { Returned = 512 }, "REF-" + letter) { Bus = 17, Media = "SSD" };
+        s.Disks.AddRange([Disk(0, "Samsung SSD 990 PRO 2TB", 'C'), Disk(1, "KINGSTON SNVS2000G", 'D'), Disk(2, "WD_BLACK SN850X HS 2000GB", 'E')]);
+        return new("reference", "Situation de référence de la préparation (données fictives).", s, [new(at.AddDays(-1), "Ntfs", 140, 3, ["D:"], [], 42000)], [], Period.Empty, at);
+    }
+    internal static List<GpuDevice> ReferenceCards => [DemoHost.Card("u3333cccc", "NVIDIA GeForce RTX 5080"), DemoHost.Card("u4444dddd", "Intel(R) UHD Graphics 770")];
+
     internal static SystemInfo Machine()
     {
         var s = new SystemInfo

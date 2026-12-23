@@ -51,6 +51,9 @@ public static class WriteApproval
     public static bool IsSsd(TestDef t) => t.Workers is [("disk", _)];
     public static bool IsActiveBoard(TestDef t) => t.Id == "board" && t.Seconds > 10;
 
+    /// Plafond du profil sur un support : celui de son test SSD, qui comprend alors le parcours carte mère, ou celui du parcours seul.
+    public static long ProfileCap(TestDef? ssd) => ssd != null ? DiskProfile.For(ssd.Seconds).Cap : DiskProfile.BoardCap;
+
     /// Limite d'écriture : la plus petite entre le profil et la moitié de l'espace au-delà de la réserve, en blocs entiers.
     /// 0 et une raison si l'espace est illisible ou insuffisant.
     public static (long Cap, string? Why) Limit(long profile, long? free, long reserve)
@@ -81,7 +84,7 @@ public static class WriteApproval
             var volume = host.DiskOfVolume(d.TestPath);
             string? tag = host.VolumeTag(d.TestPath);
             string? why = !d.Testable ? d.Untestable : DiskSafety.Moved(d, volume, host.DiskOfPhysical(d.Number)) ?? (tag == null ? $"le volume {d.TestPath} n'est pas identifiable" : null);
-            long profile = ssd != null ? DiskProfile.For(ssd.Seconds).Cap : DiskProfile.BoardCap, reserve = host.Reserve(d.TestPath), cap = 0;
+            long profile = ProfileCap(ssd), reserve = host.Reserve(d.TestPath), cap = 0;
             long? free = host.Free(d.TestPath);
             if (why == null) (cap, why) = Limit(profile, free, reserve);
             if (why != null) { refused[d.Key] = why; NoBoard(why); continue; }

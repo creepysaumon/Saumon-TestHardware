@@ -27,6 +27,10 @@ public partial class MainWindow
 
     const string Privacy = "Au plus une demande par jour, à l'ouverture ou pendant que l'application est ouverte, jamais pendant un test. GitHub reçoit une requête Internet ordinaire : votre adresse IP et la version de l'application. Aucun rapport, résultat, numéro de série ni inventaire du matériel n'est envoyé. Rien n'est téléchargé ni installé sans votre accord.";
 
+    /// Question du premier lancement : l'essentiel d'abord, le reste à un clic.
+    const string Consent = "Facultatif. Au plus une demande par jour, jamais pendant un test. GitHub reçoit votre adresse IP et la version de l'application. Aucun rapport ni résultat n'est envoyé.";
+    const string ConsentMore = "Sans accord, aucune demande automatique ne part. Avec votre accord, elle part à l'ouverture ou pendant que l'application est ouverte. Aucun numéro de série ni inventaire du matériel n'est envoyé. Rien n'est téléchargé ni installé sans votre accord. Vous pouvez changer d'avis dans « Mises à jour ».";
+
     void SetUpUpdates()
     {
         if (_updates == null) return;
@@ -88,7 +92,7 @@ public partial class MainWindow
             CheckState.Newer => $"Version {u.Known} disponible",
             _ => p.LastSuccess is { } ok && DateTime.UtcNow - ok < TimeSpan.FromDays(1) ? "Vous êtes à jour" : "Vous étiez à jour au dernier contrôle",
         };
-        Put(UpdateEntryText, $"Version {u.Local} · " + (wait != null ? wait : u.Staged is { } s ? $"version {s} prête à installer" : state.ToLowerInvariant()));
+        Put(UpdateEntryText, $"Version {u.Local} · " + (wait != null ? wait : u.Staged is { } s ? $"version {s} prête à installer" : u.State == CheckState.Never && u.Phase != UpdatePhase.Checking ? "mises à jour jamais vérifiées" : "mises à jour : " + state.ToLowerInvariant()));
         UpdateButton.IsEnabled = !_testing;
 
         // Vue détaillée
@@ -157,13 +161,16 @@ public partial class MainWindow
         _card = kind;
         UpdateCardButtons.Children.Clear();
         void Add(string text, string id, Action click, string? name = null) => UpdateCardButtons.Children.Add(Ui.Button(text, name ?? text, id, click));
+        Show(UpdateCardMore, false);
         if (kind == "") return;
         if (kind == "accord")
         {
             UpdateCardText.Text = "Rechercher automatiquement les mises à jour sur GitHub ?";
-            UpdateCardNote.Text = Privacy;
+            UpdateCardNote.Text = Consent;
+            UpdateCardMore.Text = ConsentMore;
             Add("Activer", "UpdateYes", async () => { u.SetAutomatic(true); Headline.Focus(); await u.AutoAsync(); }, "Activer la recherche automatique des mises à jour");
             Add("Non merci", "UpdateNo", () => { u.SetAutomatic(false); Headline.Focus(); }, "Ne pas rechercher automatiquement les mises à jour");
+            Add("En savoir plus", "UpdateMore", () => { Show(UpdateCardMore, !UpdateCardMore.IsVisible); if (UpdateCardMore.IsVisible) Announce(UpdateCardMore); }, "En savoir plus sur la recherche des mises à jour : afficher ou masquer");
         }
         else if (u.Staged is { } ready && kind.StartsWith("prête", StringComparison.Ordinal))
         {

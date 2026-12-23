@@ -19,15 +19,30 @@
                     <Image x:Name="Logo" Width="36" Height="36" Margin="0,0,10,0"/>
                     <TextBlock Text="Saumon-TestHardware" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" VerticalAlignment="Center"/>
                 </StackPanel>
-                <Decorator x:Name="SideFoot" DockPanel.Dock="Bottom" Margin="0,12,8,0">
+                <Border x:Name="SideFoot" DockPanel.Dock="Bottom" Margin="0,8,8,0" Padding="0,10,0,0" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
                     <DockPanel x:Name="ActionBar">
                         <Grid x:Name="ActionButtons" DockPanel.Dock="Bottom">
                             <Button x:Name="StartButton" Style="{DynamicResource Primary}" Content="Lancer les tests" Click="Start_Click" IsEnabled="False"/>
                             <Button x:Name="StopButton" Content="Arrêter" Click="Stop_Click" Visibility="Collapsed" HorizontalAlignment="Stretch" Padding="16,9"/>
                         </Grid>
-                        <TextBlock x:Name="TotalTime" TextWrapping="Wrap" Margin="0,0,0,10" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" Text="Lecture de la configuration : le lancement sera possible juste après."/>
+                        <!-- Récapitulatif : temps à réserver, écritures, puis précisions. L'ordre des lignes suit l'importance (ShowRecap). -->
+                        <StackPanel x:Name="Recap" VerticalAlignment="Center" Margin="0,0,0,10">
+                            <WrapPanel x:Name="TotalLine">
+                                <TextBlock x:Name="TotalLabel" FontSize="15" VerticalAlignment="Bottom" Margin="0,0,10,3" AutomationProperties.LiveSetting="Polite" Text="Lecture de la configuration…"/>
+                                <TextBlock x:Name="TotalTime" Style="{StaticResource Total}" VerticalAlignment="Bottom" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="TotalTime"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="TotalExtra" TextWrapping="Wrap" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TotalCount" TextWrapping="Wrap" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TotalWrites" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                            <StackPanel x:Name="WriteDetail" Visibility="Collapsed">
+                                <Button x:Name="WriteButton" Content="Détail par disque" Click="WriteDetail_Click" HorizontalAlignment="Left" Padding="8,2" Margin="0,4,0,4" FontSize="13" AutomationProperties.Name="Voir le détail des écritures par disque"/>
+                                <ScrollViewer x:Name="WriteScroll" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" AutomationProperties.Name="Écritures prévues par disque"><StackPanel x:Name="WriteList" Margin="0,0,12,4"/></ScrollViewer>
+                            </StackPanel>
+                            <TextBlock x:Name="TotalLoad" Style="{StaticResource Note}" Visibility="Collapsed"/>
+                            <TextBlock x:Name="TotalState" Style="{StaticResource Note}" Text="Le lancement sera possible juste après."/>
+                        </StackPanel>
                     </DockPanel>
-                </Decorator>
+                </Border>
                 <Decorator x:Name="SideBody">
                     <ScrollViewer x:Name="PrepareScroll" VerticalScrollBarVisibility="Auto">
                         <StackPanel Margin="0,0,10,0">
@@ -51,6 +66,7 @@
                         <!-- Hors de « Options » : reste lisible pendant un test, avec la raison de son indisponibilité. -->
                         <StackPanel x:Name="UpdateEntry" Visibility="Collapsed" Margin="0,18,0,4">
                             <Border Height="1" Background="{DynamicResource Line}" Margin="0,0,0,10"/>
+                            <TextBlock Text="Application" FontWeight="SemiBold"/>
                             <TextBlock x:Name="UpdateEntryText" Style="{StaticResource Note}"/>
                             <Button x:Name="UpdateButton" Content="Mises à jour" Click="Updates_Click" HorizontalAlignment="Left" Margin="0,4,0,0" AutomationProperties.AutomationId="Updates" AutomationProperties.HelpText="{Binding Text, ElementName=UpdateEntryText}"/>
                         </StackPanel>
@@ -75,7 +91,10 @@
                 <TabItem x:Name="NowTab" Header="Maintenant" IsSelected="True">
                     <Grid Margin="0,14,0,0">
                         <ScrollViewer x:Name="DiagnosisView" VerticalScrollBarVisibility="Auto">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition MaxWidth="{StaticResource ReadWidth}"/></Grid.ColumnDefinitions>
                             <StackPanel Margin="0,0,12,0">
+                                <TextBlock x:Name="Kicker" Text="▲ À lire avant de tester" FontWeight="SemiBold" Foreground="{DynamicResource Suspect}" Margin="0,0,0,2" Visibility="Collapsed"/>
                                 <TextBlock x:Name="Headline" Style="{StaticResource Title}" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}" AutomationProperties.HeadingLevel="Level1" Text="Lecture de l'état du PC…"/>
                                 <TextBlock x:Name="SubHeadline" TextWrapping="Wrap" Margin="0,6,0,0"/>
                                 <StackPanel x:Name="NowSummary"/>
@@ -89,11 +108,13 @@
                                     <StackPanel>
                                         <TextBlock x:Name="UpdateCardText" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="UpdateCardText"/>
                                         <TextBlock x:Name="UpdateCardNote" Style="{StaticResource Note}" Margin="0,4,0,0"/>
+                                        <TextBlock x:Name="UpdateCardMore" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
                                         <WrapPanel x:Name="UpdateCardButtons" Margin="0,8,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <StackPanel x:Name="Cards"/>
                             </StackPanel>
+                            </Grid>
                         </ScrollViewer>
                         <DockPanel x:Name="PrepView" Visibility="Collapsed">
                             <WrapPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
@@ -196,6 +217,8 @@
                 </TabItem>
                 <TabItem x:Name="HistoryTab" Header="Historique" IsEnabled="False">
                     <ScrollViewer x:Name="PastScroll" VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition MaxWidth="{StaticResource ReadWidth}"/></Grid.ColumnDefinitions>
                         <StackPanel Margin="0,0,12,0">
                             <TextBlock x:Name="PastFact" Style="{StaticResource Title}" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}" AutomationProperties.HeadingLevel="Level1"/>
                             <StackPanel x:Name="PastSummary"/>
@@ -225,11 +248,12 @@
                                 <Button x:Name="ClearButton" Content="Supprimer les tests et réparations…" Click="Clear_Click" HorizontalAlignment="Left" AutomationProperties.HelpText="{Binding Text, ElementName=ClearNote}"/>
                             </StackPanel>
                         </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                 </TabItem>
             </TabControl>
         </Grid>
 
-        <Border Grid.Row="1" Grid.ColumnSpan="2" x:Name="CompactFoot" Background="{DynamicResource Panel}" Padding="16,8" Visibility="Collapsed"/>
+        <Border Grid.Row="1" Grid.ColumnSpan="2" x:Name="CompactFoot" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="16,8" Visibility="Collapsed"/>
     </Grid>
 </Window>

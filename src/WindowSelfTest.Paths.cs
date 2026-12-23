@@ -17,7 +17,7 @@ namespace Saumon;
 public static partial class WindowSelfTest
 {
     public static void RunPaths(Action<string, bool> check, Action<string> note) =>
-        Isolated(check, "Parcours : ", Shortcut, Prepared, FirstOpen, OneDisk, BigMachine, Screens, Running, Tools, PastActions, Contrast, (c, d) => Demos(c, d), (c, d) => Loaded(c, d, note));
+        Isolated(check, "Parcours : ", Shortcut, Values, Reference, Transitions, Writing, Resized, Followed, Prepared, FirstOpen, OneDisk, BigMachine, Screens, Running, Tools, PastActions, Contrast, (c, d) => Demos(c, d), (c, d) => Loaded(c, d, note));
 
     static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
     static List<string> Ticked(MainWindow w) => Ui.Find<CheckBox>(w.TestList).Where(b => b.IsChecked == true).Select(Id).ToList();
@@ -108,7 +108,7 @@ public static partial class WindowSelfTest
         var w = Open(new Host(dir, _ => Short(), new DiskSelfTest.SimDisk(1, "P1", 'T')) { Log = _ => new() { Readable = false, ProgramsReadable = false }, Gpus = ([blind], "OpenCL ne voit aucune carte.") }, _ => Answer.Yes);
         C("premier lancement, journal illisible : dit, sans conclure à l'absence d'incident, et les tests restent possibles", w.SubHeadline.Text.Contains("journal de Windows est illisible") && w.SubHeadline.Text.Contains("absence d'information") && !w.SubHeadline.Text.Contains("Aucun incident") && w.StartButton.IsEnabled);
         C("carte sans OpenCL : raison visible, autres tests possibles", Texts(w.TestList).Contains("Réinstallez son pilote") && Texts(w.TestList).Contains("Les autres tests restent possibles"));
-        C("résumé près du bouton : nombre, durée, écritures et charge combinée", w.TotalTime.Text.Contains("environ") && w.TotalTime.Text.Contains("Aucun fichier de test écrit") && w.TotalTime.Text.Contains("Charge combinée"));
+        C("résumé près du bouton : nombre, durée, écritures et charge combinée", Name(w.TotalTime).Contains("environ") && Recap(w).Contains("Durée totale estimée") && Recap(w).Contains("Aucun fichier de test écrit") && Recap(w).Contains("Charge combinée"));
         // Rien ne désigne un emplacement qui change avec la taille de la fenêtre, et chaque commande a un nom et un repère.
         C("aucun texte ne parle de « gauche » ou de « droite »", !System.Text.RegularExpressions.Regex.IsMatch(Texts((DependencyObject)w.Content), @"à (gauche|droite)"));
         w.HistoryTab.IsSelected = true;
@@ -127,10 +127,10 @@ public static partial class WindowSelfTest
         var host = new Host(dir, _ => Short(), Twins("o" + Guid.NewGuid().ToString("N")[..4]));
         var w = Open(host, a => { asked.Add(a); return Answer.Yes; });
         Click(w.NoneButton);
-        C("rien de choisi : lancement bloqué, et la façon de le débloquer est écrite", !w.StartButton.IsEnabled && w.TotalTime.Text.Contains("Cochez au moins un composant"));
+        C("rien de choisi : lancement bloqué, et la façon de le débloquer est écrite", !w.StartButton.IsEnabled && Recap(w).Contains("Cochez au moins un composant"));
         Click(Named(w.Cards, "Ne choisir que ce test : Disque SSD jumeau (U:)"));
         C("« Choisir ce test seul » : un seul disque coché, rien de lancé", Ticked(w) is ["Test-disque-2"] && host.Launched.Count == 0 && asked.Count == 0 && w.StartButton.IsEnabled);
-        C("consultation d'un disque : « environ 5 s », « Aucun fichier de test écrit », bouton qui parle de lecture", w.TotalTime.Text.Contains("environ 5 s") && w.TotalTime.Text.Contains("Aucun fichier de test écrit") && Label(w.StartButton) == "Lancer la lecture");
+        C("consultation d'un disque : « 5 s », « Aucun fichier de test écrit », bouton qui parle de lecture", Texts(w.TotalTime) == "5 s" && Recap(w).Contains("Aucun fichier de test écrit") && Label(w.StartButton) == "Lancer la lecture");
         Click(w.StartButton);
         Until(() => Store.LoadResults().Count > 0 && Idle(w));
         C("elle se fait sans question, sans processus et sur ce disque seulement", asked.Count == 0 && host.Launched.Count + host.Loads.Count == 0 && Store.LoadResults() is [{ Status: TestStatus.Inventory } r] && r.Key.StartsWith("disk:", StringComparison.Ordinal) && r.Name.Contains("U:"));
@@ -152,7 +152,7 @@ public static partial class WindowSelfTest
         Pick(w, "Mode-disque-1").SelectedIndex = 1;
         Pick(w, "Mode-disque-3").SelectedIndex = 1;
         Pump();
-        C("deux disques sur quatre en test sur fichier : le mode est propre à chaque disque, la durée visible une fois", Shown(Pick(w, "Duree-disque")) && Row(w, "Test-disque-1").Contains("3 min") && Row(w, "Test-disque-2").Contains("5 s") && Row(w, "Test-disque-3").Contains("3 min") && w.TotalTime.Text.Contains($"SSD M0{run} (T:), SSD M2{run} (V:)"));
+        C("deux disques sur quatre en test sur fichier : le mode est propre à chaque disque, la durée visible une fois", Shown(Pick(w, "Duree-disque")) && Row(w, "Test-disque-1").Contains("3 min") && Row(w, "Test-disque-2").Contains("5 s") && Row(w, "Test-disque-3").Contains("3 min") && Recap(w).Contains("2 disques (T:, V:)") && Texts(w.WriteList).Contains($"SSD M0{run} (T:)") && Texts(w.WriteList).Contains($"SSD M2{run} (V:)"));
         // Un changement de profil met les textes à jour sans reconstruire la liste.
         var ram = Box(w, "Test-ram");
         ram.IsChecked = false;
@@ -166,13 +166,13 @@ public static partial class WindowSelfTest
         Pump();
         sw.Stop();
         C($"profil changé en {sw.ElapsedMilliseconds} ms : mêmes contrôles, même position, mêmes choix", ReferenceEquals(gpu, Pick(w, "Duree-gpu")) && gpu.SelectedIndex == 1 && ram.IsChecked == false && Math.Abs(w.PrepareScroll.VerticalOffset - at) < 40 && Pick(w, "Mode-disque-3").SelectedIndex == 1 && sw.ElapsedMilliseconds < 1000);
-        C("durée choisie à la main : rappelée, avec un retour au profil en un clic", w.OverridePanel.Visibility == Visibility.Visible && w.OverrideText.Text.Contains("chaque carte graphique 60 s") && Row(w, "Test-disque-1").Contains("12 min"));
+        C("durée choisie à la main : rappelée, avec un retour au profil en un clic", w.OverridePanel.Visibility == Visibility.Visible && Texts(w.OverrideText).Contains("chaque carte graphique 60 s") && Row(w, "Test-disque-1").Contains("12 min"));
         Click(w.OverrideButton);
         C("« Revenir aux durées du profil » : tout suit de nouveau le profil", w.OverridePanel.Visibility == Visibility.Collapsed && Texts(w.TestList).Contains("2 cartes × 30 min"));
         Click(w.AllButton);
-        string total = w.TotalTime.Text;
+        string total = Recap(w);
         Pick(w, "Duree-carte-mere").SelectedIndex = 1;
-        C("parcours carte mère : préparation du fichier annoncée à part, une seule fois", !total.Contains("préparer le fichier") && w.TotalTime.Text.Split("préparer le fichier").Length == 2 && w.TotalTime.Text.Contains("3 min"));
+        C("parcours carte mère : préparation du fichier annoncée à part, une seule fois", !total.Contains("préparer le fichier") && Recap(w).Split("préparer le fichier").Length == 2 && Recap(w).Contains("+ jusqu'à 3 min"));
         w.RunDetails.IsExpanded = true;
         C("96 cœurs : tous présents, dans une zone qui défile", w.CoreGrid.Children.Count == 96 && w.CoreGrid.Children.OfType<Border>().All(b => Name(b.Child).Contains("en attente")));
         Close(w);
@@ -398,7 +398,7 @@ public static partial class WindowSelfTest
             C($"démonstration {page.TrimEnd('-')} : même fait et même priorité dans le rapport", html.Contains(w.PastFact.Text) && html.Contains(where.TrimStart('➜', ' ')) && html.IndexOf(w.PastFact.Text, StringComparison.Ordinal) < html.IndexOf("Couverture", StringComparison.Ordinal));
             if (page == "8")
             {
-                C("gel en jeu : dès l'ouverture, les incidents passent avant une nouvelle charge", w.Headline.Text.StartsWith("Avant de tester", StringComparison.Ordinal) && w.LookButton.Visibility == Visibility.Visible && w.StartButton.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue);
+                C("gel en jeu : dès l'ouverture, les incidents passent avant une nouvelle charge", w.Kicker.Visibility == Visibility.Visible && w.Headline.Text.Contains("disque C:") && w.SubHeadline.Text.Contains("sauvegardez") && w.LookButton.Visibility == Visibility.Visible && w.StartButton.ReadLocalValue(FrameworkElement.StyleProperty) == DependencyProperty.UnsetValue);
                 Click(Named(w.PastSummary, "Voir les incidents"));
                 Pump();
                 C("gel en jeu : incidents et preuves à deux actions du résumé", w.PastScroll.VerticalOffset > 0 && Ui.Find<Expander>(w.PastCards).Any(e => e.Header as string == "Voir les preuves"));

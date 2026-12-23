@@ -19,6 +19,8 @@ public partial class MainWindow
     Task? _run;
     bool _closeWhenDone, _stopping;
     IReadOnlyList<TestDef> _campaign = [];
+    /// Du départ jusqu'à l'affichage du résultat : le récapitulatif décrit cette campagne, pas la sélection.
+    CampaignPlan? _launched;
     int _index;
     TestDef? _current;
     /// Préparation avant les phases d'un test : hors de sa durée annoncée.
@@ -72,6 +74,7 @@ public partial class MainWindow
         Follow(true);
         foreach (var i in _cores.Keys) PaintCore(i, "");
         _session = _session.ForCampaign(DateTime.UtcNow, _results, _sys!.Disks);
+        _launched = plan;
         _campaign = plan.Tests;
         int before = _results.Count;
         var dropped = PlanText.Dropped(tests, plan);
@@ -122,12 +125,12 @@ public partial class MainWindow
             RunTitle.Text = "Démarrage…"; RunStep.Text = ""; RunTime.Text = ""; RunNext.Text = ""; Metrics.Text = "";
             RunProgress.Visibility = Visibility.Hidden;
             RunDetails.IsExpanded = !Compact;
-            TotalTime.Text = $"{Diagnosis.Plural(_campaign.Count, "test")} en cours. Vous pouvez arrêter à tout moment.";
+            ShowRecap();
             _signClock.Restart();
             _clock.Start();
             StopButton.Focus();
         }
-        else { _clock.Stop(); UpdateTotal(); DiagnosisView.ScrollToTop(); Headline.Focus(); }
+        else { _clock.Stop(); _launched = null; UpdateTotal(); DiagnosisView.ScrollToTop(); Headline.Focus(); }
     }
 
     void Begin(TestDef t, int index)
@@ -159,7 +162,7 @@ public partial class MainWindow
         RunTime.Text = _stopping ? $"Arrêt demandé il y a {Since(_stopClock)}. L'application attend la fin propre des processus de test et la suppression de ses fichiers temporaires." + (_closeWhenDone ? " La fenêtre se fermera ensuite." : "")
             : _current == null ? "Préparation de la campagne…"
             : _preparing ? $"{rank} · préparation du fichier temporaire depuis {Since(_testClock)} ({PlanText.Length(BoardCampaign.PrepareMax)} au plus), avant le début du test"
-            : left > 0 ? $"{rank} · environ {Remaining(left)} pour ce test" + (after > 0 ? $", {PlanText.Length(left + after)} en tout" : "")
+            : left > 0 ? PlanText.Tie($"{rank} · environ {Remaining(left)} pour ce test" + (after > 0 ? $"\nSession entière : environ {Remaining(left + after)}" : ""))
             : $"{rank} · durée prévue atteinte. Fin du test et enregistrement en cours ; le résultat n'est pas encore connu.";
         if (!_stopping && _current != null && !PlanText.Passive(_current) && _signClock.Elapsed.TotalSeconds > 30) RunTime.Text += $"\nAucune nouvelle du processus de test depuis {Since(_signClock)}. L'application l'arrêtera s'il est figé ; vous pouvez aussi arrêter.";
     }

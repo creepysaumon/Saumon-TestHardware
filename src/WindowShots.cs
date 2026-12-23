@@ -149,6 +149,7 @@ public static class WindowShots
                 Wait(() => w.RunStep.Text != "", 15);
                 Wait(() => false, 1.5);
             });
+            Reference(dir, root);
             Extra(Shot);
             foreach (var z in sizes) Updates(dir, root, z);
             // Deux messages à la fois après une coupure, puis une confirmation longue, sur le petit écran.
@@ -201,6 +202,43 @@ public static class WindowShots
         Shot("14-maj-annonce", false, (_, u) => { u.CheckAsync(); Wait(() => !u.Working); });
         Shot("15-maj-nouveautes", true, See);
         Shot("16-maj-prete", true, (w, u) => { See(w, u); u.DownloadAsync(); Wait(() => !u.Working); });
+    }
+
+
+    /// Lisibilité de la préparation : mêmes données que la situation signalée sur la 0.2.2, en grand, en habituel et au plus petit.
+    static void Reference(string dir, string root)
+    {
+        static void Press(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        static void Write(MainWindow w, params int[] disks)
+        {
+            foreach (int i in disks) Ui.Find<ComboBox>(w.TestList).First(c => System.Windows.Automation.AutomationProperties.GetAutomationId(c) == $"Mode-disque-{i}").SelectedIndex = 1;
+            Wait(() => false, 0.1);
+        }
+        void Shot(string name, bool question, Action<MainWindow>? act, params (string Tag, double W, double H, double Scale)[] sizes)
+        {
+            foreach (var z in sizes)
+            {
+                string home = Directory.CreateDirectory(Path.Combine(root, "ref-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+                Core.Updates.UpdateService? u = question ? new UpdateSelfTest.Site(home).Service() : null; // GitHub simulé
+                Environment.SetEnvironmentVariable("SAUMON_DATA", Path.Combine(home, "vide"));
+                var w = new MainWindow(new DemoHost(DemoReports.Reference(DateTime.Now), home) { Cards = DemoReports.ReferenceCards, CoreCount = 24 }, _ => Answer.Yes, _ => false, u)
+                { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+                w.Show();
+                w.Width = z.W; w.Height = z.H;
+                Wait(() => w.ResetButton.IsEnabled && u?.Working != true);
+                Ui.Find<CheckBox>(w.TestList).First(c => System.Windows.Automation.AutomationProperties.GetAutomationId(c) == "Test-board").IsChecked = false;
+                act?.Invoke(w);
+                Save(w, Path.Combine(dir, $"{name}-{z.Tag}.png"), z.W, z.H, z.Scale);
+                Close(w);
+            }
+        }
+        (string, double, double, double) large = ("grand", 1900, 1000, 1), usual = ("normal", 1180, 800, 1), laptop = ("1366", 1366, 768, 1), small = ("minimal", 480, 380, 2);
+        Shot("17-reference", true, null, large, usual, laptop, small);
+        Shot("17-reference-bas", true, w => w.PrepareScroll.ScrollToBottom(), large, usual);
+        Shot("17-reference-preparer", true, w => w.PrepareTab.IsSelected = true, small);
+        Shot("18-ecriture-un-disque", false, w => { Write(w, 2); if (w.Compact) w.PrepareTab.IsSelected = true; w.PrepareScroll.ScrollToVerticalOffset(520); }, usual, small);
+        Shot("18-ecriture-deux-disques", false, w => { Write(w, 1, 2); if (w.Compact) w.PrepareTab.IsSelected = true; w.PrepareScroll.ScrollToVerticalOffset(520); }, usual, small);
+        Shot("19-reference-en-cours", false, w => { Press(w.StartButton); Wait(() => w.RunStep.Text != "", 15); Wait(() => false, 1.5); }, usual, small);
     }
 
     /// États propres à cette version.
