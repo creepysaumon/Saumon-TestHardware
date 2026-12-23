@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Saumon.Core;
+using Saumon.Core.Updates;
 using Saumon.Workers;
 using Period = Saumon.Core.Period;
 
@@ -34,8 +35,10 @@ public partial class MainWindow : Window
     readonly Func<Confirm, bool> _confirm;
 
     /// host, ask et confirm : remplacés par la recette, qui conduit la vraie fenêtre sans matériel, sans moteur et sans boîte de dialogue.
-    public MainWindow(RunnerHost? host = null, Func<Ask, Answer>? ask = null, Func<Confirm, bool>? confirm = null)
+    /// updates : null hors de la fenêtre ordinaire, donc ni réseau ni mise à jour ; after : mise à jour que cette fenêtre doit confirmer.
+    public MainWindow(RunnerHost? host = null, Func<Ask, Answer>? ask = null, Func<Confirm, bool>? confirm = null, UpdateService? updates = null, string? after = null)
     {
+        (_updates, _after) = (updates, after);
         _host = host ?? RunnerHost.Real;
         _ask = ask ?? ShowAsk;
         _confirm = confirm ?? (c => ConfirmWindow.Ask(this, c));
@@ -44,11 +47,12 @@ public partial class MainWindow : Window
         Fit(SystemParameters.WorkArea.Size);
         Logo.Source = System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri("pack://application:,,,/saumon.ico"),
             System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth);
+        SetUpUpdates();
         ProfileLabels();
         SystemParameters.StaticPropertyChanged += Contrast;
         Closed += (_, _) => SystemParameters.StaticPropertyChanged -= Contrast;
         SizeChanged += (_, _) => Arrange();
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && _prep != null) { e.Handled = true; ClosePrep(); } };
+        PreviewKeyDown += (_, e) => { if (e.Key != Key.Escape) return; if (_prep != null) { e.Handled = true; ClosePrep(); } else if (UpdateView.IsVisible) { e.Handled = true; CloseUpdateView(); } };
         Log.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(Log_Scrolled));
         Loaded += async (_, _) => await LoadAsync();
         Closing += OnClosing;
@@ -193,6 +197,7 @@ public partial class MainWindow : Window
         _guard.Loading = false;
         if (_period.Warning != "") Say(_period.Warning, "periode", true);
         UpdateTotal();
+        await OpenUpdatesAsync();
     }
 
     /// Ce que l'ouverture a retrouvé, la dernière étape connue, ce qui reste inconnu et ce qui est possible. Aucun composant n'est jamais désigné.

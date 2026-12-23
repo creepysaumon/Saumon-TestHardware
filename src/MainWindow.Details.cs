@@ -99,6 +99,8 @@ public partial class MainWindow
                 if (why != null) Say($"Rejeu refusé : {why}. Rien n'a été écrit.");
                 if (consent == null) { if (why == null) Say("Rejeu non lancé : rien n'a été écrit."); return; }
                 _guard.Replay = true;
+                using var place = await TakePlaceAsync();
+                if (place == null) { _guard.Replay = false; UpdateTotal(); return; }
                 replay.IsEnabled = false;
                 replay.Content = "Rejeu en cours…";
                 try { Say(await TestRunner.ReplayAsync(f, disk, consent, _host)); }
@@ -146,6 +148,8 @@ public partial class MainWindow
         if (!_guard.Idle || !_confirm(new("Refaire un cas", "Refaire ce cas pendant 20 secondes sur la même carte ?", [GpuText.Incident(f).First(), "Une carte instable peut faire planter le pilote : enregistrez votre travail.", "Une nouvelle allocation ne garantit pas les mêmes cellules.", "Aucun fichier n'est écrit. Le résultat ne change pas le diagnostic."], "Refaire ce cas"))) return;
         var label = button.Content;
         _guard.Replay = true;
+        using var place = await TakePlaceAsync();
+        if (place == null) { _guard.Replay = false; UpdateTotal(); return; }
         button.IsEnabled = false;
         UpdateTotal();
         button.Content = "Rejeu en cours…";
@@ -160,6 +164,8 @@ public partial class MainWindow
         if (!_guard.Idle || !_confirm(new("Refaire un calcul", "Refaire ce calcul pendant 12 secondes sur la même cible ?", [f.Where, "Le PC peut planter si ce cœur est instable : enregistrez votre travail.", "Aucun fichier n'est écrit. Le résultat ne change pas le diagnostic."], "Refaire ce calcul"))) return;
         var label = button.Content;
         _guard.Replay = true;
+        using var place = await TakePlaceAsync();
+        if (place == null) { _guard.Replay = false; UpdateTotal(); return; }
         button.IsEnabled = false;
         UpdateTotal();
         button.Content = "Calcul en cours…";

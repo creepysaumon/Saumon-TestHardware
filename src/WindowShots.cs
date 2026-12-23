@@ -150,6 +150,7 @@ public static class WindowShots
                 Wait(() => false, 1.5);
             });
             Extra(Shot);
+            foreach (var z in sizes) Updates(dir, root, z);
             // Deux messages à la fois après une coupure, puis une confirmation longue, sur le petit écran.
             Store.Fault = (_, file) => { if (Path.GetFileName(file) == "resultats.json") throw new IOException("Espace insuffisant sur le disque."); };
             Environment.SetEnvironmentVariable("SAUMON_DATA", Path.Combine(root, "coupure"));
@@ -172,6 +173,34 @@ public static class WindowShots
             try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
         return 0;
+    }
+
+    /// Mises à jour : question, annonce, vue détaillée et paquet prêt. GitHub simulé, installation jetable, clé d'essai.
+    static void Updates(string dir, string root, (string Tag, double W, double H, double Scale) z)
+    {
+        void Shot(string name, bool? auto, Action<MainWindow, Core.Updates.UpdateService>? act)
+        {
+            string home = Directory.CreateDirectory(Path.Combine(root, "maj-" + Guid.NewGuid().ToString("N")[..8])).FullName;
+            var s = new UpdateSelfTest.Site(home);
+            s.New();
+            s.Net.Notes = "## Nouveautés\n- Les mises à jour se font depuis l'application, avec votre accord.\n- Le retour à l'ancienne version est automatique si la nouvelle ne démarre pas.\n\n## Corrections\n- Exemple de note de version, sur données fictives.";
+            if (act != null && name.Contains("prete") == false) s.Net.Size = 54_908_188;
+            var u = s.Service();
+            if (auto is { } a) u.SetAutomatic(a);
+            var w = new MainWindow(new DemoHost(DemoReports.Cases(DateTime.Now)[0] with { Raw = [], Results = [] }, home), _ => Answer.No, _ => false, u)
+            { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
+            w.Show();
+            w.Width = z.W; w.Height = z.H;
+            Wait(() => w.ResetButton.IsEnabled && !u.Working);
+            act?.Invoke(w, u);
+            Save(w, Path.Combine(dir, $"{name}-{z.Tag}.png"), z.W, z.H, z.Scale);
+            Close(w);
+        }
+        void See(MainWindow w, Core.Updates.UpdateService u) { u.CheckAsync(); Wait(() => !u.Working); w.OpenUpdateView(w.UpdateButton); Wait(() => false, 0.2); }
+        Shot("13-maj-question", null, null);
+        Shot("14-maj-annonce", false, (_, u) => { u.CheckAsync(); Wait(() => !u.Working); });
+        Shot("15-maj-nouveautes", true, See);
+        Shot("16-maj-prete", true, (w, u) => { See(w, u); u.DownloadAsync(); Wait(() => !u.Working); });
     }
 
     /// États propres à cette version.

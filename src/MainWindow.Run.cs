@@ -60,13 +60,17 @@ public partial class MainWindow
             return;
         }
         ClosePrep(back: false);
+        CloseUpdateView();
 
+        // La place est prise avant toute charge : la mise à jour en cours s'interrompt et rend ses fichiers.
+        _guard.Campaign = _testing = true;
+        using var place = await TakePlaceAsync();
+        if (place == null) { _guard.Campaign = _testing = false; UpdateTotal(); ShowUpdates(); return; }
         _stop = new CancellationTokenSource();
         _badCores.Clear();
         Log.Items.Clear();
         Follow(true);
         foreach (var i in _cores.Keys) PaintCore(i, "");
-        _guard.Campaign = true;
         _session = _session.ForCampaign(DateTime.UtcNow, _results, _sys!.Disks);
         _campaign = plan.Tests;
         int before = _results.Count;
@@ -85,14 +89,16 @@ public partial class MainWindow
         var results = _results;
         _run = Task.Run(() => runner.RunAsync(plan, results, token));
         try { await _run; }
-        finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; }
+        finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; place.Dispose(); }
         if (_closeWhenDone) { Close(); return; }
         RunTime.Text = "Tests finis : lecture de l'état des composants et du journal de Windows, puis affichage du résultat.";
         int done = _results.Skip(before).Count(r => r.Status is TestStatus.Ok or TestStatus.Errors or TestStatus.Inventory), chosen = tests.Count;
         _lastRun = $"Dernier lancement : {done} sur {chosen} {(chosen > 1 ? "tests choisis menés" : "test choisi mené")} au bout" + (_stopping ? ", arrêté à votre demande" : halted != null ? ", arrêté avant la fin" : "") + "." + string.Concat(dropped.Select(d => " " + d));
         await Task.Run(() => _sys.RefreshHealth(_host.Health));
         await Diagnose();
+        _testing = false;
         SetRunning(false);
+        ShowUpdates();
         if (halted != null) Say(halted, "campagne", true);
     }
 
@@ -282,6 +288,13 @@ public partial class MainWindow
 
     void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_run == null && _updates is { Working: true } u && !_closing)
+        {
+            // Fermer n'est jamais un accord : la recherche ou le téléchargement s'arrête et supprime ses fichiers partiels.
+            e.Cancel = _closing = true;
+            Dispatcher.BeginInvoke(async () => { await u.YieldAsync(); Close(); });
+            return;
+        }
         if (_run == null) return;
         // On laisse les tests s'arrêter proprement (fichiers temporaires supprimés) avant de fermer.
         e.Cancel = true;

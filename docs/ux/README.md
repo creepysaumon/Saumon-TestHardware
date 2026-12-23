@@ -46,6 +46,8 @@ A est retenue : elle évite un assistant obligatoire et garde les habitudes. Les
 
 Écrans nouveaux : [test préparé](apres/6-test-prepare-normal.png), [ouverture après un gel](apres/7-ouverture-apres-gel-normal.png), [reprise avec deux alertes](apres/11-reprise-et-messages-petit-150.png), [confirmation](apres/12-confirmation-petit-150.png).
 
+Mises à jour : [question du premier lancement](apres/13-maj-question-petit-150.png), [annonce discrète](apres/14-maj-annonce-normal.png), [nouveautés](apres/15-maj-nouveautes-normal.png), [les mêmes sur un petit écran](apres/15-maj-nouveautes-petit-150.png), [paquet prêt à installer](apres/16-maj-prete-normal.png).
+
 ## À essayer par une personne
 
 Non fait. Objectif de chaque tâche : première décision juste en moins de 15 s. **État : à évaluer.**
@@ -54,6 +56,7 @@ Ouvrir l'application, lire la situation à voix haute, ne rien indiquer, noter l
 1. « Votre PC s'est figé en jeu hier. Que faites-vous en premier, et pourquoi ? »
 2. « Vous voulez savoir si le disque D: garde bien les fichiers, sans rien perdre. Dites ce qui va se passer avant de lancer. »
 3. « Vous avez changé une barrette de mémoire. Faites en sorte que les anciens problèmes ne comptent plus, puis revenez en arrière. »
+4. « L'application propose une nouvelle version, mais vous voulez d'abord tester votre PC. Que faites-vous ? Et si elle ne s'ouvre plus après la mise à jour ? »
 
 À chaque étape, demander : que sait le logiciel, qu'est-ce qui reste incertain, que fera votre prochain clic, comment l'arrêter ?
 

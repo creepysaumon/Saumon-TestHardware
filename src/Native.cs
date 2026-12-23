@@ -226,6 +226,9 @@ public static unsafe partial class Native
     public static SafeFileHandle OpenForInspection(string path) =>
         CreateFile(path, 0x00010000 | 0x80, 0, 0, 3, 0x00200000 | 0x02000000, 0); // DELETE | FILE_READ_ATTRIBUTES, OPEN_EXISTING, OPEN_REPARSE_POINT | BACKUP_SEMANTICS
 
+    /// Vrai si Windows accorde le droit de supprimer (donc de remplacer) ce fichier, même pendant qu'il s'exécute. Rien n'est supprimé.
+    public static bool CanDelete(string path) { using var h = CreateFile(path, 0x00010000 | 0x80, 7, 0, 3, 0, 0); return !h.IsInvalid; }
+
     /// Tailles de secteur logique et physique du volume (StorageAccessAlignmentProperty), et décalage de la partition par rapport au secteur physique.
     public static (int Logical, int Physical, int Offset)? Alignment(char letter)
     {
