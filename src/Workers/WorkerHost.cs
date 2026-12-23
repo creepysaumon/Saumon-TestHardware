@@ -23,6 +23,7 @@ public sealed class Msg
     public CpuFault? Fault { get; set; }         // pour error et replay : preuve détaillée d'un écart du processeur
     public CpuSummary? Cpu { get; set; }         // pour done : résumé unique du test processeur
     public GpuFault? Gpu { get; set; }           // pour error : preuve détaillée d'un écart d'une carte graphique
+    public string? Kind { get; set; }            // pour error : nature (stall, data, io), si le test la connaît
     public List<GpuSummary>? Gpus { get; set; }  // pour done : un bilan par carte testée
     public List<GpuDevice>? Inventory { get; set; } // pour inventory : cartes vues
     /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
@@ -102,10 +103,10 @@ public sealed class WorkerContext : IDisposable
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
-    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null)
+    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null, string? kind = null)
     {
         if (Interlocked.Increment(ref _errors) <= MaxReported)
-            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu });
+            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu, Kind = kind });
     }
 }
 

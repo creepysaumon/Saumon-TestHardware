@@ -15,6 +15,8 @@ public sealed record TestError(string Key, string Text, int Core = -1)
     public CpuFault? Fault { get; set; }
     /// Preuve détaillée d'un écart d'une carte graphique ; absente des anciens fichiers.
     public GpuFault? Gpu { get; set; }
+    /// Nature de l'erreur (0.1.3) : « stall » disque figé, « data » données relues fausses, « io » erreur d'entrée-sortie. Absente : ancien fichier.
+    public string? Kind { get; set; }
 }
 
 /// Mesures relevées pendant un test graphique, pour la carte réellement testée. Null : indisponible, jamais zéro par substitution.
@@ -45,6 +47,10 @@ public sealed class TestResult
     /// Un bilan par carte testée par ce processus (une seule pour un test de carte, plusieurs pour l'alimentation).
     public List<GpuSummary>? Gpus { get; set; }
     public GpuSensors? Sensors { get; set; }
+
+    // Champ ajouté en 0.1.3.
+    /// Démarrage de Windows qui a suivi un arrêt du PC pendant ce test : rattache l'écran bleu et le redémarrage brutal au même incident.
+    public DateTime? Boot { get; set; }
 
     [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }
@@ -78,6 +84,50 @@ public static class Store
     /// Date de la dernière réparation déclarée, par composant.
     public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
     public static void SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
+
+    static string PeriodPath => Path.Combine(Dir, "periode.json");
+
+    /// Réinitialisations des alertes matérielles. Fichier absent : comportement d'origine. Fichier illisible ou d'une version future :
+    /// gardé tel quel, ignoré, et signalé. Un fichier temporaire laissé par une écriture interrompue n'est jamais lu.
+    public static Period LoadPeriod(DateTime? nowUtc = null)
+    {
+        var now = nowUtc ?? DateTime.UtcNow;
+        string text;
+        try { if (!File.Exists(PeriodPath)) return Period.Empty; text = File.ReadAllText(PeriodPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { return Period.Resolve(null, PeriodState.Corrupt, now, $"Le fichier des réinitialisations n'a pas pu être lu ({e.Message}). Les alertes anciennes sont affichées comme avant la réinitialisation."); }
+        var (file, state) = ParsePeriod(text);
+        return state switch
+        {
+            PeriodState.Corrupt => Period.Resolve(null, state, now, "Le fichier des réinitialisations est illisible ou incomplet. Il est conservé sans modification ; en attendant, les alertes anciennes sont affichées comme avant la réinitialisation."),
+            PeriodState.Unsupported => Period.Resolve(null, state, now, "Le fichier des réinitialisations vient d'une version plus récente de Saumon-TestHardware. Il est conservé et ignoré ; les alertes anciennes sont affichées."),
+            _ => Period.Resolve(file, state, now),
+        };
+    }
+
+    static (PeriodFile?, PeriodState) ParsePeriod(string text)
+    {
+        try
+        {
+            var f = JsonSerializer.Deserialize<PeriodFile>(text, Opt);
+            if (f == null || f.Resets == null || f.Resets.Any(r => r == null || r.Disks == null || r.At == default)) return (null, PeriodState.Corrupt);
+            return f.Version > PeriodFile.CurrentVersion ? (null, PeriodState.Unsupported) : (f, PeriodState.Active);
+        }
+        catch (JsonException) { return (null, PeriodState.Corrupt); }
+    }
+
+    /// Écrit les réinitialisations. Renvoie null en cas de succès, sinon la raison ; l'état précédent reste alors intact sur le disque.
+    /// Un fichier existant illisible est d'abord mis de côté, jamais écrasé sans copie.
+    public static string? SavePeriod(PeriodFile file)
+    {
+        try
+        {
+            if (File.Exists(PeriodPath) && ParsePeriod(File.ReadAllText(PeriodPath)).Item2 is PeriodState.Corrupt or PeriodState.Unsupported)
+                File.Copy(PeriodPath, Path.Combine(Dir, $"periode.illisible-{DateTime.Now:yyyyMMdd-HHmmss}.json"), false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return $"l'ancien fichier illisible n'a pas pu être mis de côté ({e.Message})"; }
+        return WriteThrough(PeriodPath, file);
+    }
 
     /// Les premières versions désignaient les disques par leur numéro Windows.
     public static void MigrateDiskKeys(List<TestResult> results, List<DiskInfo> disks)
@@ -126,7 +176,7 @@ public static class Store
         return new TestResult
         {
             Id = t.Id, Title = t.Title, Key = t.Key, Status = TestStatus.PcCrash, Start = t.Start,
-            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0,
+            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = boot,
         };
     }
 
@@ -136,7 +186,8 @@ public static class Store
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
-    static void WriteThrough<T>(string file, T value)
+    /// Écriture atomique : fichier temporaire écrit jusqu'au disque, puis remplacement. Renvoie null en cas de succès, sinon la raison.
+    static string? WriteThrough<T>(string file, T value)
     {
         try
         {
@@ -148,7 +199,8 @@ public static class Store
                 f.Flush(true);
             }
             File.Move(tmp, file, true);
+            return null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return e.Message; }
     }
 }

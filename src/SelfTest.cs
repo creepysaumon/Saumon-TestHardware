@@ -18,21 +18,41 @@ public static class SelfTest
         var results = Store.LoadResults();
         Store.MigrateDiskKeys(results, sys.Disks);
         Store.MigrateWindowsErrors(results);
-        var d = Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs());
-        File.WriteAllText(path, Report.Html(sys, d, results));
-        Out.WriteLine(d.Headline);
+        // Même période et mêmes règles que l'application : rapport, ligne de commande et interface concordent.
+        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks), results, Store.LoadRepairs(), Store.LoadPeriod());
+        File.WriteAllText(path, html);
+        Out.Write(text);
+        return 0;
+    }
+
+    /// Diagnostic, page HTML et résumé texte de « --report », à partir de données fournies : la recette l'appelle avec des données synthétiques.
+    public static (Diagnosis D, string Html, string Text) Compose(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime> repairs, Period period, DateTime? at = null)
+    {
+        var d = Diagnosis.Build(sys, history, results, repairs, at, period);
+        var t = new StringBuilder();
+        t.AppendLine(d.Headline);
+        if (d.ResetAt is { } reset) t.AppendLine($"Période active depuis le {reset:dd/MM/yyyy à HH:mm} ; {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")}.");
+        if (d.PeriodWarning != "") t.AppendLine(d.PeriodWarning);
+        foreach (var i in d.Cascades)
+        {
+            t.AppendLine($"{IncidentText.Title(i)}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} ({i.Attribution})");
+            foreach (var l in IncidentText.Timeline(i)) t.AppendLine("   " + l);
+            foreach (var l in IncidentText.Checks(i)) t.AppendLine("   À vérifier : " + l);
+        }
         foreach (var c in d.Components)
         {
-            Out.WriteLine($"[{c.VerdictText}] {c.Title}");
-            foreach (var e in c.Evidence) Out.WriteLine($"   ({e.Weight}→{e.Effective}) {e.Text} {e.Relief}");
+            t.AppendLine($"[{c.VerdictText}] {c.Title}");
+            foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Display} {e.Relief}");
         }
-        return 0;
+        return (d, Report.Html(sys, d, results), t.ToString());
     }
 
     public static int Run(string only = "")
     {
         int failed = 0;
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
+        if (only == "periode") { PeriodSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
+        if (only == "incidents") { IncidentSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "gpu") { GpuSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
 
         var now = DateTime.Now;
@@ -52,7 +72,9 @@ public static class SelfTest
         Check("RaidPort3 épargne le disque 0", V("disk:0", [Ev("stornvme", 129, 3, @"\Device\RaidPort3")]) == Verdict.Untested);
         Check("Harddisk1 vise le disque 1", V("disk:1", [Ev("disk", 51, 3, @"\Device\Harddisk1\DR1")]) == Verdict.Suspect);
         Check("Disque retiré sans effet", V("disk:1", [Ev("disk", 51, 3, @"\Device\Harddisk7\DR9")]) == Verdict.Untested);
-        Check("Arrêt brutal vise l'alimentation", V("power", [Kp("0")]) == Verdict.Suspect);
+        // Révisé en 0.1.3 : un Kernel-Power 41 isolé ne suffit pas à conclure à une panne d'alimentation (Microsoft Learn). Répété, il reste une piste.
+        Check("Arrêt brutal isolé : à surveiller, cause indéterminée (était : suspect)", V("power", [Kp("0")]) == Verdict.Watch);
+        Check("Arrêts brutaux répétés (3 redémarrages) : piste alimentation, suspect", V("power", [Kp("0") with { Time = now.AddDays(-2) }, Kp("0") with { Time = now.AddDays(-1) }, Kp("0")]) == Verdict.Suspect);
         Check("Arrêt avec écran bleu non compté deux fois", V("power", [Kp("59")]) == Verdict.Untested);
         Check("Arrêt au bouton : à surveiller", V("power", [Kp("0", "134416464194168074")]) == Verdict.Watch);
         RawEvent[] varied = [Bsod("0x0000003d"), Bsod("0x00000050"), Bsod("0x0000000a")];
@@ -60,6 +82,7 @@ public static class SelfTest
         RawEvent[] same = [Bsod("0x0000003b", "0x00000000c000001d", "0xfffff80242c3273e"), Bsod("0x0000003b", "0x00000000c000001d", "0xfffff806734e273e")];
         Check("Même endroit du code : piste logicielle", V("software", same) == Verdict.Suspect && V("ram", same) == Verdict.Untested);
         Check("Erreur en test : constatée", V("ram", [], new TestResult { Id = "ram", Key = "ram", Status = TestStatus.Errors, Errors = [new("ram", "x")] }) == Verdict.Faulty);
+        // Réexaminé en 0.1.3 et maintenu : un seul composant était chargé, c'est une piste à vérifier (jamais « erreurs constatées » sans calcul faux vérifié).
         Check("Arrêt du PC en test : suspect", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.PcCrash, Start = now }) == Verdict.Suspect);
         Check("Test réussi : aucune erreur", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 60 }) == Verdict.Clean);
         Check("Test interrompu : pas blanchi", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Stopped }) == Verdict.Untested);
@@ -92,6 +115,8 @@ public static class SelfTest
         Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
         var bare = new TestResult();
         Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
+        PeriodSelfTest.Run(Check);
+        IncidentSelfTest.Run(Check);
         CpuSelfTest.Run(Check);
         GpuSelfTest.Run(Check);
         Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");

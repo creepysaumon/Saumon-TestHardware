@@ -34,7 +34,7 @@ public static unsafe class DiskTest
             io();
             double ms = sw.Elapsed.TotalMilliseconds;
             slowest = Math.Max(slowest, ms);
-            if (ms > 3000 && ++stalls <= 20) ctx.Error("disk", $"{root} : le disque s'est figé {ms / 1000:F1} s pendant {what}");
+            if (ms > 3000 && ++stalls <= 20) ctx.Error("disk", $"{root} : le disque s'est figé {ms / 1000:F1} s pendant {what}", kind: "stall");
             return ms;
         }
 
@@ -53,7 +53,7 @@ public static unsafe class DiskTest
                 if (got == len && new Span<byte>(r, len).SequenceEqual(new Span<byte>(w, len))) return ms;
                 RandomAccess.Read(h, new Span<byte>(r, len), at);
                 bool transient = new Span<byte>(r, len).SequenceEqual(new Span<byte>(w, len));
-                ctx.Error("disk", $"{root} : données relues différentes à {at / 1e6:F0} Mo" + (transient ? " (correctes à la seconde lecture)" : " (erreur persistante)"));
+                ctx.Error("disk", $"{root} : données relues différentes à {at / 1e6:F0} Mo" + (transient ? " (correctes à la seconde lecture)" : " (erreur persistante)"), kind: "data");
                 return ms;
             }
 
@@ -94,7 +94,7 @@ public static unsafe class DiskTest
             int code = e.HResult & 0xFFFF;
             // 112 = disque plein, 5 = accès refusé : ce ne sont pas des pannes matérielles.
             if (code is 112 or 5 || e is UnauthorizedAccessException) throw new NotSupportedException($"{root} : {e.Message}");
-            ctx.Error("disk", $"{root} : erreur d'entrée-sortie {code}, {e.Message}");
+            ctx.Error("disk", $"{root} : erreur d'entrée-sortie {code}, {e.Message}", kind: "io");
         }
         finally
         {

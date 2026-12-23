@@ -117,6 +117,69 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
 - « J'ai réparé ou remplacé ce composant » fait ignorer tout ce qui précède.
 
+### Réinitialiser, « J'ai réparé », « Tout effacer »
+
+| Bouton | Ce qu'il fait | Ce qu'il ne fait pas |
+|---|---|---|
+| **Réinitialiser toutes les alertes matérielles** | Ouvre une nouvelle période pour tout le matériel. Les anciens incidents et tests restent consultables, mais seuls les nouveaux résultats comptent. Les composants passent à « À tester depuis la réinitialisation » tant que rien de récent ne permet de conclure. | Ni réparation, ni validation : rien ne devient vert. Aucun journal de Windows n'est effacé, aucun test n'est supprimé. |
+| **J'ai réparé ou remplacé ce composant** | Même effet, pour un seul composant. | Ne touche pas aux autres composants. |
+| **Tout effacer** (dans l'historique) | Supprime définitivement les résultats de test et les réparations déclarées. | N'efface pas le journal de Windows et laisse la réinitialisation en place : rien d'archivé ne revient sans le dire. |
+
+Détail des règles de la réinitialisation :
+
+- La limite est fixée au moment de la confirmation, enregistrée en UTC dans `periode.json` (fichier distinct de `reparations.json`), et affichée en heure locale. Tout ce qui est daté **au plus tard** à la limite est archivé, ce qui la suit compte ; deux éléments à la même heure ont le même sort.
+- Dates : une date UTC est prise telle quelle, une date locale (résultats, journal de Windows) est convertie par le fuseau de Windows, une date sans fuseau (anciens fichiers) est lue comme une heure locale. Les comparaisons se font en UTC : le changement d'heure n'a pas d'effet.
+- Pour chaque composant, la limite la plus récente l'emporte : réinitialisation globale ou réparation déclarée. Les observations sont filtrées avant de compter les récidives et les tests réussis : un ancien et un nouvel écran bleu au même endroit ne forment pas une récidive, et les compteurs de tests repartent de zéro.
+- Les copies d'événements gardées avec un test suivent la date de l'événement : une copie antérieure à la limite ne ressurgit pas, même après redémarrage ou relecture. Un événement écrit par Windows après la limite compte, même s'il peut décrire un incident un peu antérieur : il vaut mieux l'afficher que le cacher.
+- Restent affichés : l'état actuel des composants (alerte critique NVMe, réserve épuisée, mauvaise santé déclarée par Windows), les alertes logicielles autonomes (par exemple un écran bleu 0x9F de gestion d'énergie d'un pilote). Une hypothèse logicielle tirée seulement d'anciens incidents matériels part dans l'archive avec eux.
+- Compteur d'erreurs d'intégrité d'un disque NVMe : la valeur totale reste visible comme contexte. Avec un relevé fiable du même disque au moment de la réinitialisation, 12 → 13 donne « 1 nouvelle erreur d'intégrité depuis la réinitialisation », 12 → 12 ne donne rien de nouveau. Disque sans numéro de série, remplacé, compteur plus bas ou relevé absent : « évolution inconnue », jamais une réparation ni une bonne santé.
+- « Annuler la dernière réinitialisation », dans l'historique, rétablit la précédente (ou aucune). Ce qui a été observé entre-temps reste pris en compte.
+- Le bouton est indisponible pendant les tests, un rejeu, la lecture de l'historique et un enregistrement. Le nouveau diagnostic n'apparaît qu'après un enregistrement réussi ; en cas d'échec, rien ne change et la raison est affichée.
+- Fichier `periode.json` illisible ou d'une version plus récente : il est gardé tel quel (une copie `periode.illisible-….json` est faite avant tout remplacement), les alertes s'affichent comme sans réinitialisation, et un message le dit. Une limite postérieure à l'heure du PC (horloge reculée) est ignorée et signalée, pour ne jamais masquer un incident récent.
+
+### Incidents : des symptômes liés ne comptent pas comme plusieurs pannes
+
+Un même problème laisse souvent plusieurs traces : arrêt du PC pendant un test, redémarrage noté par Windows, écran bleu, disque relancé, erreur NTFS. Le diagnostic distingue :
+
+- les **observations** (chaque trace, avec sa source et son heure) ;
+- les **incidents** (observations rapprochées, comptées une seule fois) ;
+- les **conclusions fiables** (un calcul faux vérifié, reproduit sur ce chemin de test) ;
+- ce qu'il faut **vérifier en premier**.
+
+Le regroupement est fait par une seule fonction, déterministe, partagée par la fenêtre, le rapport HTML et `--report` :
+
+- Doublons retirés d'abord (même source et même numéro d'enregistrement à la même seconde, ou même contenu à la même heure) ; l'ordre de lecture ne change rien.
+- Chaque observation est comparée à la **première** de l'incident, jamais à la dernière : A proche de B et B proche de C ne relie pas A à C. Un lien seulement possible (proches dans le temps, démarrage suivant inconnu) est affiché comme tel, sans regrouper.
+- Liens retenus : même session de test ; pendant la session ; même redémarrage (démarrage suivant l'arrêt) ; même code d'écran bleu, enregistré par deux sources dans les 10 minutes ; même composant et même famille d'événements à moins de 1 minute (2 minutes pour le stockage) ; identifiants concordants (port de stockage, disque, lettre de volume).
+- Les signes d'un même incident ne s'additionnent pas dans le score : seul le plus fort compte. Les conseils d'un composant touché seulement par un incident partagé renvoient à l'encadré de l'incident.
+- Trois comptes séparés : incidents, comparaisons fausses vérifiées, sessions de test concernées. Aucun pourcentage.
+
+Libellés de solidité : « Écart reproduit sur ce chemin de test » (preuve), « Piste à vérifier », « Effet secondaire possible », « Cause indéterminée ».
+
+Règles particulières :
+
+| Situation | Lecture |
+|---|---|
+| Référence du processeur indécidable pendant un test graphique | Étape non concluante, aucun crédit pour la carte ; processeur et mémoire vive en pistes. |
+| Désaccord du processeur résolu par vote | Carte non accusée, désaccord signalé sur le processeur. |
+| Écart de la carte avant une panne de référence | L'écart déjà vérifié reste une preuve. |
+| Lecture mémoire fausse sur un seul cœur | Piste processeur seulement si l'écart touche au moins 3 positions et 2 motifs ; sinon relecture croisée conseillée. |
+| Carte graphique intégrée, écart de sa mémoire | Mémoire vive partagée en piste, pas de mémoire vidéo dédiée inventée. |
+| Réinitialisation du pilote graphique puis test interrompu | Un incident, piste graphique, pas de panne sans calcul faux. |
+| Arrêt du PC pendant la charge combinée | « Instabilité sous charge combinée, cause à isoler ». |
+| Arrêt brutal isolé (Kernel-Power 41 sans écran bleu) | Cause indéterminée, à surveiller. Piste alimentation à partir de 3 redémarrages distincts, jamais une preuve. |
+| Écran bleu 0x124, premier paramètre 0x4 | Erreur PCI Express non corrigée : liaison à localiser. Autre valeur : non localisé. Jamais le processeur par défaut. |
+| WHEA 17 | Erreur corrigée d'une liaison ou d'un périphérique (identifiant VEN:DEV quand il est donné). |
+| Port de stockage partagé par plusieurs disques | Aucun disque accusé : « impossible de savoir lequel ». |
+| Disque figé plus de 3 s | Ralentissement, pas une corruption : compté à part. |
+| Plusieurs types d'écrans bleus, ou un module cité | Piste à vérifier, pas une preuve de pilote. |
+| Deux cartes graphiques | Un incident de Windows ne dit pas laquelle : chaque carte se teste seule. |
+| Erreur du processeur et alerte NVMe | Deux alertes indépendantes, gardées séparées. |
+
+Pendant une campagne, un incident grave (plantage du test, calcul faux vérifié, erreurs, incident de Windows pendant le test) arrête proprement les tests suivants, avec une explication : ce n'est pas une erreur de calcul en soi, et rien n'est relancé automatiquement. Une référence indécidable ou un simple ralentissement de disque n'arrête pas la campagne.
+
+Trois rapports de démonstration, sur données fictives, sont dans `docs/demo` (régénérés par `Saumon-TestHardware.exe --demo docs/demo`).
+
 ## Construire
 
 ```powershell
@@ -128,6 +191,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 ## Vérifier
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
+  `--selftest periode` ne vérifie que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
 - `--report fichier.html` écrit le rapport sans ouvrir l'interface.
@@ -177,6 +241,9 @@ Exemple : essai court et borné de la première carte, avec erreurs volontaires.
 - La température du processeur n'est pas mesurée (il faudrait un pilote noyau). Les mesures en direct de la carte
   graphique ne concernent que NVIDIA.
 - L'usage mémoire de Windows lui-même ne peut pas être testé : MemTest86 complète ce point.
+- Le regroupement des incidents repose sur l'heure, la session, le redémarrage et les identifiants que Windows donne. Il ne désigne jamais une cause : un incident « cause à isoler » se lève par des tests séparés, pas par le texte du rapport.
+- Les résultats et copies d'événements des versions précédentes n'ont pas toujours le démarrage suivant ni la source : leurs liens restent « possibles » et la couverture est dite limitée.
+- Le contenu détaillé de l'événement WHEA 17 (bus, périphérique, fonction) n'est pas décodé : seul l'identifiant VEN:DEV est repris quand il est présent.
 
 ## Licence
 

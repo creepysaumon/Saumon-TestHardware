@@ -65,17 +65,36 @@ public sealed class TestRunner(List<DiskInfo> disks)
     /// Délai sans travail terminé au-delà duquel un test de carte graphique est déclaré figé, même si son minuteur tourne encore.
     public static double StallSeconds { get; set; } = 90;
 
+    /// Arrêt de sécurité : la campagne s'arrête proprement, sans enchaîner de charge plus lourde. Texte prêt à afficher.
+    public event Action<string>? Halted;
+
     public async Task RunAsync(IReadOnlyList<TestDef> tests, List<TestResult> results, CancellationToken stop)
     {
-        foreach (var t in tests)
+        for (int i = 0; i < tests.Count; i++)
         {
             if (stop.IsCancellationRequested) break;
-            var r = await RunOne(t, stop);
+            var r = await RunOne(tests[i], stop);
             results.Add(r);
             Store.SaveResults(results);
             Store.ClearRunning();
             Finished?.Invoke(r);
+            if (i + 1 < tests.Count && SafetyStop(r, tests.Skip(i + 1).ToList()) is { } why) { Halted?.Invoke(why); break; }
         }
+    }
+
+    /// Après un incident grave, la suite n'est pas lancée : un arrêt de sécurité n'est pas une erreur de calcul. Aucun seuil de température arbitraire.
+    /// Une dépendance cassée (référence du processeur inutilisable) ne rend que son étape non concluante : la campagne continue.
+    public static string? SafetyStop(TestResult r, IReadOnlyList<TestDef> next)
+    {
+        bool injected = r.Errors.Count > 0 && r.Errors.All(e => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection);
+        string? cause = r.Status == TestStatus.Crashed ? "le processus de test s'est arrêté anormalement"
+            : !injected && r.Errors.Any(e => e.Fault != null || e.Gpu != null) ? "un écart de calcul a été vérifié"
+            : !injected && r.Status == TestStatus.Errors && r.Errors.Any(e => e.Kind != "stall") ? "des erreurs ont été trouvées"
+            : r.Windows?.FirstOrDefault(e => e.Weight >= 2) is { } w ? $"Windows a signalé un incident pendant le test ({w.Text})"
+            : null;
+        if (cause == null) return null;
+        return $"Campagne arrêtée par sécurité après « {r.Name} » : {cause}. Ce n'est pas une erreur de calcul en soi : les tests suivants ({string.Join(", ", next.Select(t => t.Title))}) n'ont pas été lancés pour ne pas charger davantage un PC instable. "
+            + "Rien n'est relancé automatiquement : vous pourrez reprendre ces tests quand vous le souhaitez.";
     }
 
     async Task<TestResult> RunOne(TestDef test, CancellationToken stop)
@@ -235,7 +254,7 @@ public sealed class TestRunner(List<DiskInfo> disks)
                         errors++;
                         // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.
                         string where = kind == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : key;
-                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu });
+                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind });
                         break;
                     case "replay" when m.Fault is { } f:
                         foreach (var e in res.Errors) if (e.Fault?.Id == f.Id && e.Fault.Session == f.Session) e.Fault = f;
