@@ -78,7 +78,8 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     public Action<BoardPhase> Loaded { get; init; } = _ => { };
     public Func<DateTime> Today { get; init; } = () => DateTime.Now;
     /// Durée maximale de la préparation du fichier temporaire, en plus de la durée des phases.
-    public double PrepareSeconds { get; init; } = 180;
+    public const double PrepareMax = 180;
+    public double PrepareSeconds { get; init; } = PrepareMax;
     public const string Preparation = "Préparation du fichier temporaire du SSD";
     /// Tous les processus lancés, pour vérifier qu'aucun ne survit.
     public List<IBoardWorker> Started { get; } = [];

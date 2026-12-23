@@ -48,6 +48,9 @@ public class RunnerHost
     public virtual EventHistory History(DateTime since, List<DiskInfo> disks) => EventHistory.Read(since, disks, programs: true);
     public virtual DiskSession.CleanReport CleanLeftovers() => DiskTest.CleanLeftovers();
 
+    /// Outil de Windows, page ou dossier ouvert par un bouton de conseil.
+    public virtual System.Diagnostics.Process? Open(System.Diagnostics.ProcessStartInfo what) => System.Diagnostics.Process.Start(what);
+
     /// Programme et arguments d'un processus de test.
     public virtual (string File, IReadOnlyList<string> Args) Command(IReadOnlyList<string> args) => (Environment.ProcessPath!, args);
     public virtual IBoardClock BoardClock(CancellationToken stop) => new TestRunner.RealClock(stop);

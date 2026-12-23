@@ -550,11 +550,14 @@ public sealed class Diagnosis
         c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
         foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add(c.Key == "platform" ? "Non testable directement : déduit des signes de Windows, à localiser par les tests des autres composants" : "Non testable directement : déduit des écrans bleus");
-        if (c.Live) { c.Next = max == 0 ? c.Next : "Refaites ce test pour voir si l'erreur revient."; return; }
+        // Disque : aucune minute de test ne passe avant la sauvegarde.
+        string safe = c.Key.StartsWith("disk", StringComparison.Ordinal) && max >= 2 ? "Une fois vos fichiers importants sauvegardés : " : "";
+        string Later(string s) => safe == "" ? s : safe + char.ToLowerInvariant(s[0]) + s[1..];
+        if (c.Live) { c.Next = max == 0 ? c.Next : Later("Refaites ce test pour voir si l'erreur revient."); return; }
         if (c.Since is { } since && since == c.Reset) c.Passed.Add($"Réinitialisation du {since:dd/MM/yyyy à HH:mm} : les signes et les tests antérieurs sont archivés, consultables dans l'historique");
         else if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
 
-        if (max > 0 && missing > 0) c.Next = $"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.";
+        if (max > 0 && missing > 0) c.Next = Later($"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.");
         else if (max > 0 && c.Evidence.Any(e => e.Effective > 0 && e.Weight >= 10)) c.Next = "Ce composant a déjà produit des erreurs : il reste à surveiller tant qu'il n'est pas réparé ou remplacé.";
         else if (c.Verdict == Verdict.Clean && !c.Proven && need is { } m) c.Next = $"Encore {Math.Ceiling(m.Clear - total):F0} min de tests réussis pour le considérer comme sain.";
     }

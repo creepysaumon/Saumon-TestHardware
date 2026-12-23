@@ -90,6 +90,6 @@ public static class DiskSafety
     /// Ce que l'utilisateur doit savoir avant de lancer une écriture de test : affiché, jamais implicite.
     /// cap : limite calculée par WriteApproval.Limit, en octets. C'est elle qui est acceptée, puis appliquée ; ce texte n'est jamais relu.
     public static string Announce(DiskInfo d, long cap, string duration, long reserve, string folder = "") =>
-        $"{d.Title} : fichier temporaire neuf sur {(folder == "" ? d.TestPath : folder)}, {duration}, au plus {DiskSummary.Exact(cap)} écrits par l'application, "
+        $"{d.Title}{(d.Number >= 0 ? $" (disque n° {d.Number} de Windows{(d.Size > 0 ? $", {d.Size / 1e9:0} Go" : "")})" : "")} : fichier temporaire neuf sur {(folder == "" ? d.TestPath : folder)}, {duration}, au plus {DiskSummary.Exact(cap)} écrits par l'application, "
             + $"au moins {DiskSummary.Size(reserve)} laissés libres. Vos fichiers ne sont ni lus ni modifiés.";
 }

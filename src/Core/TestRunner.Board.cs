@@ -53,7 +53,7 @@ public sealed partial class TestRunner
         var campaign = new BoardCampaign(launcher, Host.BoardClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
-            Entering = phase => { running.Step = phase; Mark(running); _log.Add("phase commencée", why: phase); },
+            Entering = phase => { running.Step = phase; Mark(running); Message?.Invoke(test, new Msg { T = "phase", Text = phase }); _log.Add("phase commencée", why: phase); },
             Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Mark(running); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
             Trace = t => _log.Add(t.What, t.Path, t.Pid, t.Mode, t.Why, t.Code),
             Loaded = _ => devices.See(Host.Devices(), true),

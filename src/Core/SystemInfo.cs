@@ -47,7 +47,7 @@ public sealed class SystemInfo
     public int CpuModel { get; internal set; }
     public uint Microcode { get; internal set; }
     public int BaseMhz { get; private set; }
-    public List<CoreInfo> Cores { get; private set; } = [];
+    public List<CoreInfo> Cores { get; internal set; } = [];
     public string Board { get; internal set; } = "";
     public string Bios { get; internal set; } = "";
     public ulong RamBytes { get; private set; }
