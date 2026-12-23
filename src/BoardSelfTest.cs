@@ -7,7 +7,7 @@ using Saumon.Workers;
 namespace Saumon;
 
 /// Recette simulée du parcours « Carte mère et interconnexions » : aucun processus réel, aucune charge, aucun fichier sur un vrai lecteur.
-static class BoardSelfTest
+static partial class BoardSelfTest
 {
     sealed class SimClock : IBoardClock
     {
@@ -56,7 +56,7 @@ static class BoardSelfTest
             if (kind == "disk" && _paused) return;
             double work = dt * s.Rate / (kind == "disk" && gpuBusy() ? s.SlowWithGpu : 1);
             _beats += work;
-            if (kind == "disk") { _read += (long)(work * DiskEngine.Block); _reading += dt; }
+            if (kind is "disk" or "gpu") { _read += (long)(work * DiskEngine.Block); _reading += dt; }
         }
     }
 
@@ -73,7 +73,7 @@ static class BoardSelfTest
     /// Parcours entièrement simulé, pour les rapports de démonstration (marqué comme tel).
     internal static BoardSummary Simulate(int total, bool contention)
     {
-        var s = Run(total, k => k == "disk" ? new Script(Rate: 40, SlowWithGpu: contention ? 4 : 1) : new Script(Compile: k == "gpu" ? 6 : 1)).Sum;
+        var s = Run(total, k => k == "disk" ? new Script(Rate: 300, SlowWithGpu: contention ? 4 : 1) : k == "gpu" ? new Script(Compile: 6, Rate: 900) : new Script()).Sum;
         s.Simulated = true;
         return s;
     }
@@ -129,7 +129,7 @@ static class BoardSelfTest
         var entered = new List<string>();
         var clk = new SimClock();
         new BoardCampaign(new SimLauncher(clk, _ => new Script()), clk) { DiskArgs = "mode=serve", Entering = entered.Add }.Run(BoardPlan.Build(120, null, null), "2 min");
-        C("étape en cours annoncée avant chaque phase, pour être retrouvée après un plantage", entered.SequenceEqual(BoardPlan.Build(120, null, null).Select(p => p.Name)));
+        C("préparation annoncée à part, puis étape en cours annoncée avant chaque phase, pour être retrouvée après un plantage", entered.SequenceEqual(BoardPlan.Build(120, null, null).Select(p => p.Name).Prepend(BoardCampaign.Preparation)));
 
         // Processus figé : arrêté, chemin en défaut, aucune charge plus forte ensuite.
         var frozen = Run(120, k => k == "gpu" ? new Script(FreezeAt: 8) : new Script());
@@ -216,6 +216,10 @@ static class BoardSelfTest
         C("écart de la carte pendant le parcours : rangé sous la carte, pas sous la carte mère", res2.Status == TestStatus.Errors && res2.Errors.All(e => e.Key == "gpu"));
 
         Topology(C);
+        Regressions(C);
+        Orchestration(C);
+        Evidence(C, disks);
+        Privacy(C);
         Incidents(C, disks);
     }
 

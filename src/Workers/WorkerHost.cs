@@ -30,7 +30,7 @@ public sealed class Msg
     public DiskFault? DiskFault { get; set; }    // pour error et replay : preuve d'un écart du test disque
     /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
     public long Beat { get; set; }
-    /// Pour progress du disque : relectures séquentielles complètes, et temps passé dans ces lectures.
+    /// Pour progress : relectures séquentielles complètes du disque, ou échanges vérifiés avec la carte graphique, et temps passé dans ces seuls accès.
     public long? ReadBytes { get; set; }
     public double? ReadSeconds { get; set; }
 
@@ -64,7 +64,7 @@ public sealed class WorkerContext : IDisposable
     /// Signale une opération terminée : les attentes du pilote ne font pas avancer ce compteur.
     public void Tick() => Interlocked.Increment(ref _beat);
     public long Beats => Interlocked.Read(ref _beat);
-    /// Relecture séquentielle terminée, pour mesurer un débit sans y mêler préparation, petits accès ni pauses.
+    /// Relecture séquentielle ou échange avec la carte terminé, pour mesurer un débit sans y mêler préparation, petits accès ni pauses.
     public void SequentialRead(long bytes, double seconds) { lock (_gate) { _readBytes += bytes; _readSeconds += seconds; } }
     public double Seconds { get; }
     /// Injection volontaire d'erreurs, pour vérifier que le test sait les voir.

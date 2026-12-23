@@ -66,7 +66,7 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
         // Le SSD n'est exercé que sur un disque dont l'utilisateur a choisi le test sur fichier temporaire ; la carte, seulement si OpenCL la voit.
         var boardDisk = sys.Disks.FirstOrDefault(d => d.Testable && diskLevels?.GetValueOrDefault(d.Key) == DiskLevel.File && d.Media != "HDD");
         var boardGpu = sys.GpuCards?.FirstOrDefault(c => c.Available && (gpuCard == null || c.Id == gpuCard));
-        list.Add(new("board", "platform", "Carte mère et interconnexions", boardSeconds == 0 ? "Inventaire des contrôleurs et des liaisons, sans charge" : "Chemins sollicités séparément puis ensemble, puis contrôle final", boardSeconds == 0 ? 10 : boardSeconds, [])
+        list.Add(new("board", "platform", "Carte mère et interconnexions", boardSeconds == 0 ? "Inventaire des contrôleurs et des liaisons, sans charge" : "Chemins sollicités séparément puis ensemble, puis contrôle final" + (boardDisk != null ? ". Un fichier temporaire est d'abord préparé à part (3 min au plus)" : ""), boardSeconds == 0 ? 10 : boardSeconds, [])
         {
             Profile = boardSeconds == 0 ? "analyse passive" : Diagnosis.Duration(boardSeconds), BoardDisk = boardDisk?.Key, BoardGpu = boardGpu?.Id,
             BoardDiskWhy = boardDisk != null ? "" : sys.Disks.Any(d => d.Testable && d.Media != "HDD") ? "écriture non autorisée : choisissez le test sur fichier temporaire d'un SSD" : "aucun SSD testable",
@@ -189,7 +189,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             // Une écriture d'issue inconnue (pas de bilan) reste décomptée du budget.
             Budget.Settle(disk.Key, granted, res.Disk?.Submitted);
             var after = await Task.Run(() => DiskSafety.Health(disk));
-            if (res.Disk != null) { res.Disk.Before = before; res.Disk.After = after; res.Disk.MaxTempC = await temps; }
+            if (res.Disk != null)
+            {
+                res.Disk.Before = before; res.Disk.After = after; res.Disk.MaxTempC = await temps;
+                // Emplacement haché, seulement pour un disque identifié : il sert à comparer plusieurs disques ou plusieurs emplacements.
+                if (disk.Serial != "") res.Disk.Path = await Task.Run(() => Topology.PathTag(Topology.Read(), disk));
+            }
         }
 
         // Windows a-t-il relevé des erreurs matérielles pendant ce test ?
@@ -236,7 +241,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         else if (test.Id == "board")
         {
             var nodes = Topology.Read();
-            res.Board = new BoardSummary { Profile = "analyse passive", Topology = Topology.Describe(nodes, disks), Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité" };
+            res.Board = new BoardSummary { Profile = "analyse passive", Topology = [SystemInfo.BoardLine(), .. Topology.Describe(nodes, disks)], Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité" };
             res.Board.Paths.Add(new("Processeur, mémoire, carte graphique, SSD", "non exercés", "choisissez une durée pour les solliciter"));
             res.Board.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));
             if (nodes.Count == 0) res.Board.Limits.Add("arbre des périphériques illisible");
@@ -422,7 +427,9 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
                 switch (m.T)
                 {
                     case "progress" when m.Beat != lastBeat: lastBeat = m.Beat; beatSeen.Restart(); break;
-                    case "step": step = m.Text; running.Step = m.Text; Store.SaveRunning(running); break;
+                    case "step":
+                        if (kind == "disk" && step != "" && step != m.Text) running.Done = [.. running.Done.TakeLast(19), step];
+                        step = m.Text; running.Step = m.Text; Store.SaveRunning(running); break;
                     case "error":
                         errors++;
                         // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.
@@ -453,7 +460,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         await errTask.WaitAsync(TimeSpan.FromSeconds(5)).ContinueWith(_ => { }, TaskScheduler.Default);
         string crashLog; lock (tail) crashLog = tail.ToString();
 
-        string gpuMode = args.Contains("mode=burn") ? "burn" : "full";
+        string gpuMode = args.Contains("mode=burn") ? "burn" : args.Contains("mode=link") ? "link" : "full";
         lock (res) return Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog, kind == "disk" ? DiskPath(args) : null);
     }
 

@@ -37,6 +37,7 @@ public static class SelfTest
         {
             t.AppendLine($"{IncidentText.Title(i)}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} ({i.Attribution})");
             foreach (var l in IncidentText.Timeline(i)) t.AppendLine("   " + l);
+            t.AppendLine("   Risque pour vos données : " + IncidentText.Risk(i));
             foreach (var l in IncidentText.Checks(i)) t.AppendLine("   À vérifier : " + l);
         }
         foreach (var c in d.Components)

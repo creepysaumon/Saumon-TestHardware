@@ -67,9 +67,9 @@ public partial class MainWindow : Window
             interrupted = crash;
             _results.Add(crash);
             Store.SaveResults(_results);
-            ShowBanner(crash.Status == TestStatus.AppCrash
+            ShowBanner((crash.Status == TestStatus.AppCrash
                 ? $"L'application s'est arrêtée pendant le test « {crash.Name} » lancé le {crash.Start:dd/MM à HH:mm}, à l'étape « {crash.LastStep} ». Windows n'a pas redémarré. La trace est gardée dans l'historique ; elle ne désigne aucun composant."
-                : $"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.");
+                : $"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.") + string.Concat(crash.Notes.Select(n => " " + n)));
         }
         var inventory = TestRunner.InventoryAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
@@ -581,12 +581,14 @@ public partial class MainWindow : Window
         var body = new StackPanel();
         TextBlock Text(string t, double top = 4, string brush = "Ink", bool bold = false) => new()
         { Text = t, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0), Foreground = Res(brush), FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal };
-        string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
+        string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? IncidentText.Safe(key);
         body.Children.Add(new TextBlock { Text = IncidentText.Title(i), FontWeight = FontWeights.SemiBold, FontSize = 16, TextWrapping = TextWrapping.Wrap, Foreground = VerdictBrush(i.HasProof ? Verdict.Faulty : Verdict.Suspect) });
         body.Children.Add(Text($"Le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} · solidité de l'attribution : {i.Attribution}", 2, "Muted"));
         foreach (var l in IncidentText.Timeline(i)) body.Children.Add(Text("• " + l, 4));
         body.Children.Add(Text("Ce qu'on sait", 12, bold: true));
         foreach (var l in IncidentText.Known(i, d.Coverage, Name)) body.Children.Add(Text(l));
+        body.Children.Add(Text("Risque pour vos données", 12, bold: true));
+        body.Children.Add(Text(IncidentText.Risk(i)));
         var checks = IncidentText.Checks(i).ToList();
         if (checks.Count > 0)
         {

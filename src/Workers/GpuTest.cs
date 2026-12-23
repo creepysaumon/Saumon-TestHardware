@@ -21,7 +21,8 @@ public static class GpuTest
     public static (string Mode, string Device, HashSet<string> Inject, GpuReplay? Replay, long MaxBytes) Parse(WorkerContext ctx)
     {
         string mode = ctx.Arg("mode", "full");
-        if (mode is not ("full" or "burn" or "list" or "replay")) throw new ArgumentException($"Mode inconnu : {mode} (full, burn, list ou replay)");
+        if (mode is not ("full" or "burn" or "link" or "list" or "replay")) throw new ArgumentException($"Mode inconnu : {mode} (full, burn, link, list ou replay)");
+        string[] able = mode switch { "burn" => ["burn"], "link" => ["burn", "transfer"], _ => GpuEngine.InjectFamilies };
         foreach (var k in ctx.Keys)
             if (!Common.Contains(k) && !(mode == "replay" && ReplayKeys.Contains(k)))
                 throw new ArgumentException(ReplayKeys.Contains(k) ? $"Argument réservé au rejeu : {k}" : $"Argument inconnu : {k}");
@@ -31,10 +32,11 @@ public static class GpuTest
         if (ctx.Inject)
         {
             string v = ctx.Arg("inject", "");
-            if (v == "") inject.UnionWith(mode == "burn" ? ["burn"] : ["memory", "burn"]);
-            else if (v == "all") inject.UnionWith(mode == "burn" ? ["burn"] : GpuEngine.InjectFamilies);
+            if (v == "") inject.UnionWith(mode is "burn" or "link" ? able : ["memory", "burn"]);
+            else if (v == "all") inject.UnionWith(able);
             else foreach (var f in v.Split(',')) inject.Add(GpuEngine.InjectFamilies.Contains(f) ? f : throw new ArgumentException($"Injection inconnue : {f} ({string.Join(", ", GpuEngine.InjectFamilies)} ou all)"));
             if (mode == "burn" && inject.Any(f => f != "burn")) throw new ArgumentException("En mode burn, seule l'injection « burn » a un sens");
+            if (mode == "link" && inject.Any(f => !able.Contains(f))) throw new ArgumentException("En mode link, seules les injections « burn » et « transfer » ont un sens");
         }
         long maxBytes = long.MaxValue;
         if (ctx.Keys.Contains("maxmb"))
@@ -114,8 +116,8 @@ public static class GpuTest
         {
             var t = targets[i];
             // Charge de l'alimentation : la durée globale est partagée entre les cartes, comme avant. Profil complet : chaque carte a le sien.
-            double seconds = mode == "burn" ? Math.Max(1, (ctx.Seconds - clock.Now) / (targets.Count - i)) : ctx.Seconds;
-            var plan = GpuPlan.Build(seconds, mode == "burn");
+            double seconds = mode is "burn" or "link" ? Math.Max(1, (ctx.Seconds - clock.Now) / (targets.Count - i)) : ctx.Seconds;
+            var plan = GpuPlan.Build(seconds, mode == "burn", mode == "link");
             var options = new GpuOptions
             {
                 Inject = inject, Seed = replay?.Seed ?? seed, Session = session, MaxBytes = maxBytes, Engine = EngineName,
@@ -144,6 +146,7 @@ public static class GpuTest
             sum.Detect = detected;
             sum.Close = closed;
             if (mode == "burn") sum.Limits.Add("Charge pour le test d'alimentation : sans valeur pour l'état de santé de la carte");
+            if (mode == "link") sum.Limits.Add("Charge pour le parcours carte mère : sans valeur pour l'état de santé de la carte");
             if (notes.Count > 0 && i == 0) sum.Limits.AddRange(notes);
             results.Add(sum);
             ctx.Note($"{t.Info.Title} : {GpuText.Short(sum)}");

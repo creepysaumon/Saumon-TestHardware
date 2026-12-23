@@ -52,6 +52,7 @@ public static class Report
                 b.Append($"<section><h3>{E(IncidentText.Title(i))}, le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm}</h3><p class=m>Solidité de l'attribution : {E(i.Attribution)}</p><ul>");
                 foreach (var l in IncidentText.Timeline(i)) b.Append($"<li>{E(l)}</li>");
                 b.Append("</ul><h4>Ce qu'on sait</h4><ul>").Append(string.Concat(IncidentText.Known(i, d.Coverage, Name).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
+                b.Append($"<h4>Risque pour vos données</h4><p>{E(IncidentText.Risk(i))}</p>");
                 b.Append("<h4>À vérifier en premier</h4><ol>").Append(string.Concat(IncidentText.Checks(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ol>");
                 b.Append("<h4>Pourquoi ces événements sont-ils rapprochés ?</h4><ul>").Append(string.Concat(IncidentText.Why(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
                 b.Append("<details><summary>Voir les preuves</summary><ul>").Append(string.Concat(IncidentText.Proofs(i).Select(l => $"<li>{E(l)}</li>"))).Append("</ul></details></section>");

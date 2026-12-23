@@ -47,22 +47,34 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     public Func<string?> Watch { get; init; } = () => null;
     /// Appelé au début de chaque phase : l'étape est écrite sur le disque avant la charge, pour être retrouvée après un plantage.
     public Action<string> Entering { get; init; } = _ => { };
+    /// Appelé à la fin de chaque phase réellement lancée, avec son bilan.
+    public Action<BoardPhaseResult> Finished { get; init; } = _ => { };
+    /// Appelé une fois par phase, quand tous ses chemins travaillent vraiment : moment utile pour relever les liaisons sous charge.
+    public Action<BoardPhase> Loaded { get; init; } = _ => { };
+    public Func<DateTime> Today { get; init; } = () => DateTime.Now;
+    /// Durée maximale de la préparation du fichier temporaire, en plus de la durée des phases.
+    public double PrepareSeconds { get; init; } = 180;
+    public const string Preparation = "Préparation du fichier temporaire du SSD";
     /// Tous les processus lancés, pour vérifier qu'aucun ne survit.
     public List<IBoardWorker> Started { get; } = [];
     /// Messages d'erreur reçus, avec le chemin qui les a émis.
     public List<(string Path, Msg Msg)> Errors { get; } = [];
 
     IBoardWorker? _disk;
-    bool _diskLost;
+    /// Raison pour laquelle le SSD n'est plus exercé ; null tant qu'il l'est.
+    string? _diskWhy;
     readonly HashSet<string> _faulty = [];
 
     public BoardSummary Run(IReadOnlyList<BoardPhase> phases, string profile)
     {
         var s = new BoardSummary { Profile = profile, Planned = phases.Sum(p => p.Seconds) };
-        double t0 = clock.Now;
         string? halt = null;
+        double t0 = clock.Now;
         try
         {
+            halt = Prepare(phases, s);
+            t0 = clock.Now;
+            s.StartAt = Today();
             foreach (var ph in phases)
             {
                 var r = new BoardPhaseResult { Key = ph.Key, Name = ph.Name, Planned = ph.Seconds, Paths = ph.Paths };
@@ -70,15 +82,27 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
                 if (halt != null) { r.State = $"non lancée : arrêt de sécurité ({halt})"; continue; }
                 if (s.Stopped) { r.State = "non lancée : arrêt demandé"; continue; }
                 if (ph.Excluded != "") { r.State = $"exclue : {ph.Excluded}"; continue; }
-                if (ph.Paths.FirstOrDefault(_faulty.Contains) is { } bad) { r.State = $"non lancée : chemin {Name(bad)} en défaut, pas de charge plus forte"; continue; }
-                if (ph.Paths.Contains("disk") && _diskLost) { r.State = "contrôle de stockage non exécuté : jeu de données invalidé, il n'est pas recréé"; continue; }
+                if (ph.Key == "final")
+                {
+                    // Reprise séparée des seuls chemins encore sains : un chemin en défaut n'est jamais relancé.
+                    foreach (var p in ph.Paths.Where(p => _faulty.Contains(p) || p == "disk" && _diskWhy != null))
+                        r.Detail = Join(r.Detail, _faulty.Contains(p) ? $"sans le chemin {Name(p)}, en défaut" : $"sans le SSD : {_diskWhy}");
+                    r.Paths = ph.Paths.Where(p => !_faulty.Contains(p) && !(p == "disk" && _diskWhy != null)).ToArray();
+                    if (ph.Paths.Length > 0 && r.Paths.Length == 0) { r.State = $"non lancée : {r.Detail}"; continue; }
+                }
+                else
+                {
+                    if (ph.Paths.FirstOrDefault(_faulty.Contains) is { } bad) { r.State = $"non lancée : chemin {Name(bad)} en défaut, pas de charge plus forte"; continue; }
+                    if (ph.Paths.Contains("disk") && _diskWhy != null) { r.State = $"contrôle de stockage non exécuté : {_diskWhy}"; continue; }
+                }
                 Entering(ph.Name);
-                halt = RunPhase(ph, r, s);
+                halt = RunPhase(ph, r, t0, s);
+                Finished(r);
             }
             if (halt != null)
             {
                 // Retour au repos, sans charge, avant de rendre la main.
-                StopAll(keepDisk: false);
+                StopAll();
                 double until = clock.Now + Math.Min(10, phases.LastOrDefault()?.Seconds ?? 10);
                 while (clock.Now < until && !clock.Stop) clock.Sleep(Tick);
                 s.Halt = halt;
@@ -86,7 +110,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         }
         finally
         {
-            StopAll(keepDisk: false);
+            StopAll();
             double grace = clock.Now + 5;
             while (Started.Any(w => !w.Exited) && clock.Now < grace) clock.Sleep(Tick);
             foreach (var w in Started.Where(w => !w.Exited)) w.Kill();
@@ -105,100 +129,172 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
 
     static string Name(string path) => path switch { "cpu" => "processeur", "ram" => "mémoire", "gpu" => "carte graphique", "disk" => "SSD", _ => path };
 
-    string? RunPhase(BoardPhase ph, BoardPhaseResult r, BoardSummary s)
+    /// Préparation du fichier temporaire, annoncée à part, bornée, et hors de la durée des phases. Jamais recommencée ni réduite ensuite.
+    string? Prepare(IReadOnlyList<BoardPhase> phases, BoardSummary s)
     {
-        var running = new Dictionary<string, IBoardWorker>();
-        void Launch(string path)
+        if (DiskArgs == null || !phases.Any(p => p.Excluded == "" && p.Paths.Contains("disk"))) return null;
+        Entering(Preparation);
+        double from = clock.Now;
+        var disk = _disk = launcher.Start("disk", DiskArgs, (int)(s.Planned + PrepareSeconds + 120));
+        Track("disk", disk);
+        int seen = Errors.Count;
+        string? halt = null, why = null;
+        while (!disk.Ready)
         {
-            if (path == "disk")
+            if (clock.Stop) { s.Stopped = true; why = "arrêt demandé pendant la préparation"; break; }
+            bool gone = disk.Exited; // relevé avant les messages : la dernière erreur n'est jamais perdue
+            if ((halt = Serious(ref seen) ?? Watch()) != null) break;
+            if (gone) { why = disk.Refusal ?? "le fichier temporaire n'a pas pu être préparé"; break; }
+            if (clock.Now - from >= PrepareSeconds) { why = $"préparation du fichier temporaire non terminée en {PrepareSeconds:0} s, l'essai du SSD n'est pas lancé"; break; }
+            clock.Sleep(Tick);
+        }
+        s.PreparationSeconds = clock.Now - from;
+        s.Preparation = halt != null ? $"arrêtée : {halt}" : why ?? "terminée";
+        if (halt == null && why == null) return null;
+        _diskWhy = why ?? halt;
+        Retire([disk]);
+        return halt;
+    }
+
+    /// Travail d'un chemin pendant une phase : temps où il terminait vraiment quelque chose, opérations, octets échangés et temps de ces seuls accès.
+    sealed class Meter { public double Active, From = -1, ReadSeconds; public long Beats, Bytes; }
+
+    string? RunPhase(BoardPhase ph, BoardPhaseResult r, double t0, BoardSummary s)
+    {
+        string[] paths = r.Paths;
+        // Alternances : le premier chemin travaille toute la phase, le second s'allume et s'éteint par tranches. Contrôle final : un seul chemin à la fois.
+        bool alt = ph.Key == "alt" && paths.Length == 2, final = ph.Key == "final" && paths.Length > 0;
+        double slice = Math.Max(5, ph.Seconds / 6.0);
+        double[] ends = final ? BoardPlan.FinalEnds(paths, ph.Seconds) : [];
+        int turn = 0;
+        var running = new Dictionary<string, IBoardWorker>();
+        var lit = new HashSet<string>();
+        var dropped = new HashSet<string>();
+        var meters = paths.ToDictionary(p => p, _ => new Meter());
+        double start = clock.Now, end = start + ph.Seconds;
+        r.From = start - t0;
+        r.State = "en cours";
+        int seen = Errors.Count;
+        bool loaded = false;
+
+        void Light(string p)
+        {
+            if (p == "disk") running[p] = _disk!;
+            else
+                foreach (var (kind, args) in BoardPlan.Workers(p, CpuCores, GpuDevice))
+                {
+                    running[p] = launcher.Start(kind, args, ph.Seconds + 30);
+                    Track(p, running[p]);
+                }
+            // Rien de ce qui a été fait avant cet allumage n'est compté dans la phase.
+            if (running.TryGetValue(p, out var w)) { var pulse = _pulse[w]; (pulse.Beats, pulse.Reads, pulse.WorkedAt, pulse.AwakeAt) = (w.Beats, w.Reads, double.NegativeInfinity, clock.Now); }
+            if (p == "disk") _disk!.Send("read");
+        }
+        void Rest(string p)
+        {
+            if (!running.Remove(p, out var w)) return;
+            Observe(w, clock.Now, meters[p]);
+            if (p == "disk") w.Send("rest"); else Retire([w]);
+        }
+        void Drop(string p) { running.Remove(p); lit.Remove(p); dropped.Add(p); }
+        void Sync()
+        {
+            double t = clock.Now - start;
+            while (final && turn < paths.Length - 1 && t >= ends[turn]) turn++;
+            for (int i = 0; i < paths.Length; i++)
             {
-                if (_disk == null && DiskArgs != null) { _disk = launcher.Start("disk", DiskArgs, s.Planned + 120); Track("disk", _disk); }
-                if (_disk != null) running["disk"] = _disk;
-                return;
-            }
-            foreach (var (kind, args) in BoardPlan.Workers(path, CpuCores, GpuDevice))
-            {
-                var w = launcher.Start(kind, args, ph.Seconds + 30);
-                Track(path, w);
-                running[path] = w;
+                bool want = !dropped.Contains(paths[i]) && (final ? i == turn : !alt || i == 0 || (int)(t / slice) % 2 == 0);
+                if (want && lit.Add(paths[i])) Light(paths[i]);
+                else if (!want && lit.Remove(paths[i])) Rest(paths[i]);
             }
         }
-        // Alternances : le premier chemin travaille toute la phase, le second s'allume et s'éteint par tranches.
-        bool alt = ph.Key == "alt" && ph.Paths.Length == 2;
-        double slice = Math.Max(5, ph.Seconds / 6.0);
-        foreach (var p in ph.Paths) Launch(p);
-        if (ph.Paths.Contains("disk") && _disk == null) { r.State = "contrôle de stockage non exécuté : écriture du jeu de données refusée ou impossible"; return null; }
-        Disk(ph.Paths.Contains("disk"));
-        r.State = "en cours";
-        double start = clock.Now, end = start + ph.Seconds;
-        var reads0 = _disk?.Reads ?? default;
-        bool second = true;
-        int seen = Errors.Count;
-        while (clock.Now < end)
+        // La carte graphique doit d'abord préparer ses programmes : le dernier contrôle peut attendre un peu son premier vrai travail, jamais plus de 10 s.
+        bool Late() => final && clock.Now < end + 10 && !dropped.Contains(paths[^1]) && meters[paths[^1]].Active < 2;
+
+        string? halt = null;
+        while (clock.Now < end || Late())
         {
             if (clock.Stop) { s.Stopped = true; r.State = "interrompue à votre demande"; break; }
-            if (alt)
-            {
-                bool on = ((int)((clock.Now - start) / slice)) % 2 == 0;
-                if (on != second)
-                {
-                    second = on;
-                    string p = ph.Paths[1];
-                    if (p == "disk") Disk(on);
-                    else if (on) Launch(p);
-                    else if (running.Remove(p, out var w)) Retire([w]);
-                }
-            }
+            Sync();
             clock.Sleep(Tick);
             double now = clock.Now;
             // Arrêts relevés avant la lecture des messages : la dernière erreur d'un processus terminé n'est jamais perdue.
             var gone = running.Values.Where(w => w.Exited).ToHashSet();
-            foreach (var w in running.Values) Observe(w, now);
-            if (Serious(ref seen) is { } why0) { r.State = "arrêtée"; r.Detail = why0; Finish(r, start); return why0; }
-            if (Watch() is { } why) { r.State = "arrêtée"; r.Detail = why; Finish(r, start); return why; }
-            // Processus arrêtés ou figés.
-            foreach (var (path, w) in running.ToList())
+            bool diskGone = _disk is { Exited: true };
+            foreach (var (p, w) in running) Observe(w, now, meters[p]);
+            if ((halt = Serious(ref seen) ?? Watch()) != null) break;
+            if (diskGone && _diskWhy == null)
             {
-                bool resting = alt && path == ph.Paths[1] && !second;
-                if (gone.Contains(w) && !resting)
+                // Même au repos : le jeu de données est perdu avec son processus.
+                _diskWhy = "processus de stockage arrêté : jeu de données invalidé, il n'est pas recréé";
+                if (_disk!.Errors.Any(e => e.DiskFault?.Kind == DiskFault.Removed || e.Kind == DiskFault.Removed)) { halt = "le support de stockage a disparu"; break; }
+                if (paths.Contains("disk")) { r.Detail = Join(r.Detail, _diskWhy); Drop("disk"); }
+            }
+            foreach (var (p, w) in running.Where(kv => kv.Key != "disk" || _diskWhy == null).ToList())
+            {
+                if (gone.Contains(w))
                 {
-                    running.Remove(path);
-                    if (path == "disk")
-                    {
-                        _diskLost = true;
-                        bool removed = w.Errors.Any(e => e.DiskFault?.Kind == DiskFault.Removed || e.Kind == DiskFault.Removed);
-                        if (removed) { r.State = "arrêtée"; r.Detail = "support disparu pendant la phase"; Finish(r, start); return "le support de stockage a disparu"; }
-                        r.Detail = Join(r.Detail, "processus de stockage arrêté : jeu de données invalidé, il n'est pas recréé");
-                    }
-                    else if (w.Refusal is { } refusal) r.Detail = Join(r.Detail, $"chemin {Name(path)} non exercé : {refusal}");
-                    else if (clock.Now < end - 1) { _faulty.Add(path); r.Detail = Join(r.Detail, $"chemin {Name(path)} arrêté avant la fin de la phase"); }
+                    if (p == "disk") continue;
+                    Drop(p);
+                    if (w.Refusal is { } refusal) r.Detail = Join(r.Detail, $"chemin {Name(p)} non exercé : {refusal}");
+                    else if (now < end - 1) { _faulty.Add(p); r.Detail = Join(r.Detail, $"chemin {Name(p)} arrêté avant la fin de la phase"); }
                 }
-                else if (!resting && Stalled(w, now))
+                else if (Stalled(w, now))
                 {
                     w.Kill();
-                    running.Remove(path);
-                    _faulty.Add(path);
-                    if (path == "disk") _diskLost = true;
-                    r.Detail = Join(r.Detail, $"chemin {Name(path)} figé plus de {StallSeconds:0} s, processus arrêté");
+                    Drop(p);
+                    _faulty.Add(p);
+                    string why = $"chemin {Name(p)} figé plus de {StallSeconds:0} s, processus arrêté";
+                    if (p == "disk") _diskWhy = why;
+                    r.Detail = Join(r.Detail, why);
                 }
             }
-            // Recouvrement réel : chaque chemin de la phase a terminé du travail récemment (un processus qui compile ne compte pas).
-            bool secondOn = !alt || second;
-            if (ph.Paths.Length > 0 && ph.Paths.All(p => Active(running, p, now, alt && p == ph.Paths[1] ? secondOn : true))) r.Overlap += Tick;
+            // Travail réel : un processus qui compile, qui prépare ou qui se repose ne compte pas.
+            int active = 0;
+            foreach (var p in lit)
+                if (Active(running, p, now))
+                {
+                    active++;
+                    var m = meters[p];
+                    if (m.From < 0) m.From = now - Tick - t0;
+                    m.Active += Tick;
+                }
+            if (paths.Length > 0 && active == (final ? 1 : paths.Length)) r.Overlap += Tick;
+            if (!loaded && r.Overlap >= 3) { loaded = true; Loaded(ph); }
         }
-        // Débit des seules relectures séquentielles : ni la préparation, ni les petits accès aléatoires, ni les pauses n'y entrent. Trop peu de données : pas de débit.
-        if (_disk != null && ph.Paths.Contains("disk") && _disk.Reads is var (bytes, seconds) && bytes - reads0.Bytes >= 32L * DiskEngine.Block && seconds > reads0.Seconds)
-            r.DiskRate = (bytes - reads0.Bytes) / 1e6 / (seconds - reads0.Seconds);
-        Retire(running.Where(kv => kv.Key != "disk").Select(kv => kv.Value).ToList());
-        Disk(false);
-        Finish(r, start);
-        if (Serious(ref seen) is { } late) { r.State = "arrêtée"; r.Detail = Join(r.Detail, late); return late; }
-        if (r.State == "en cours" && ph.Paths.Length > 0 && r.Overlap == 0) r.Detail = Join(r.Detail, "aucun travail effectif mesuré sur tous les chemins de la phase en même temps");
-        if (r.State == "en cours") r.State = r.Detail == "" ? "terminée" : "terminée avec réserve";
+        foreach (var p in lit.ToList()) Rest(p);
+        r.Actual = clock.Now - start;
+        foreach (var p in paths)
+        {
+            var m = meters[p];
+            r.Work.Add(new(Name(p), Math.Max(0, m.From), m.Active, m.Active > 0 ? Done(p, m) : "aucun travail terminé"));
+            // Débit des seuls accès utiles : ni préparation, ni petits accès aléatoires, ni pauses. Trop peu de données : pas de débit.
+            if (p is "disk" or "gpu" && m.Bytes >= 32L * DiskEngine.Block && m.ReadSeconds > 0)
+            {
+                double rate = m.Bytes / 1e6 / m.ReadSeconds;
+                if (p == "disk") r.DiskRate = rate; else r.GpuRate = rate;
+            }
+        }
+        halt ??= Serious(ref seen);
+        if (halt != null) { r.State = "arrêtée"; r.Detail = Join(r.Detail, halt); return halt; }
+        if (r.State != "en cours") return null;
+        if (final)
+        {
+            foreach (var p in paths.Where(p => meters[p].Active == 0 && !dropped.Contains(p))) r.Detail = Join(r.Detail, $"chemin {Name(p)} non contrôlé : aucun travail terminé à temps");
+        }
+        else if (paths.Length > 0 && r.Overlap == 0) r.Detail = Join(r.Detail, "aucun travail effectif mesuré sur tous les chemins de la phase en même temps");
+        r.State = r.Detail == "" ? "terminée" : "terminée avec réserve";
         return null;
     }
 
-    sealed class Pulse { public required string Path; public long Beats; public double WorkedAt, AwakeAt; public int Errors; }
+    static string Done(string path, Meter m) => path switch
+    {
+        "disk" when m.Bytes > 0 => $"{DiskSummary.Size(m.Bytes)} relus et comparés",
+        "gpu" when m.Bytes > 0 => $"{DiskSummary.Size(m.Bytes)} échangés et comparés, {Diagnosis.Plural((int)Math.Min(m.Beats, int.MaxValue), "opération vérifiée", "opérations vérifiées")}",
+        _ => Diagnosis.Plural((int)Math.Min(m.Beats, int.MaxValue), "opération vérifiée", "opérations vérifiées"),
+    };
+
+    sealed class Pulse { public required string Path; public long Beats; public (long Bytes, double Seconds) Reads; public double WorkedAt, AwakeAt; public int Errors; }
     readonly Dictionary<IBoardWorker, Pulse> _pulse = new(ReferenceEqualityComparer.Instance);
 
     void Track(string path, IBoardWorker w)
@@ -207,24 +303,20 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         _pulse[w] = new Pulse { Path = path, WorkedAt = double.NegativeInfinity, AwakeAt = clock.Now };
     }
 
-    /// Date le travail nouvellement terminé, toujours avec l'horloge du parcours.
-    void Observe(IBoardWorker w, double now)
+    /// Date le travail nouvellement terminé, toujours avec l'horloge du parcours, et l'ajoute au compte de la phase.
+    void Observe(IBoardWorker w, double now, Meter m)
     {
         var p = _pulse[w];
+        var (bytes, seconds) = w.Reads;
+        if (bytes > p.Reads.Bytes) { m.Bytes += bytes - p.Reads.Bytes; m.ReadSeconds += seconds - p.Reads.Seconds; p.Reads = (bytes, seconds); }
         if (w.Beats <= p.Beats) return;
+        m.Beats += w.Beats - p.Beats;
         p.Beats = w.Beats;
         p.WorkedAt = now;
     }
 
     /// Figé : a déjà travaillé, puis plus rien depuis trop longtemps. Un repos demandé ne compte pas.
     bool Stalled(IBoardWorker w, double now) => _pulse[w] is { Beats: > 0 } p && now - Math.Max(p.WorkedAt, p.AwakeAt) > StallSeconds;
-
-    void Disk(bool read)
-    {
-        if (_disk == null) return;
-        if (read) _pulse[_disk].AwakeAt = clock.Now;
-        _disk.Send(read ? "read" : "rest");
-    }
 
     /// Nouveaux messages d'erreur de tous les processus, rangés avec leur chemin.
     void Collect()
@@ -247,14 +339,9 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         return null;
     }
 
-    bool Active(Dictionary<string, IBoardWorker> running, string p, double now, bool on)
-    {
-        var w = running.GetValueOrDefault(p);
-        if (!on || w == null || w.Exited || now - _pulse[w].WorkedAt >= 5) return false;
-        return p != "disk" || w.Ready;
-    }
+    bool Active(Dictionary<string, IBoardWorker> running, string p, double now) =>
+        running.GetValueOrDefault(p) is { Exited: false } w && now - _pulse[w].WorkedAt < 5;
 
-    void Finish(BoardPhaseResult r, double start) => r.Actual = clock.Now - start;
     static string Join(string a, string b) => a == "" ? b : $"{a} ; {b}";
 
     /// Raison d'arrêter les phases dépendantes, ou null. Une injection volontaire ou un simple ralentissement n'arrêtent rien.
@@ -269,7 +356,7 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
         return null;
     }
 
-    void StopAll(bool keepDisk) => Retire(Started.Where(w => !w.Exited && (!keepDisk || w != _disk)).ToList());
+    void StopAll() => Retire(Started.Where(w => !w.Exited).ToList());
 
     /// Arrêt propre demandé, puis arrêt forcé après 5 s : un calcul de carte graphique interrompu brutalement peut faire redémarrer le pilote.
     void Retire(IReadOnlyCollection<IBoardWorker> ws)
@@ -282,32 +369,46 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
 
     void Conclude(BoardSummary s)
     {
-        var ran = s.Phases.Where(p => p.State.StartsWith("terminée", StringComparison.Ordinal)).ToList();
+        // Contrôle final à part : il confirme les chemins, il ne remplace jamais une phase manquée.
         var load = s.Phases.Where(p => p.Paths.Length > 0).ToList();
         foreach (var (path, label) in new[] { ("cpu", "Processeur et mémoire"), ("gpu", "Carte graphique"), ("disk", "SSD (relectures vérifiées)") })
         {
-            var mine = load.Where(p => p.Paths.Contains(path) || path == "cpu" && p.Paths.Contains("ram")).ToList();
+            var mine = load.Where(p => p.Key != "final" && p.Paths.Contains(path)).ToList();
             double active = mine.Sum(p => p.Overlap);
             var excluded = mine.FirstOrDefault(p => p.State.StartsWith("exclue", StringComparison.Ordinal) || p.State.StartsWith("contrôle de stockage", StringComparison.Ordinal));
             s.Paths.Add(mine.Count == 0 ? new(label, "non exercé")
-                : _faulty.Contains(path) ? new(label, "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
+                : _faulty.Contains(path) || path == "cpu" && _faulty.Contains("ram") ? new(label, "anomalie observée", string.Join(" ; ", mine.Select(p => p.Detail).Where(d => d != "")))
                 // La raison d'une exclusion appartient au chemin qui manque : ici, seulement le nom de la phase non faite.
                 : active > 0 ? new(label, $"exercé, {Diagnosis.Duration((int)active)} de charge effective", excluded != null ? $"sans la phase « {excluded.Name} »" : "")
                 : new(label, "non exercé", excluded?.State ?? mine.Select(p => p.Detail).FirstOrDefault(d => d != "") ?? "aucune phase menée à terme"));
         }
         s.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));
-        var solo = s.Phases.FirstOrDefault(p => p.Key == "ssd")?.DiskRate;
-        var shared = s.Phases.FirstOrDefault(p => p.Key == "gpu+ssd")?.DiskRate;
-        if (solo is > 0 && shared is { } sh && sh < solo * 0.5)
-            s.Hypotheses.Add($"Le SSD relit à {sh:0} Mo/s pendant la charge de la carte graphique contre {solo:0} Mo/s seul : contention possible sur un chemin partagé. "
-                + "À vérifier en refaisant le parcours avec la carte graphique sur un autre emplacement ou le SSD sur un autre connecteur, si la carte mère le permet. Ce n'est pas une panne prouvée.");
+        double? Rate(string key, bool gpu) => s.Phases.FirstOrDefault(p => p.Key == key) is { } p ? gpu ? p.GpuRate : p.DiskRate : null;
+        Compare(s, "Le SSD relit", "la charge de la carte graphique", Rate("ssd", false), Rate("gpu+ssd", false), Rate("final", false));
+        Compare(s, "La carte graphique échange avec l'ordinateur", "les relectures du SSD", Rate("gpu", true), Rate("gpu+ssd", true), Rate("final", true));
         s.Anomaly = _faulty.Count > 0 || s.Halt != "";
-        s.Complete = s.Halt == "" && !s.Stopped && s.Orphans == 0 && load.Where(p => !p.State.StartsWith("exclue", StringComparison.Ordinal)).All(p => p.State == "terminée") && ran.Any(p => p.Paths.Length > 0);
-        s.Verdict = s.Halt != "" ? $"Parcours arrêté par sécurité : {s.Halt}. Les phases suivantes n'ont pas été lancées"
+        s.Complete = s.Halt == "" && !s.Stopped && s.Orphans == 0 && load.Where(p => !p.State.StartsWith("exclue", StringComparison.Ordinal)).All(p => p.State == "terminée") && load.Any(p => p.State == "terminée");
+        s.Verdict = s.Halt != "" ? $"Parcours arrêté par sécurité : {s.Halt}. Les phases suivantes n'ont pas été lancées. {Unlocated}"
             : s.Stopped ? "Parcours interrompu à votre demande : couverture partielle, rien n'est conclu"
-            : _faulty.Count > 0 ? $"Anomalie observée sur : {string.Join(", ", _faulty.Select(Name))}. Cause non localisée : voir les hypothèses à vérifier"
+            : _faulty.Count > 0 ? $"Anomalie observée sur : {string.Join(", ", _faulty.Select(Name))}. {Unlocated} : voir les hypothèses à vérifier"
             : s.Complete ? BoardSummary.Best
-            : "Couverture partielle : certains chemins n'ont pas été exercés, rien n'est conclu pour eux";
+            : BoardSummary.Partial;
         if (s.Orphans > 0) s.Limits.Add($"{s.Orphans} processus de test encore présent(s) après l'arrêt");
+    }
+
+    public const string Unlocated = "Cause non localisée";
+
+    /// Même mesure sur les mêmes données : seul au début, pendant la charge commune, puis seul à la fin.
+    static void Compare(BoardSummary s, string what, string other, double? alone, double? shared, double? after)
+    {
+        if (alone is not > 0) return;
+        if (shared is { } sh && sh < alone * 0.5)
+            s.Hypotheses.Add($"{what} à {sh:0} Mo/s pendant {other}, contre {alone:0} Mo/s seul au début : contention possible sur un chemin partagé. "
+                + (after is not { } f ? "Le retour au niveau initial n'a pas pu être mesuré. "
+                    : f >= alone * 0.8 ? $"Mesuré seul à la fin, le débit est revenu à {f:0} Mo/s : le ralentissement disparaît avec la charge commune. "
+                    : $"Mesuré seul à la fin, le débit reste à {f:0} Mo/s : échauffement ou cache rempli possibles aussi. ")
+                + "À vérifier en refaisant le parcours avec la carte graphique sur un autre emplacement ou le SSD sur un autre connecteur, si la carte mère le permet. Ce n'est pas une panne prouvée.");
+        else if (after is { } end && end < alone * 0.5)
+            s.Hypotheses.Add($"{what} à {end:0} Mo/s seul à la fin, contre {alone:0} Mo/s seul au début : échauffement, cache rempli ou économie d'énergie possibles. À vérifier en refaisant le même parcours après un temps de repos. Ce n'est pas une panne prouvée.");
     }
 }

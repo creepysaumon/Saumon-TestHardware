@@ -87,11 +87,16 @@ public static class DemoReports
 
         // 6 et 7. Carte mère et interconnexions : inventaire passif, puis parcours de 8 min simulé.
         var passive = new TestResult { Id = "board", Key = "platform", Title = "Carte mère et interconnexions", Profile = "analyse passive", Status = TestStatus.Inventory, Start = at.AddMinutes(-30), Seconds = 2, Credit = 0,
-            Board = new BoardSummary { Profile = "analyse passive", Topology = Topology.Describe(sys.Devices, sys.Disks), Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité",
+            Board = new BoardSummary { Profile = "analyse passive", Topology = [SystemInfo.BoardLine(sys.Board, sys.Bios), .. Topology.Describe(sys.Devices, sys.Disks)], Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité",
                 Paths = [new("Processeur, mémoire, carte graphique, SSD", "non exercés", "choisissez une durée pour les solliciter"), new("USB, réseau, audio", "observés passivement, non exercés")] } };
         Page("6-carte-mere-passive.html", "Carte mère et interconnexions : inventaire passif des liaisons (données fictives).", [], [passive], Period.Empty, at);
         var board = BoardSelfTest.Simulate(480, contention: true);
-        board.Topology = Topology.Describe(sys.Devices, sys.Disks);
+        board.Topology = [SystemInfo.BoardLine(sys.Board, sys.Bios), .. Topology.Describe(sys.Devices, sys.Disks)];
+        board.StartAt = at.AddHours(-2).AddSeconds(Math.Round(board.PreparationSeconds));
+        // Liaisons au repos puis sous charge, sur l'arbre fictif : la carte graphique ralentit sa liaison au repos, ce qui est normal.
+        var watch = new BoardWatch([.. sys.Devices.Select(n => n.Class == "Display" ? n with { Speed = 1 } : n)]);
+        watch.See(sys.Devices, true);
+        board.Links = watch.Links();
         board.Simulated = false; // page de démonstration : tout y est fictif, comme sur les autres pages ; dit explicitement ci-dessous
         board.Limits.Add("parcours produit par le coordinateur avec des processus simulés, pour la démonstration : aucun matériel sollicité");
         var run = new TestResult { Id = "board", Key = "platform", Title = "Carte mère et interconnexions", Profile = "8 min", Status = TestStatus.Ok, Start = at.AddHours(-2), Seconds = board.Actual, Planned = 480, Credit = 0, Board = board };

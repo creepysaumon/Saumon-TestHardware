@@ -33,6 +33,8 @@ public sealed record Observation
     public int Weight { get; init; }
     /// Écart de calcul ou de données vérifié par comparaison.
     public bool Proof { get; init; }
+    /// Donnée relue différente de celle écrite sur un support de stockage.
+    public bool FalseData { get; init; }
     public long Comparisons { get; init; }
     /// Identité incomplète (copie d'une ancienne version, sans source ni numéro) : rapprochement limité à la session.
     public bool Limited { get; init; }
@@ -205,6 +207,21 @@ public static class IncidentText
         if (coverage != "") yield return coverage;
     }
 
+    /// Ce que cet incident peut vouloir dire pour les fichiers de l'utilisateur, et le geste utile. Jamais rassurant sans raison.
+    public static string Risk(Incident i)
+    {
+        var kinds = i.Members.Select(m => m.Kind).ToHashSet();
+        string near = i.Possible.Count > 0 ? " Regardez aussi les incidents proches dans le temps." : "";
+        if (i.Members.Any(m => m.FalseData)) return "Élevé : une donnée relue était différente de celle écrite. Sauvegardez vos fichiers importants sur un autre disque et n'écrivez plus sur celui-ci en attendant." + near;
+        if (kinds.Contains("systeme-fichiers")) return "Élevé : Windows signale une écriture perdue ou un système de fichiers abîmé. Sauvegardez vos fichiers importants sur un autre disque avant tout nouveau test." + near;
+        if (kinds.Contains("stockage") || i.Members.Any(m => m.Kind == "erreurs" && m.Target?.StartsWith("disk", StringComparison.Ordinal) == true))
+            return "Possible : un disque ou sa liaison a cessé de répondre correctement. Aucune donnée fausse n'est prouvée, mais sauvegardez vos fichiers importants avant tout nouveau test." + near;
+        if (kinds.Contains("memoire") || kinds.Contains("processeur") || kinds.Contains("reference") || i.Members.Any(m => m.Proof && m.Target is "cpu" or "ram"))
+            return "Indirect : un calcul ou une mémoire fautifs peuvent abîmer un fichier au moment où il est écrit. Évitez les grosses copies, et gardez une sauvegarde à jour." + near;
+        if (kinds.Overlaps(["arret-pc", "arret-brutal", "ecran-bleu", "redemarrage"])) return "Limité aux fichiers ouverts au moment de l'arrêt : vérifiez les derniers fichiers modifiés." + near;
+        return "Aucun signe de risque pour vos fichiers dans cet incident." + near;
+    }
+
     /// À vérifier en premier, du plus simple au plus long. Aucune action automatique : seulement des propositions.
     public static IEnumerable<string> Checks(Incident i)
     {
@@ -232,9 +249,12 @@ public static class IncidentText
         : i.Why.Select(w => char.ToUpperInvariant(w[0]) + w[1..] + "."))
         .Concat(i.Possible.Select(p => char.ToUpperInvariant(p[0]) + p[1..] + "."));
 
+    /// Clé d'un composant à afficher : celle d'un disque contient son numéro de série, remplacé par un repère haché.
+    public static string Safe(string key) => key.StartsWith("disk:", StringComparison.Ordinal) ? $"disque {GpuDevice.Digest("d", key)}" : key;
+
     public static IEnumerable<string> Proofs(Incident i) => i.Members.Select(m =>
         $"#{m.Id} {m.Source switch { ObservationSource.Test => "Test", ObservationSource.Windows => "Journal de Windows", ObservationSource.BlueScreen => "Écran bleu", _ => "Redémarrage noté par Windows" }}"
         + (m.Provider != null ? $" · {m.Provider} {m.Code}" : "") + (m.Record != 0 ? $" · enregistrement {m.Record}" : "") + (m.BugCheck != 0 ? $" · code 0x{m.BugCheck:X}" : "")
-        + (m.Target != null ? $" · {(m.TargetReliable ? "cible" : "cible incertaine")} {m.Target}" : "") + (m.Candidates.Length > 0 ? $" · candidats {string.Join(", ", m.Candidates)}" : "")
+        + (m.Target != null ? $" · {(m.TargetReliable ? "cible" : "cible incertaine")} {Safe(m.Target)}" : "") + (m.Candidates.Length > 0 ? $" · candidats {string.Join(", ", m.Candidates.Select(Safe))}" : "")
         + (m.Phase is { Length: > 0 } p ? $" · étape « {p} »" : "") + $" · gravité {m.Weight}");
 }

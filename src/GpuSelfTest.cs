@@ -35,7 +35,7 @@ static class GpuSelfTest
     }
 
     static Outcome Go(SimCard card, SimClock clock, double seconds, bool burn = false, GpuOptions? o = null, GpuReference? r = null, GpuReplay? replay = null, double? stopAt = null,
-        [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+        bool link = false, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         var watch = Stopwatch.StartNew();
         var ms = new MemoryStream();
@@ -45,7 +45,7 @@ static class GpuSelfTest
         {
             clock.Ctx = ctx;
             clock.StopAt = stopAt;
-            var engine = new GpuEngine(ctx, clock, card, GpuPlan.Build(seconds, burn), o ?? Opt(), r);
+            var engine = new GpuEngine(ctx, clock, card, GpuPlan.Build(seconds, burn, link), o ?? Opt(), r);
             s = replay != null ? engine.Replay(replay) : engine.Run();
             errors = ctx.Errors; omitted = ctx.Omitted; live = card.Live;
         }
@@ -438,6 +438,15 @@ static class GpuSelfTest
         var burn = Go(card, clock, 20, burn: true);
         Check("Mode burn : calibrage et calcul, sans réservation massive ni crédit", burn.S is { Mode: "burn", Credit: 0, TransferBytes: 0 } && burn.S.Memory.PeakBytes == 0 && burn.Card.PeakUsed < 16L << 20
             && burn.S.Phases.Select(p => p.Name).SequenceEqual([GpuPlan.PhaseName(GpuPhase.Calibrate), GpuPlan.PhaseName(GpuPhase.Compute)]) && burn.S.Complete);
+
+        // Parcours carte mère : la carte échange vraiment des données avec l'ordinateur, puis calcule, sans crédit ni grande réservation.
+        (card, clock) = Make(8);
+        var link = Go(card, clock, 20, link: true);
+        Check("Mode link : transferts vérifiés et calcul dans la même charge, sans crédit", link.S is { Mode: "link", Credit: 0, Complete: true, TransferBytes: > 0, RoundTrips: > 0, Faults: 0 } && link.S.Memory.PeakBytes == 0
+            && link.S.Phases.Select(p => p.Name).SequenceEqual([GpuPlan.PhaseName(GpuPhase.Calibrate), GpuPlan.PhaseName(GpuPhase.Link)]));
+        (card, clock) = Make(8);
+        var linkBad = Go(card, clock, 20, o: Opt(inject: ["transfer", "burn"]), link: true);
+        Check("Mode link : erreurs volontaires de transfert et de calcul retrouvées", linkBad.S.Faults >= 2 && !linkBad.S.Missing.Any(m => m.Contains("non exécutée") || m.Contains("non détectée")));
 
         // Rejeux : refont le même calcul, ne garantissent pas les mêmes cellules, n'effacent rien.
         (card, clock) = Make(8);

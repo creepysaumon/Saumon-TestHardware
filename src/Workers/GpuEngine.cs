@@ -137,7 +137,7 @@ public sealed class GpuEngine
                     met = w.Phase switch
                     {
                         GpuPhase.Calibrate => Calibrate(until), GpuPhase.Transfers => Transfers(until), GpuPhase.Memory => Memory(until),
-                        GpuPhase.Compute => Compute(until), GpuPhase.Mixed => Mixed(until), GpuPhase.Pulses => Pulses(until), _ => Final(until),
+                        GpuPhase.Compute => Compute(until), GpuPhase.Mixed => Mixed(until), GpuPhase.Pulses => Pulses(until), GpuPhase.Link => Link(until), _ => Final(until),
                     };
                 }
                 catch (GpuApiException e)
@@ -179,6 +179,7 @@ public sealed class GpuEngine
         GpuPhase.Compute => $"{_checkpoints} point(s) de contrôle sur {_plan.Checkpoints}, {_rounds} référence(s), {_shots} lot(s)",
         GpuPhase.Mixed => $"{_mixedBlocks} bloc(s) mixte(s) vérifié(s), {_rereads} relecture(s) différée(s)",
         GpuPhase.Pulses => $"{_cycles} cycle(s) charge, repos et reprise sur {_plan.Cycles}",
+        GpuPhase.Link => $"{_ladders} parcours de tailles, {_copies} copie(s) entre tampons, {_checkpoints} point(s) de contrôle du calcul",
         _ => $"{_finalSets} série(s) finale(s), témoin {(_witnessFinal ? "relu" : "non relu")}",
     };
 
@@ -653,6 +654,18 @@ public sealed class GpuEngine
         return checks >= _plan.Checkpoints && _shots > first;
     }
 
+    /// Parcours carte mère : tranches courtes de transferts vérifiés, puis de calcul vérifié, jusqu'à la fin.
+    bool Link(double until)
+    {
+        const double slice = 2;
+        while (!Halted && Now < until)
+        {
+            Transfers(Math.Min(until, Now + slice));
+            if (!Halted && Now < until) Compute(Math.Min(until, Now + slice));
+        }
+        return _ladders >= 1 && _copies >= 1 && _checkpoints >= 1;
+    }
+
     bool Pulses(double until)
     {
         int i = 0, cycles = 0;
@@ -700,7 +713,7 @@ public sealed class GpuEngine
         if (a == null || b == null) { _missing.Add("Transferts : aucun tampon de transfert n'a pu être obtenu"); return false; }
         try
         {
-            if (size < _o.TransferBytes) _limits.Add($"Transferts limités à {size >> 20} Mio par envoi (au lieu de {_o.TransferBytes >> 20} Mio)");
+            if (size < _o.TransferBytes && $"Transferts limités à {size >> 20} Mio par envoi (au lieu de {_o.TransferBytes >> 20} Mio)" is var limit && !_limits.Contains(limit)) _limits.Add(limit);
             long[] ladder = [1, 7, 64, 4095, 4096, 4097, 65535, 65536, 65537, 1048575, 1048589, 16L << 20, size];
             long[] offsets = [0, 1, 8, 4088, 4096, 65533];
             int pass = 0;
@@ -728,8 +741,10 @@ public sealed class GpuEngine
                     ulong key = (ulong)pass * 0xA24BAED4963EE407UL;
                     var w = MemoryMarshal.Cast<byte, ulong>(full.AsSpan());
                     for (int i = 0; i < w.Length; i++) w[i] ^= key;
+                    double sent = Now;
                     _dev.Write(a, 0, full);
                     _dev.Read(a, 0, back);
+                    _ctx.SequentialRead(2 * size, Now - sent); // débit des seuls échanges, sans la préparation ni la comparaison
                     _s.TransferBytes += 2 * size; _s.RoundTrips++;
                     Tick();
                     if (!full.AsSpan().SequenceEqual(back)) Mismatch(full, back, 0, pass, -1, size, Exchange, 0, 0);
@@ -1288,7 +1303,7 @@ public sealed class GpuEngine
     {
         var s = _s;
         s.Engine = _o.Engine;
-        s.Mode = mode ?? (_plan.Burn ? "burn" : "full");
+        s.Mode = mode ?? (_plan.Link ? "link" : _plan.Burn ? "burn" : "full");
         s.Profile = mode == "replay" ? "Rejeu · " + _plan.Name : _plan.Name;
         s.Session = _o.Session;
         s.Seed = _o.Seed;

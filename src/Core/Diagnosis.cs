@@ -203,7 +203,9 @@ public sealed class Diagnosis
                 platform.Paths.AddRange(bs.Paths.Select(p => $"{p.Name} : {p.State}" + (p.Detail != "" ? $" ({p.Detail})" : "")));
                 foreach (var h in bs.Hypotheses) platform.Evidence.Add(new(1, $"Parcours du {when} : {h}", r.Start) { Solidity = "Piste à vérifier" });
                 if (bs.Halt != "") platform.Evidence.Add(new(1, $"Parcours du {when} arrêté par sécurité : {bs.Halt}. Cause non localisée", r.Start) { Solidity = "Piste à vérifier" });
-                platform.Observed = bs.Complete && !bs.Anomaly ? BoardSummary.Best : platform.Observed;
+                foreach (var l in bs.Lost) platform.Evidence.Add(new(1, $"Parcours du {when} : {l}", r.Start) { Solidity = "Piste à vérifier" });
+                // Un simple inventaire ne change pas le constat du dernier parcours ; un parcours plus récent le remplace.
+                if (r.Status != TestStatus.Inventory) platform.Observed = bs.Complete && !bs.Anomaly && bs.Verdict == BoardSummary.Best ? BoardSummary.Best : "";
             }
             if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
             // Charge combinée : le nom du test (« Alimentation ») n'est pas une cause. Un seul composant chargé : piste à vérifier, sans preuve de calcul faux.
@@ -243,10 +245,25 @@ public sealed class Diagnosis
             int weight = g.First().Weight;
             string text = $"{g.Key.Text} : {Plural(g.Count(), "fois", "fois")}, la dernière le {last:dd/MM/yyyy HH:mm}";
             // Arrêts brutaux répétés : piste à vérifier, jamais une preuve de panne d'alimentation (Microsoft Learn, Kernel-Power 41).
+            // Erreur corrigée d'une liaison, revenue pendant des tests : la piste gagne de l'intérêt, sans verdict sur un composant.
+            if (g.Key.Key == "platform" && weight == 1 && g.Where(e => results.Any(r => r.Status != TestStatus.Inventory && r.Board is not { Simulated: true } && e.Time >= r.Start && e.Time <= r.Start.AddSeconds(r.Seconds + 5))).Select(e => e.Time).Distinct().Count() is >= 2 and var loaded)
+            { weight = 2; text += $", dont {loaded} fois pendant des tests : la répétition sous charge renforce cette piste, sans désigner de composant"; }
             if (g.Key.Text == EventHistory.AbruptText && g.Select(e => e.Time).Distinct().Count() >= 3) { weight = 2; text += " : piste à vérifier (alimentation, carte mère ou PC figé), pas une preuve"; }
             Get(g.Key.Key)!.Evidence.Add(new(weight, text, last) { When = [.. g.Select(e => e.Time)], Solidity = g.Key.Key == "platform" || g.Key.Text == EventHistory.AbruptText ? "Cause indéterminée" : "" });
         }
         AnalyseBugChecks(history.BugChecks, sys, cpu, ram, gpu, soft, platform, Get, (c, t) => Counts(c, t), period.Archived);
+
+        // 2 bis. Historique croisé des disques et de leurs emplacements : une même unité sur plusieurs chemins, ou plusieurs unités sur un seul.
+        var failures = results.Where(r => r.Disk is { Path: not "", Simulated: false } && Counts(Get(r.Key) ?? platform, r.Start)
+            && r.Errors.Any(e => !Stall(e) && e.Disk?.Origin is not (CpuFault.Injection or DiskFault.Reference))).ToList();
+        foreach (var unit in failures.GroupBy(r => r.Key).Where(g => g.Select(r => r.Disk!.Path).Distinct().Count() >= 2))
+            Get(unit.Key)?.Evidence.Add(new(1, $"Ce même disque a donné des erreurs à {unit.Select(r => r.Disk!.Path).Distinct().Count()} emplacements différents : ces essais comparables renforcent la piste du disque lui-même, plutôt que celle d'un emplacement ou d'un câble", unit.Max(r => r.Start)) { Solidity = "Piste à vérifier" });
+        foreach (var place in failures.GroupBy(r => r.Disk!.Path).Where(g => g.Select(r => r.Key).Distinct().Count() >= 2 && Counts(platform, g.Max(r => r.Start))))
+        {
+            var units = place.Select(r => r.Key).Distinct().ToList();
+            bool elsewhere = units.Any(u => results.Any(r => r.Key == u && r.Status == TestStatus.Ok && r.Disk is { Path: not "" } x && x.Path != place.Key));
+            platform.Evidence.Add(new(2, $"{units.Count} disques différents ont donné des erreurs au même emplacement ou derrière le même contrôleur{(elsewhere ? ", et au moins l'un d'eux réussit ailleurs" : "")} : ces essais comparables renforcent la piste de l'emplacement, du câble ou de la carte mère, sans la prouver", place.Max(r => r.Start)) { Solidity = "Piste à vérifier" });
+        }
 
         // 3. Caractéristiques connues du matériel.
         if (sys.CpuFamily == 6 && sys.CpuModel is 0xB7 or 0xBF && Regex.IsMatch(sys.Cpu, @"i[79]-1[34]\d{3}|i5-1[34]6\d{2}K"))
@@ -342,7 +359,7 @@ public sealed class Diagnosis
             {
                 Source = ObservationSource.Test, Kind = kind, Target = target, TargetReliable = r.Key != "power" || proofs.Count > 0,
                 Time = Period.ToUtc(r.Start), End = Period.ToUtc(r.Start.AddSeconds(r.Seconds)), Session = $"{r.Id}@{Period.ToUtc(r.Start):yyyyMMddHHmmssfff}",
-                Phase = r.LastStep, Boot = r.Boot is { } b ? Period.ToUtc(b) : null, Proof = proofs.Count > 0, Comparisons = compared,
+                Phase = r.LastStep, Boot = r.Boot is { } b ? Period.ToUtc(b) : null, Proof = proofs.Count > 0, Comparisons = compared, FalseData = real.Any(e => e.Disk is { Kind: DiskFault.Data, Origin: not DiskFault.Reference }),
                 Weight = kind switch { "calcul" or "erreurs" => 10, "arret-pc" => r.Key == "power" ? 1 : 5, "reference" or "ralentissement" => 2, _ => 0 },
                 Text = kind switch
                 {

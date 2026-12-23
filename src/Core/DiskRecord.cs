@@ -63,6 +63,8 @@ public sealed class DiskSummary
     public List<string> Limits { get; set; } = [];
     public bool Simulated { get; set; }
 
+    /// Repère haché de l'emplacement où le disque était branché pendant l'essai, posé par l'application ; vide : inconnu.
+    public string Path { get; set; } = "";
     /// Relevés de santé avant et après, posés par l'application (pas par le processus de test).
     public Native.NvmeHealth? Before { get; set; }
     public Native.NvmeHealth? After { get; set; }
@@ -147,6 +149,13 @@ public sealed class BoardSummary
     public string Profile { get; set; } = "";
     public int Planned { get; set; }
     public double Actual { get; set; }
+    /// Début des phases (heure locale), et préparation du fichier temporaire faite avant elles, hors de leur durée.
+    public DateTime? StartAt { get; set; }
+    public string Preparation { get; set; } = "";
+    public double PreparationSeconds { get; set; }
+    /// Liaisons relevées au repos puis sous charge ; périphériques disparus ou passés en erreur pendant le parcours.
+    public List<BoardLink> Links { get; set; } = [];
+    public List<string> Lost { get; set; } = [];
     public List<BoardPhaseResult> Phases { get; set; } = [];
     /// Résumé par chemin : exercé, non exercé (raison), observé passivement.
     public List<BoardPath> Paths { get; set; } = [];
@@ -162,7 +171,8 @@ public sealed class BoardSummary
     public bool Complete { get; set; }
     public bool Anomaly { get; set; }
     public string Verdict { get; set; } = "";
-    public const string Best = "Aucune anomalie observée sur les chemins testés";
+    public const string Best = "Aucune anomalie observée sur les chemins testés",
+        Partial = "Couverture partielle : certains chemins n'ont pas été exercés, rien n'est conclu pour eux";
 }
 
 public sealed class BoardPhaseResult
@@ -178,6 +188,15 @@ public sealed class BoardPhaseResult
     public string[] Paths { get; set; } = [];
     /// Relectures du SSD pendant la phase (Mo/s utiles), si le SSD y participait ; null sinon.
     public double? DiskRate { get; set; }
+    /// Échanges vérifiés entre l'ordinateur et la carte graphique pendant la phase (Mo/s) ; null si non mesurés.
+    public double? GpuRate { get; set; }
+    /// Début de la phase, en secondes depuis le début du parcours.
+    public double From { get; set; }
+    /// Travail réellement fait par chemin.
+    public List<BoardWork> Work { get; set; } = [];
 }
+
+/// Path : processeur, mémoire, carte graphique ou SSD. From : secondes depuis le début du parcours. Seconds : temps où ce chemin terminait vraiment du travail.
+public sealed record BoardWork(string Path, double From, double Seconds, string Done);
 
 public sealed record BoardPath(string Name, string State, string Detail = "");
