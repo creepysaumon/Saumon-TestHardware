@@ -187,6 +187,17 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
 - « J'ai réparé ou remplacé ce composant » fait ignorer tout ce qui précède.
 
+### Deux onglets : « Maintenant » et « Historique »
+
+- **Maintenant** ne parle que du présent : les tests lancés depuis l'ouverture de l'application, les alertes de Windows survenues depuis, et l'état actuel
+  des composants (par exemple un SSD en alerte critique). À l'ouverture, l'écran dit « Prêt à tester ». Les anciennes erreurs n'y changent ni le titre ni les fiches ;
+  les compteurs que les disques gardent depuis leur mise en service restent un simple contexte, seule leur hausse compte.
+- Si le PC ou l'application s'est arrêté pendant un test, la campagne coupée reste dans « Maintenant » à la réouverture, dans les 24 heures.
+  Application laissée ouverte : une campagne lancée plus de 12 heures après le dernier test repart d'un écran vierge.
+- **Historique** garde tout le reste : anciens tests, incidents de Windows sur 60 jours, réparations, réinitialisations, et le bilan par composant qui en découle.
+  Les règles ci-dessus (minutes cumulées, soupçons atténués) et ci-dessous ne concernent que cet onglet et le rapport complet.
+- Chaque onglet a son rapport : celui des tests en cours, ou le rapport complet. `--report` écrit le rapport complet.
+
 ### Réinitialiser, « J'ai réparé », « Tout effacer »
 
 | Bouton | Ce qu'il fait | Ce qu'il ne fait pas |
@@ -237,6 +248,7 @@ Règles particulières :
 | Carte graphique intégrée, écart de sa mémoire | Mémoire vive partagée en piste, pas de mémoire vidéo dédiée inventée. |
 | Réinitialisation du pilote graphique puis test interrompu | Un incident, piste graphique, pas de panne sans calcul faux. |
 | Arrêt du PC pendant la charge combinée | « Instabilité sous charge combinée, cause à isoler ». |
+| L'application s'arrête seule pendant un test, sans redémarrage de Windows | Trace gardée avec l'étape en cours, sans accuser de composant. Refaire le même test. |
 | Arrêt brutal isolé (Kernel-Power 41 sans écran bleu) | Cause indéterminée, à surveiller. Piste alimentation à partir de 3 redémarrages distincts, jamais une preuve. |
 | Écran bleu 0x124, premier paramètre 0x4 | Erreur PCI Express non corrigée : liaison à localiser. Autre valeur : non localisé. Jamais le processeur par défaut. |
 | WHEA 17 | Erreur corrigée d'une liaison ou d'un périphérique (identifiant VEN:DEV quand il est donné). |
@@ -261,7 +273,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 ## Vérifier
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
-  `--selftest periode` ne vérifie que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
+  `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
   `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.

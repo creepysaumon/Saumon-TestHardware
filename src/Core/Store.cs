@@ -8,7 +8,8 @@ using System.Text.Json.Serialization;
 namespace Saumon.Core;
 
 /// Inventory (0.1.4) : consultation de l'état ou analyse passive, jamais un test réussi.
-public enum TestStatus { Ok, Errors, Crashed, PcCrash, Skipped, Stopped, Inventory }
+/// AppCrash (0.1.4) : l'application a disparu pendant un test sans redémarrage de Windows (plantage ou fermeture forcée). Toujours ajouté en fin de liste : les fichiers gardent le numéro.
+public enum TestStatus { Ok, Errors, Crashed, PcCrash, Skipped, Stopped, Inventory, AppCrash }
 
 public sealed record TestError(string Key, string Text, int Core = -1)
 {
@@ -60,6 +61,8 @@ public sealed class TestResult
     public DiskSummary? Disk { get; set; }
     /// Bilan du parcours « Carte mère et interconnexions ».
     public BoardSummary? Board { get; set; }
+    /// Lancement de la campagne dont ce test fait partie.
+    public DateTime? Campaign { get; set; }
 
     [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }
@@ -75,6 +78,7 @@ public sealed class RunningTest
     public double? Planned { get; set; }
     public DateTime Start { get; set; }
     public DateTime Updated { get; set; }
+    public DateTime? Campaign { get; set; }
 }
 
 public static class Store
@@ -158,7 +162,7 @@ public static class Store
     public static void SaveRunning(RunningTest t) { t.Updated = DateTime.Now; WriteThrough(RunningFile, t); }
     public static void ClearRunning() { try { File.Delete(RunningFile); } catch (IOException) { } }
 
-    /// Test interrompu par un arrêt du PC, s'il y en a un.
+    /// Test interrompu par un arrêt du PC ou par la disparition de l'application, s'il y en a un. Une fermeture normale attend la fin du test et ne laisse rien.
     public static TestResult? RecoverInterrupted()
     {
         var t = Load<RunningTest>(RunningFile);
@@ -169,11 +173,11 @@ public static class Store
 
     public static TestResult? Recover(RunningTest t, DateTime boot)
     {
-        if (boot <= t.Updated) return null; // Windows n'a pas redémarré : seule l'application a été fermée
+        bool pc = boot > t.Updated; // sinon Windows n'a pas redémarré : seule l'application s'est arrêtée
         return new TestResult
         {
-            Id = t.Id, Title = t.Title, Key = t.Key, Status = TestStatus.PcCrash, Start = t.Start,
-            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = boot,
+            Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
+            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign,
         };
     }
 

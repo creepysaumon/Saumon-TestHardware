@@ -91,12 +91,16 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Arrêt de sécurité : la campagne s'arrête proprement, sans enchaîner de charge plus lourde. Texte prêt à afficher.
     public event Action<string>? Halted;
 
+    DateTime? _campaign;
+
     public async Task RunAsync(IReadOnlyList<TestDef> tests, List<TestResult> results, CancellationToken stop)
     {
+        _campaign = DateTime.Now;
         for (int i = 0; i < tests.Count; i++)
         {
             if (stop.IsCancellationRequested) break;
             var r = await RunOne(tests[i], stop, results);
+            r.Campaign = _campaign;
             results.Add(r);
             Store.SaveResults(results);
             Store.ClearRunning();
@@ -143,7 +147,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             if (granted < Saumon.Workers.DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); return Blocked(res, test, "budget d'écriture de la campagne épuisé pour ce support", before); }
             test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted))] };
         }
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Démarrage", Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();

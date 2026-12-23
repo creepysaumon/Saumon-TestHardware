@@ -11,7 +11,7 @@ public sealed record Observation
 {
     public int Id { get; init; }
     public ObservationSource Source { get; init; }
-    /// Famille : calcul, arret-pc, reference, test-plante, ralentissement, erreurs, graphique, stockage, systeme-fichiers,
+    /// Famille : calcul, arret-pc, reference, test-plante, appli-plantee, ralentissement, erreurs, graphique, stockage, systeme-fichiers,
     /// processeur, memoire, liaison, arret-brutal, ecran-bleu, redemarrage.
     public string Kind { get; init; } = "";
     /// Composant visé, et si cette désignation est sûre. Candidates : composants possibles quand la cible est ambiguë.
@@ -58,11 +58,11 @@ public sealed class Incident
 
     /// Solidité de l'attribution, sans pourcentage inventé.
     public string Attribution => HasProof ? Correlation.Reproduced
-        : Targets.Count == 1 && Members.All(m => m.TargetReliable && m.Kind is not ("arret-pc" or "arret-brutal" or "redemarrage" or "ecran-bleu")) ? Correlation.Lead
+        : Targets.Count == 1 && Members.All(m => m.TargetReliable && m.Kind is not ("arret-pc" or "appli-plantee" or "arret-brutal" or "redemarrage" or "ecran-bleu")) ? Correlation.Lead
         : Correlation.Undetermined;
 
     /// Rôle d'une observation dans l'incident : conséquence probable d'une observation antérieure du même incident.
-    public string Role(Observation o) => o != Anchor && o.Kind is "systeme-fichiers" or "test-plante" or "redemarrage" ? Correlation.Secondary : "";
+    public string Role(Observation o) => o != Anchor && o.Kind is "systeme-fichiers" or "test-plante" or "appli-plantee" or "redemarrage" ? Correlation.Secondary : "";
 }
 
 /// Regroupement pur et déterministe des observations en incidents. L'interface et le rapport n'en refont jamais le classement.
@@ -215,6 +215,7 @@ public static class IncidentText
             yield return "Tester chaque composant seul (processeur, mémoire, carte graphique) avant de soupçonner l'alimentation : le test combiné ne désigne pas de cause.";
         else if (kinds.Contains("arret-pc"))
             yield return "Refaire ce test seul, plus court, en surveillant les températures ; puis tester le processeur et la mémoire séparément.";
+        if (kinds.Contains("appli-plantee")) yield return "Refaire le même test : si l'application s'arrête encore à la même étape, le signaler ; sinon, noter si d'autres programmes plantent aussi.";
         if (kinds.Contains("graphique")) yield return "Réinstaller proprement le pilote graphique et retirer tout overclocking, puis refaire le test de la carte seule.";
         if (kinds.Contains("stockage") || kinds.Contains("systeme-fichiers"))
             yield return "Sauvegarder les données importantes, vérifier le câble ou l'emplacement du disque concerné, puis tester ce disque seul.";

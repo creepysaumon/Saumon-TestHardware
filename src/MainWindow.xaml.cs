@@ -17,13 +17,14 @@ public partial class MainWindow : Window
     const int HistoryDays = 60;
 
     SystemInfo? _sys;
-    Diagnosis? _diag;
+    /// Historique complet (onglet « Historique ») et instant présent (onglet « Maintenant »).
+    Diagnosis? _diag, _now;
+    Session _session = Session.Open(DateTime.UtcNow, []);
     List<TestResult> _results = [];
     Dictionary<string, DateTime> _repairs = [];
     Period _period = Period.Empty;
     /// Une seule écriture à la fois, jamais pendant une campagne, un rejeu ou la reprise après coupure ; écarte les analyses dépassées.
     readonly ResetGuard _guard = new();
-    bool _showHistory;
     List<TestDef> _plan = [];
     readonly HashSet<string> _unchecked = [];
     int? _cpuSeconds; // durée choisie pour le processeur seul, gardée pendant la session ; null suit le profil
@@ -54,14 +55,19 @@ public partial class MainWindow : Window
 
     async Task LoadAsync()
     {
+        var opened = DateTime.UtcNow;
+        TestResult? interrupted = null;
         _results = Store.LoadResults();
         _repairs = Store.LoadRepairs();
         _period = Store.LoadPeriod();
         if (Store.RecoverInterrupted() is { } crash)
         {
+            interrupted = crash;
             _results.Add(crash);
             Store.SaveResults(_results);
-            ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
+            ShowBanner(crash.Status == TestStatus.AppCrash
+                ? $"L'application s'est arrêtée pendant le test « {crash.Name} » lancé le {crash.Start:dd/MM à HH:mm}, à l'étape « {crash.LastStep} ». Windows n'a pas redémarré. La trace est gardée dans l'historique ; elle ne désigne aucun composant."
+                : $"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.");
         }
         var inventory = TestRunner.InventoryAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
@@ -86,6 +92,7 @@ public partial class MainWindow : Window
             _cores[c.Index] = cell;
             CoreGrid.Children.Add(cell);
         }
+        _session = Session.Open(opened, _sys.Disks, interrupted);
         BuildPlan();
         await Diagnose();
         _guard.Loading = false;
@@ -242,45 +249,71 @@ public partial class MainWindow : Window
         var results = _results.ToList();
         var repairs = new Dictionary<string, DateTime>(_repairs);
         var period = _period;
+        var session = _session;
         int generation = _guard.NextGeneration();
         // Lecture du journal hors du fil de l'interface. Une analyse plus récente a pu être lancée entre-temps : la plus ancienne est écartée.
-        var diag = await Task.Run(() => Diagnosis.Build(sys, EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks), results, repairs, null, period));
+        var (diag, live) = await Task.Run(() =>
+        {
+            var history = EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks);
+            return (Diagnosis.Build(sys, history, results, repairs, null, period), Diagnosis.Now(sys, history, results, session));
+        });
         if (!_guard.IsCurrent(generation)) return;
         _diag = diag;
-        Headline.Text = _diag.Headline;
+        _now = live;
+        ShowNow(session.Of(results));
+
+        PastHeadline.Text = $"Bilan des {HistoryDays} derniers jours : {char.ToLowerInvariant(_diag.Headline[0])}{_diag.Headline[1..]}";
         PeriodText.Visibility = _diag.ResetAt != null ? Visibility.Visible : Visibility.Collapsed;
         PeriodText.Text = _diag.ResetAt is { } reset
             ? $"Nouvelle période depuis le {reset:dd/MM/yyyy à HH:mm}. {Diagnosis.Plural(_diag.Archived, "élément antérieur est archivé", "éléments antérieurs sont archivés")} : consultables dans l'historique, ils ne comptent plus. Les problèmes encore signalés par les composants restent affichés."
             : "";
         int tests = results.Count;
-        SubHeadline.Text = (_diag.History.Readable ? $"D'après l'historique de Windows sur {HistoryDays} jours" : "L'historique de Windows est illisible")
-            + (tests == 0 ? ", aucun test effectué pour l'instant." : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}.");
-        if (!_showHistory && _diag.Incidents.Count > 0) SubHeadline.Text += $" {Report.Counts(_diag)}.";
-        ReportButton.IsEnabled = HistoryButton.IsEnabled = true;
-        HistoryButton.Content = _showHistory ? "Retour au diagnostic" : $"Historique des tests ({tests})";
-        ClearButton.Visibility = _showHistory && tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PastSub.Text = (_diag.History.Readable ? "D'après le journal de Windows" : "L'historique de Windows est illisible")
+            + (tests == 0 ? ", aucun test effectué pour l'instant" : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}") + ". Ce bilan ne change rien à l'onglet « Maintenant ».";
+        if (_diag.Incidents.Count > 0) PastSub.Text += $" {Report.Counts(_diag)}.";
+        HistoryTab.IsEnabled = !_guard.Campaign;
+        ClearButton.Visibility = tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateTotal();
-        Cards.Children.Clear();
-        if (_showHistory) ShowHistory();
-        else
-        {
-            foreach (var i in _diag.Cascades) Cards.Children.Add(IncidentCard(i));
-            foreach (var c in _diag.Components) Cards.Children.Add(Card(c));
-        }
+        PastCards.Children.Clear();
+        ShowHistory();
+        if (_diag.Cascades.Any()) PastCards.Children.Add(Section("Incidents enregistrés"));
+        foreach (var i in _diag.Cascades) PastCards.Children.Add(IncidentCard(i, _diag));
+        PastCards.Children.Add(Section("Bilan par composant"));
+        foreach (var c in _diag.Components) PastCards.Children.Add(Card(c));
     }
 
-    async void History_Click(object sender, RoutedEventArgs e) { _showHistory = !_showHistory; await Diagnose(); }
+    TextBlock Section(string title) => new() { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 16, Margin = new Thickness(0, 14, 0, 8) };
+
+    /// Onglet « Maintenant » : les tests lancés depuis l'ouverture, les alertes survenues depuis, l'état actuel des composants. Rien d'autre.
+    void ShowNow(List<TestResult> tests)
+    {
+        Headline.Text = _now!.Headline;
+        SubHeadline.Text = tests.Count == 0
+            ? "Choisissez la durée et les composants à gauche, puis « Lancer les tests ». Seul ce qui se passe à partir de maintenant s'affiche ici."
+            : $"Résultats depuis le {tests.Min(r => r.Start):dd/MM à HH:mm}. Les anciens tests et les anciennes erreurs sont dans l'onglet « Historique ».";
+        if (!_now.History.Readable) SubHeadline.Text += " Le journal de Windows est illisible : une alerte pendant les tests peut manquer.";
+        ReportButton.Visibility = tests.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Cards.Children.Clear();
+        foreach (var i in _now.Cascades) Cards.Children.Add(IncidentCard(i, _now));
+        // Ce qui vient d'être testé ou signalé d'abord ; ce qui reste à tester ensuite.
+        bool Pending(ComponentReport c) => c.Verdict == Verdict.Untested && c.Paths.Count == 0;
+        foreach (var c in _now.Components.Where(c => !Pending(c))) Cards.Children.Add(Card(c));
+        if (tests.Count > 0) Cards.Children.Add(Section("Détail des tests"));
+        foreach (var r in Enumerable.Reverse(tests)) Cards.Children.Add(TestRow(r, "", null));
+        if (tests.Count > 0 && _now.Components.Any(Pending)) Cards.Children.Add(Section("Pas encore testés"));
+        foreach (var c in _now.Components.Where(Pending)) Cards.Children.Add(Card(c));
+    }
+
+    Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}{suffix}", StatusBrush(r.Status),
+        CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+        action, () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r) ?? DiskDetail(r));
 
     void ShowHistory()
     {
-        Headline.Text = "Historique des tests";
-        SubHeadline.Text = "Supprimez un test s'il ne reflète pas l'état du PC, par exemple après une fausse manœuvre. Le diagnostic est recalculé aussitôt.";
+        PastCards.Children.Add(Section("Tests, réparations et réinitialisations"));
         bool Old(DateTime t) => _period.Archived(t);
         var latest = _period.Latest;
-        var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Name, r.Start,
-                $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}" + (Old(r.Start) ? " · archivé (avant la réinitialisation)" : ""), StatusBrush(r.Status),
-                CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
-                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r) ?? DiskDetail(r))))
+        var rows = _results.Select(r => (When: r.Start, Row: TestRow(r, (Old(r.Start) ? " · archivé (avant la réinitialisation)" : ""), "Supprimer")))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
                 "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
             .Concat(_period.File.Resets.Select(x => (When: x.At.ToLocalTime(), Row: HistoryRow("Réinitialisation des alertes matérielles", x.At.ToLocalTime(),
@@ -289,8 +322,8 @@ public partial class MainWindow : Window
                 x.Undone == null && x == latest ? ["Les incidents et tests antérieurs restent consultables mais ne comptent plus. Annuler les fait compter de nouveau, avec tout ce qui a été observé depuis."] : [],
                 x.Undone == null && x == latest ? "Annuler la dernière réinitialisation" : null, UndoReset))))
             .OrderByDescending(x => x.When).ToList();
-        foreach (var r in rows) Cards.Children.Add(r.Row);
-        if (rows.Count == 0) Cards.Children.Add(new TextBlock { Text = "Aucun test pour l'instant. Choisissez une durée et des composants à gauche, puis lancez les tests.", TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted") });
+        foreach (var r in rows) PastCards.Children.Add(r.Row);
+        if (rows.Count == 0) PastCards.Children.Add(new TextBlock { Text = "Aucun test pour l'instant.", TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted") });
     }
 
     /// action null : ligne sans bouton.
@@ -299,7 +332,16 @@ public partial class MainWindow : Window
         var body = new StackPanel();
         body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Text = $"{when:dd/MM/yyyy HH:mm}  {status}", Foreground = color, Margin = new Thickness(0, 2, 0, 0), TextWrapping = TextWrapping.Wrap });
-        foreach (var d in details) body.Children.Add(new TextBlock { Text = d, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 4, 0, 0) });
+        // Long détail replié : les premières lignes suffisent à lire la liste.
+        var lines = details.ToList();
+        TextBlock Detail(string t) => new() { Text = t, TextWrapping = TextWrapping.Wrap, Foreground = Res("Muted"), Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var d in lines.Take(4)) body.Children.Add(Detail(d));
+        if (lines.Count > 4)
+        {
+            var rest = new StackPanel();
+            foreach (var d in lines.Skip(4)) rest.Children.Add(Detail(d));
+            body.Children.Add(new Expander { Header = $"Voir la suite ({lines.Count - 4} lignes)", Content = rest, Margin = new Thickness(0, 8, 0, 0) });
+        }
         if (more != null) body.Children.Add(more);
         var dock = new DockPanel();
         if (action != null)
@@ -485,7 +527,7 @@ public partial class MainWindow : Window
 
     static Brush StatusBrush(TestStatus s) => VerdictBrush(s switch
     {
-        TestStatus.Ok => Verdict.Clean, TestStatus.Errors => Verdict.Faulty, TestStatus.Crashed or TestStatus.PcCrash => Verdict.Suspect, _ => Verdict.Untested,
+        TestStatus.Ok => Verdict.Clean, TestStatus.Errors => Verdict.Faulty, TestStatus.Crashed or TestStatus.PcCrash => Verdict.Suspect, TestStatus.AppCrash => Verdict.Watch, _ => Verdict.Untested,
     });
 
     async void Repair(ComponentReport c)
@@ -500,17 +542,17 @@ public partial class MainWindow : Window
 
     /// Encadré d'un incident : chronologie, ce qu'on sait, à vérifier en premier, pourquoi ce rapprochement, preuves repliées.
     /// Mêmes textes que le rapport (IncidentText) : la fenêtre ne refait aucun classement.
-    Border IncidentCard(Incident i)
+    Border IncidentCard(Incident i, Diagnosis d)
     {
         var body = new StackPanel();
         TextBlock Text(string t, double top = 4, string brush = "Ink", bool bold = false) => new()
         { Text = t, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 0), Foreground = Res(brush), FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal };
-        string Name(string key) => _diag?.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
+        string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
         body.Children.Add(new TextBlock { Text = IncidentText.Title(i), FontWeight = FontWeights.SemiBold, FontSize = 16, TextWrapping = TextWrapping.Wrap, Foreground = VerdictBrush(i.HasProof ? Verdict.Faulty : Verdict.Suspect) });
         body.Children.Add(Text($"Le {i.Start.ToLocalTime():dd/MM/yyyy à HH:mm} · solidité de l'attribution : {i.Attribution}", 2, "Muted"));
         foreach (var l in IncidentText.Timeline(i)) body.Children.Add(Text("• " + l, 4));
         body.Children.Add(Text("Ce qu'on sait", 12, bold: true));
-        foreach (var l in IncidentText.Known(i, _diag?.Coverage ?? "", Name)) body.Children.Add(Text(l));
+        foreach (var l in IncidentText.Known(i, d.Coverage, Name)) body.Children.Add(Text(l));
         var checks = IncidentText.Checks(i).ToList();
         if (checks.Count > 0)
         {
@@ -561,7 +603,7 @@ public partial class MainWindow : Window
                 body.Children.Add(row);
             }
         }
-        if (c.Verdict >= Verdict.Watch && c.Evidence.Any(e => e.Last != null && e.Effective > 0 && e.Weight >= 2))
+        if (!c.Live && c.Verdict >= Verdict.Watch && c.Evidence.Any(e => e.Last != null && e.Effective > 0 && e.Weight >= 2))
         {
             var fixedIt = new Button { Content = c.Key == "software" ? "J'ai réglé ce problème" : "J'ai réparé ou remplacé ce composant", Margin = new Thickness(0, 12, 0, 0) };
             fixedIt.Click += (_, _) => Repair(c);
@@ -625,6 +667,7 @@ public partial class MainWindow : Window
         Log.Items.Clear();
         foreach (var i in _cores.Keys) PaintCore(i, "");
         _guard.Campaign = true;
+        _session = _session.ForCampaign(DateTime.UtcNow, _results, _sys!.Disks);
         SetRunning(true);
         var runner = new TestRunner(_sys!.Disks);
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
@@ -637,7 +680,7 @@ public partial class MainWindow : Window
         try { await _run; }
         finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; }
         if (_closeWhenDone) { Close(); return; }
-        _showHistory = false;
+        await Task.Run(_sys.RefreshHealth);
         await Diagnose();
         SetRunning(false);
         if (halted != null) ShowBanner(halted);
@@ -653,6 +696,8 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = on;
         StopButton.Content = "Arrêter";
         Options.IsEnabled = !on;
+        HistoryTab.IsEnabled = !on;
+        NowTab.IsSelected = true;
         Banner.Visibility = Visibility.Collapsed;
         _current = null;
         if (on) { RunTitle.Text = "Démarrage…"; RunStep.Text = ""; RunTime.Text = ""; RunProgress.Value = 0; Metrics.Text = ""; _clock.Start(); }
@@ -753,13 +798,16 @@ public partial class MainWindow : Window
         _ = Diagnose();
     }
 
-    void Report_Click(object sender, RoutedEventArgs e)
+    void Report_Click(object sender, RoutedEventArgs e) { if (_now != null) SaveReport(_now, _session.Of(_results), "Rapport"); }
+    void FullReport_Click(object sender, RoutedEventArgs e) { if (_diag != null) SaveReport(_diag, _results, "Rapport complet"); }
+
+    void SaveReport(Diagnosis diagnosis, List<TestResult> results, string name)
     {
-        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = $"Rapport Saumon {DateTime.Now:yyyy-MM-dd HH-mm}.html", Filter = "Page web|*.html" };
+        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = $"{name} Saumon {DateTime.Now:yyyy-MM-dd HH-mm}.html", Filter = "Page web|*.html" };
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            File.WriteAllText(dlg.FileName, Report.Html(_sys!, _diag!, _results));
+            File.WriteAllText(dlg.FileName, Report.Html(_sys!, diagnosis, results));
             Process.Start(new ProcessStartInfo(dlg.FileName) { UseShellExecute = true });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)

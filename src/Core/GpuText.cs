@@ -40,7 +40,7 @@ public static class GpuText
         string state = r.Status switch
         {
             TestStatus.Ok => "réussi", TestStatus.Errors => "écarts relevés", TestStatus.Stopped => "arrêté", TestStatus.Crashed => "interrompu anormalement",
-            TestStatus.PcCrash => "interrompu par un arrêt du PC", _ => "non concluant",
+            TestStatus.PcCrash => "interrompu par un arrêt du PC", TestStatus.AppCrash => "interrompu par un arrêt de l'application", _ => "non concluant",
         };
         return $"{card} · {s?.Profile ?? r.Profile ?? "profil inconnu"} {state} après {Exact(s?.Elapsed ?? r.Seconds)}";
     }
@@ -73,6 +73,7 @@ public static class GpuText
             {
                 TestStatus.Ok => "Test d'une version précédente : réussi, mais son périmètre exact n'est pas connu.",
                 TestStatus.PcCrash => $"Le PC s'est arrêté pendant ce test, à l'étape « {r.LastStep} ».",
+                TestStatus.AppCrash => $"L'application s'est arrêtée pendant ce test, à l'étape « {r.LastStep} ». Rien n'est compté.",
                 TestStatus.Crashed => $"Le processus de test s'est arrêté anormalement pendant « {r.LastStep} », sans résultat faux observé.",
                 TestStatus.Stopped => "Test arrêté avant la fin : rien n'est compté.",
                 _ => "Test non concluant : aucun bilan de la carte n'a été reçu.",

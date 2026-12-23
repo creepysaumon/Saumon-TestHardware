@@ -14,6 +14,7 @@ public static class Report
         TestStatus.Errors => "Erreurs",
         TestStatus.Crashed => "Test planté",
         TestStatus.PcCrash => "Arrêt du PC",
+        TestStatus.AppCrash => "Application arrêtée",
         TestStatus.Skipped => "Non concluant",
         TestStatus.Inventory => "État relevé, sans test",
         _ => "Interrompu",
@@ -37,7 +38,7 @@ public static class Report
             </style></head><body>
             """);
         if (demo != null) b.Append($"<p class=i><b>Démonstration</b> · {E(demo)} Données fictives : aucun matériel réel n'est décrit.</p>");
-        b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.</p>");
+        b.Append($"<h1>{E(d.Headline)}</h1><p class=m>Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}. {(d.Live is { } live ? $"Tests et alertes depuis le {live:dd/MM/yyyy à HH:mm}. Le passé n'est pas compté : il est dans l'onglet « Historique »." : $"Historique de Windows lu depuis le {d.History.Since:dd/MM/yyyy}.")}</p>");
         if (d.ResetAt is { } reset) b.Append($"<p><b>Période active depuis le {reset:dd/MM/yyyy à HH:mm}</b> (réinitialisation des alertes matérielles). {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")} : consultables, sans effet sur ce diagnostic. Les problèmes encore signalés par les composants restent affichés.</p>");
         if (d.PeriodWarning != "") b.Append($"<p class=i>{E(d.PeriodWarning)}</p>");
         // Incidents : observations rapprochées, mêmes textes que la fenêtre (IncidentText), tout échappé.

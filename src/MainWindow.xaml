@@ -64,29 +64,23 @@
                 <TextBlock x:Name="BannerText" TextWrapping="Wrap" Foreground="#FFE1C4"/>
             </Border>
 
-            <DockPanel x:Name="DiagnosisView" Grid.Row="1">
+            <TabControl x:Name="Tabs" Grid.Row="1">
+            <TabItem x:Name="NowTab" Header="Maintenant">
+            <Grid Margin="0,16,0,0">
+            <DockPanel x:Name="DiagnosisView">
                 <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
-                    <TextBlock x:Name="Headline" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Text="Analyse de l'historique de Windows…"/>
+                    <TextBlock x:Name="Headline" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Text="Lecture de l'état du PC…"/>
                     <TextBlock x:Name="SubHeadline" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                    <TextBlock x:Name="PeriodText" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
-                    <!-- Boutons qui passent à la ligne : lisibles sur un petit écran ou à 150 %. -->
                     <WrapPanel Margin="0,10,0,0">
-                        <Button x:Name="ResetButton" Click="Reset_Click" Margin="0,0,8,6" IsEnabled="False" AutomationProperties.Name="Réinitialiser toutes les alertes matérielles"
-                                ToolTip="Repartir de zéro : les anciens incidents et tests restent consultables, seuls les nouveaux résultats comptent.">
-                            <AccessText Text="_Réinitialiser toutes les alertes matérielles" TextWrapping="Wrap"/>
-                        </Button>
-                        <Button x:Name="HistoryButton" Content="Historique des tests" Click="History_Click" Margin="0,0,8,6" IsEnabled="False"/>
-                        <Button x:Name="ReportButton" Content="Enregistrer le rapport" Click="Report_Click" Margin="0,0,8,6" IsEnabled="False"/>
-                        <Button x:Name="ClearButton" Content="Tout effacer" Click="Clear_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
+                        <Button x:Name="ReportButton" Content="Enregistrer le rapport de ces tests" Click="Report_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
+                        <Button x:Name="AdminButton" Content="Relancer en administrateur pour lire la santé des disques" Click="Admin_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
                     </WrapPanel>
-                    <Button x:Name="AdminButton" Content="Relancer en administrateur pour lire la santé des disques" Click="Admin_Click" Margin="0,4,0,0" Visibility="Collapsed"/>
                 </StackPanel>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="Cards" Margin="0,0,12,0"/>
                 </ScrollViewer>
             </DockPanel>
-
-            <Grid x:Name="RunView" Grid.Row="1" Visibility="Collapsed">
+            <Grid x:Name="RunView" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
@@ -113,6 +107,31 @@
                     </ListBox>
                 </DockPanel>
             </Grid>
+            </Grid>
+            </TabItem>
+            <TabItem x:Name="HistoryTab" Header="Historique" IsEnabled="False">
+            <DockPanel Margin="0,16,0,0">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                    <TextBlock x:Name="PastHeadline" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="PastSub" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    <TextBlock x:Name="PeriodText" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+                    <!-- Boutons qui passent à la ligne : lisibles sur un petit écran ou à 150 %. -->
+                    <WrapPanel Margin="0,10,0,0">
+                        <Button x:Name="ResetButton" Click="Reset_Click" Margin="0,0,8,6" IsEnabled="False" AutomationProperties.Name="Réinitialiser toutes les alertes matérielles"
+                                ToolTip="Repartir de zéro : les anciens incidents et tests restent consultables, seuls les nouveaux résultats comptent.">
+                            <AccessText Text="_Réinitialiser toutes les alertes matérielles" TextWrapping="Wrap"/>
+                        </Button>
+                        <Button x:Name="FullReportButton" Content="Enregistrer le rapport complet" Click="FullReport_Click" Margin="0,0,8,6"/>
+                        <Button x:Name="ClearButton" Content="Tout effacer" Click="Clear_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
+                    </WrapPanel>
+                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="PastCards" Margin="0,0,12,0"/>
+                </ScrollViewer>
+            </DockPanel>
+            </TabItem>
+            </TabControl>
+
         </Grid>
     </Grid>
 </Window>

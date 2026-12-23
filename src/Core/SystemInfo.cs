@@ -43,9 +43,9 @@ public sealed record DiskInfo(int Number, string Model, string Firmware, long Si
 public sealed class SystemInfo
 {
     public string Cpu { get; internal set; } = "";
-    public int CpuFamily { get; private set; }
-    public int CpuModel { get; private set; }
-    public uint Microcode { get; private set; }
+    public int CpuFamily { get; internal set; }
+    public int CpuModel { get; internal set; }
+    public uint Microcode { get; internal set; }
     public int BaseMhz { get; private set; }
     public List<CoreInfo> Cores { get; private set; } = [];
     public string Board { get; internal set; } = "";
@@ -99,6 +99,9 @@ public sealed class SystemInfo
     public sealed record VolumeProbe(char Letter, long Free, Native.DiskId? Id, List<(int Disk, long Offset, long Length)>? Extents);
     /// Disque physique vu par Windows : identité, port, taille, identifiant Plug and Play, type de média, santé et bus déclarés (null : inconnu).
     public sealed record PhysicalProbe(int Number, Native.DiskId? Id, int Port, long Size, string Pnp, int? MediaType, int? Health, int? Bus);
+
+    /// État des SSD relu maintenant : une hausse d'erreurs ou une alerte apparue pendant les tests doit se voir. Illisible : l'état précédent reste.
+    public void RefreshHealth() => Disks = Disks.Select(d => Native.ReadNvmeHealth(d.Number) is { } n ? d with { Nvme = n } : d).ToList();
 
     static List<DiskInfo> ReadDisks()
     {

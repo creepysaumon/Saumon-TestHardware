@@ -41,6 +41,8 @@ public sealed class ComponentReport
     /// Meilleur constat possible sans crédit (« Aucune anomalie observée sur les chemins testés »), affiché à la place de « Pas encore testé ».
     public string Observed { get; set; } = "";
     public DateTime? Repaired { get; set; }
+    /// Fiche de l'onglet « Maintenant » : ni cumul de minutes, ni rappel du passé.
+    public bool Live { get; init; }
     /// Réinitialisation globale qui s'applique à ce composant (heure locale), si elle est plus récente que sa réparation.
     public DateTime? Reset { get; set; }
     /// Limite effective : la plus récente de la réinitialisation globale et de la réparation. Ce qui la précède ne compte plus.
@@ -54,7 +56,7 @@ public sealed class ComponentReport
         Verdict.Suspect => "Suspect",
         Verdict.Watch => "À surveiller",
         Verdict.Clean => Proven ? "Sain d'après les tests" : "Aucune erreur trouvée",
-        _ => Observed != "" ? Observed : Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
+        _ => Observed != "" ? Observed : !Live && Reset != null && Since == Reset ? "À tester depuis la réinitialisation" : "Pas encore testé",
     };
 }
 
@@ -97,17 +99,28 @@ public sealed class Diagnosis
         _ => null, // les pilotes ne se testent pas directement
     };
 
+    /// L'instant présent : tests et alertes de la session seulement, plus l'état actuel des composants. Mêmes règles que l'historique, autre point de départ.
+    public static Diagnosis Now(SystemInfo sys, EventHistory history, List<TestResult> results, Session session, DateTime? at = null)
+    {
+        var now = at ?? DateTime.Now;
+        return Build(sys, history.After(session.StartUtc), session.Of(results), null, now, session.AsPeriod(Period.ToUtc(now)), live: true);
+    }
+
+    /// Diagnostic de l'instant présent (onglet « Maintenant ») : début de la session en heure locale. Null : historique complet.
+    public DateTime? Live { get; private set; }
+
     /// period : réinitialisation globale des alertes matérielles. Elle ne touche pas « Pilotes et logiciels », dont les alertes autonomes restent.
-    public static Diagnosis Build(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime>? repairs = null, DateTime? at = null, Period? period = null)
+    public static Diagnosis Build(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime>? repairs = null, DateTime? at = null, Period? period = null, bool live = false)
     {
         var now = at ?? DateTime.Now;
         repairs ??= [];
         period ??= Period.Empty;
         DateTime? reset = period.StartUtc?.ToLocalTime();
-        var d = new Diagnosis { History = history, ResetAt = reset, PeriodWarning = period.Warning };
+        var d = new Diagnosis { History = history, ResetAt = live ? null : reset, PeriodWarning = period.Warning, Live = live ? reset : null };
+        string mark = live ? "l'ouverture de l'application" : "la réinitialisation"; // point de départ des compteurs cumulatifs
         ComponentReport Add(string key, string title)
         {
-            var c = new ComponentReport { Key = key, Title = title, Repaired = repairs.TryGetValue(key, out var t) ? t : null, Reset = key == "software" ? null : reset };
+            var c = new ComponentReport { Key = key, Title = title, Repaired = repairs.TryGetValue(key, out var t) ? t : null, Reset = key == "software" ? null : reset, Live = live };
             d.Components.Add(c);
             return c;
         }
@@ -137,7 +150,7 @@ public sealed class Diagnosis
         // Ce qui précède une réparation ou la réinitialisation ne concerne plus le diagnostic actif. Comparaison en UTC : changement d'heure sans effet.
         static bool Counts(ComponentReport? c, DateTime t) => c != null && (c.Since is not { } s || Period.ToUtc(t) > Period.ToUtc(s));
         // Éléments archivés par la seule réinitialisation globale, pour l'annoncer (jamais pour un verdict).
-        d.Archived = period.StartUtc == null ? 0
+        d.Archived = period.StartUtc == null || live ? 0
             : results.Count(r => period.Archived(r.Start)) + history.BugChecks.Count(b => period.Archived(b.Time))
               + history.Events.Concat(results.SelectMany(r => r.Windows ?? [])).Where(e => period.Archived(e.Time)).Select(e => (e.Record, e.Time, e.Text)).Distinct().Count();
 
@@ -198,6 +211,9 @@ public sealed class Diagnosis
                 own.Evidence.Add(new(1, $"Le PC s'est arrêté pendant la charge combinée « {r.Name} » du {when}, à l'étape « {r.LastStep} » : instabilité sous charge combinée, cause à isoler (processeur, mémoire, carte graphique ou alimentation)", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
             else if (r.Status == TestStatus.PcCrash)
                 own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} » : piste à vérifier, aucun calcul faux n'a été vérifié", r.Start.AddSeconds(r.Seconds)) { Solidity = "Piste à vérifier" });
+            // L'application elle-même s'est arrêtée : observation sans poids, un défaut du programme, un pilote ou une fermeture forcée l'expliquent aussi.
+            else if (r.Status == TestStatus.AppCrash)
+                own.Evidence.Add(new(0, $"L'application s'est arrêtée pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} », sans redémarrage de Windows. Cela ne désigne aucun composant. Refaites le même test : un nouvel arrêt à la même étape est à signaler", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
             // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
             if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && Earned(r) > 0) passes.Add(r);
         }
@@ -238,7 +254,7 @@ public sealed class Diagnosis
             if (sys.Microcode is > 0 and < 0x12B)
                 cpu.Evidence.Add(new(3, $"Modèle touché par le défaut de tension des Intel 13e/14e génération, et microcode 0x{sys.Microcode:X} antérieur au correctif 0x12B"));
             else
-                cpu.Evidence.Add(new(1, $"Modèle touché par le défaut de tension des Intel 13e/14e génération. Le correctif est actif (microcode 0x{sys.Microcode:X}), mais il ne répare pas un processeur déjà abîmé", cpu.Repaired ?? DateTime.MinValue));
+                cpu.Evidence.Add(new(live ? 0 : 1, $"Modèle touché par le défaut de tension des Intel 13e/14e génération. Le correctif est actif (microcode 0x{sys.Microcode:X}), mais il ne répare pas un processeur déjà abîmé", cpu.Repaired ?? DateTime.MinValue));
         }
         foreach (var disk in sys.Disks)
         {
@@ -250,7 +266,7 @@ public sealed class Diagnosis
             {
                 // Compteurs de Windows, sans interprétation propre à un fabricant.
                 ulong uncorrected = (rc.ReadErrors ?? 0) + (rc.WriteErrors ?? 0);
-                if (uncorrected > 0) c.Evidence.Add(new(3, $"Windows compte {uncorrected} erreur(s) de lecture ou d'écriture non corrigée(s) sur ce disque. {DiskText.DataFirst}") { Solidity = "Compteur de Windows" });
+                if (uncorrected > 0) c.Evidence.Add(new(live ? 0 : 3, $"Windows compte {uncorrected} erreur(s) de lecture ou d'écriture non corrigée(s) sur ce disque{(live ? " depuis sa mise en service" : "")}. {DiskText.DataFirst}") { Solidity = "Compteur de Windows" });
                 if (disk.Media != "HDD" && disk.Nvme == null && rc.WearPct >= 100) c.Evidence.Add(new(2, $"Usure déclarée au-delà de la durée prévue ({rc.WearPct} %) : à surveiller, ce n'est pas une preuve de panne") { Solidity = "Compteur de Windows" });
             }
             // Compteur cumulatif après une réinitialisation : seule une hausse mesurée sur le même disque est une nouvelle erreur.
@@ -258,7 +274,7 @@ public sealed class Diagnosis
             var baseline = sinceReset ? period.Baseline(disk.Key) : null;
             if (disk.Nvme is not { } n)
             {
-                if (baseline?.MediaErrors > 0) c.Evidence.Add(new(0, $"{baseline.MediaErrors} erreur(s) d'intégrité relevée(s) au moment de la réinitialisation ; compteur illisible actuellement : évolution inconnue"));
+                if (baseline?.MediaErrors > 0) c.Evidence.Add(new(0, $"{baseline.MediaErrors} erreur(s) d'intégrité relevée(s) à {mark} ; compteur illisible actuellement : évolution inconnue"));
                 continue;
             }
             // Alerte active : visible quelle que soit la réinitialisation.
@@ -266,24 +282,24 @@ public sealed class Diagnosis
             if (!sinceReset) { if (n.MediaErrors > 0) c.Evidence.Add(new(5, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque")); }
             else
             {
-                string? unknown = baseline == null ? "le disque n'a pas été relevé au moment de la réinitialisation"
+                string? unknown = baseline == null ? $"le disque n'a pas été relevé à {mark}"
                     : disk.Serial == "" || baseline.Serial != disk.Serial ? "identité du disque non garantie"
-                    : baseline.MediaErrors is not { } read ? "le compteur était illisible au moment de la réinitialisation"
+                    : baseline.MediaErrors is not { } read ? $"le compteur était illisible à {mark}"
                     : n.MediaErrors == null ? "le compteur est illisible actuellement"
-                    : n.MediaErrors < read ? $"le compteur a baissé depuis la réinitialisation ({read} → {n.MediaErrors}), ce qui ne signifie pas une réparation"
+                    : n.MediaErrors < read ? $"le compteur a baissé depuis {mark} ({read} → {n.MediaErrors}), ce qui ne signifie pas une réparation"
                     : null;
                 if (unknown != null)
                 {
                     if (n.MediaErrors == null)
-                        c.Evidence.Add(new(0, $"Erreurs d'intégrité : compteur illisible actuellement ({(baseline?.MediaErrors is { } was ? $"{was} au moment de la réinitialisation" : "aucun relevé antérieur")}) : évolution inconnue"));
+                        c.Evidence.Add(new(0, $"Erreurs d'intégrité : compteur illisible actuellement ({(baseline?.MediaErrors is { } was ? $"{was} à {mark}" : "aucun relevé antérieur")}) : évolution inconnue"));
                     else if (n.MediaErrors > 0 || baseline?.MediaErrors > n.MediaErrors)
-                        c.Evidence.Add(new(1, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque depuis sa mise en service ; évolution inconnue depuis la réinitialisation : {unknown}"));
+                        c.Evidence.Add(new(live ? 0 : 1, $"{n.MediaErrors} erreur(s) d'intégrité enregistrée(s) par le disque depuis sa mise en service ; évolution inconnue depuis {mark} : {unknown}"));
                 }
                 else
                 {
                     UInt128 before = baseline!.MediaErrors!.Value, fresh = n.MediaErrors!.Value - before;
-                    if (fresh > 0) c.Evidence.Add(new(5, $"{Plural((int)UInt128.Min(fresh, int.MaxValue), "nouvelle erreur d'intégrité", "nouvelles erreurs d'intégrité")} depuis la réinitialisation ({before} → {n.MediaErrors})"));
-                    if (before > 0) c.Evidence.Add(new(0, $"{before} erreur(s) d'intégrité enregistrée(s) avant la réinitialisation : contexte, sans effet sur le diagnostic actif"));
+                    if (fresh > 0) c.Evidence.Add(new(5, $"{Plural((int)UInt128.Min(fresh, int.MaxValue), "nouvelle erreur d'intégrité", "nouvelles erreurs d'intégrité")} depuis {mark} ({before} → {n.MediaErrors})"));
+                    if (before > 0) c.Evidence.Add(new(0, $"{before} erreur(s) d'intégrité enregistrée(s) avant {mark} : contexte, sans effet sur le diagnostic actif"));
                 }
             }
             if (n.SparePct < n.SpareThreshold) c.Evidence.Add(new(5, $"Réserve de secours épuisée ({n.SparePct} %)"));
@@ -307,7 +323,7 @@ public sealed class Diagnosis
             var proofs = real.Where(e => e.Fault != null || e.Gpu != null).ToList();
             bool reference = r.Gpus?.Any(g => g.End == GpuSummary.BadReference || g.CpuDisagreements > 0) == true;
             bool copies = (r.Windows ?? []).Any(e => Counts(Get(EventHistory.Normalize(e).Key), e.Time));
-            string? kind = proofs.Count > 0 ? "calcul" : r.Status == TestStatus.PcCrash ? "arret-pc" : reference ? "reference" : r.Status == TestStatus.Crashed ? "test-plante"
+            string? kind = proofs.Count > 0 ? "calcul" : r.Status == TestStatus.PcCrash ? "arret-pc" : reference ? "reference" : r.Status == TestStatus.AppCrash ? "appli-plantee" : r.Status == TestStatus.Crashed ? "test-plante"
                 : real.Count > 0 && real.All(Stall) ? "ralentissement" : real.Count > 0 ? "erreurs" : copies ? "session" : null;
             string target = proofs.Count > 0 ? proofs[0].Key : r.Key;
             if (kind == null || !Counts(Get(target) ?? Get(r.Key), r.Start)) continue;
@@ -325,6 +341,7 @@ public sealed class Diagnosis
                     "arret-pc" => $"Arrêt du PC pendant le test « {r.Name} », à l'étape « {r.LastStep} »",
                     "reference" => $"Référence du processeur inutilisable ou contredite pendant le test « {r.Name} »",
                     "test-plante" => $"Le test « {r.Name} » s'est arrêté anormalement (pas une preuve matérielle)",
+                    "appli-plantee" => $"L'application s'est arrêtée pendant le test « {r.Name} », à l'étape « {r.LastStep} » (pas une preuve matérielle)",
                     "ralentissement" => $"Disque figé plus de 3 s pendant le test « {r.Name} »",
                     "erreurs" => $"Test « {r.Name} » : {Plural(real.Count, "erreur")}",
                     _ => $"Test « {r.Name} »",
@@ -444,12 +461,24 @@ public sealed class Diagnosis
         // Deux alertes indépendantes restent deux alertes : le titre cite aussi les suspects qui accompagnent une erreur constatée.
         d.Headline = bad.Count > 0 ? $"Erreurs constatées : {string.Join(", ", bad)}" + (sus.Count > 0 ? $" ; {Plural(sus.Count, "autre composant suspect", "autres composants suspects")} : {string.Join(", ", sus)}" : "")
             : sus.Count > 0 ? $"{Plural(sus.Count, "composant suspect", "composants suspects")}, en tête : {sus[0]}"
+            : live && watch == 0 ? LiveHeadline(results)
             : watch > 0 ? $"{Plural(watch, "composant")} à surveiller, aucun suspect"
             : reset is { } start && order.Any(c => c.Verdict == Verdict.Untested) ? $"Depuis la réinitialisation du {start:dd/MM/yyyy à HH:mm} : aucun nouveau signe, composants à tester"
             : order.Any(c => c.Verdict == Verdict.Untested) ? "Aucun signe d'instabilité pour l'instant, il reste des composants à tester"
             : order.Where(c => c != soft).All(c => c.Proven) ? "Tous les composants sont sains d'après les tests"
             : "Aucune erreur trouvée";
         return d;
+    }
+
+    /// Aucun signe actif : ce que les tests de la session permettent de dire, ni plus, ni moins.
+    static string LiveHeadline(List<TestResult> results)
+    {
+        int ok = results.Count(r => r.Status == TestStatus.Ok), open = results.Count(r => r.Status is not (TestStatus.Ok or TestStatus.Inventory));
+        string unfinished = $"{Plural(open, "test non terminé", "tests non terminés")}, rien n'est conclu";
+        return results.Count == 0 ? "Prêt à tester"
+            : ok > 0 ? "Aucune erreur trouvée sur ce qui vient d'être testé" + (open > 0 ? $" ; {unfinished} pour le reste" : "")
+            : open > 0 ? char.ToUpperInvariant(unfinished[0]) + unfinished[1..]
+            : "État relevé, aucun composant testé";
     }
 
     /// Disque figé plus de 3 s. Les fichiers d'avant 0.1.3 n'ont pas la nature de l'erreur : on reconnaît alors le texte écrit par le test disque lui-même.
@@ -494,6 +523,7 @@ public sealed class Diagnosis
         c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
         foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add(c.Key == "platform" ? "Non testable directement : déduit des signes de Windows, à localiser par les tests des autres composants" : "Non testable directement : déduit des écrans bleus");
+        if (c.Live) { c.Next = max == 0 ? c.Next : "Refaites ce test pour voir si l'erreur revient."; return; }
         if (c.Since is { } since && since == c.Reset) c.Passed.Add($"Réinitialisation du {since:dd/MM/yyyy à HH:mm} : les signes et les tests antérieurs sont archivés, consultables dans l'historique");
         else if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
 
