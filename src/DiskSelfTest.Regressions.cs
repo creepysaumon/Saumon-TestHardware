@@ -136,6 +136,30 @@ public static partial class DiskSelfTest
         long Budget(params string[] more) { using var ctx = new WorkerContext([@"path=D:\", .. more], Stream.Null); return DiskArgs.Parse(ctx).Budget; }
     }
 
+    /// Diagnostic du SSD : limites de température du disque lui-même, contrôleur commun à plusieurs espaces de noms.
+    static void Ssd(Action<string, bool> C)
+    {
+        var page = new byte[48 + 4096];
+        page[8 + 16] = 40; page[8 + 21] = 0x10;
+        (page[48 + 266], page[48 + 267]) = (0x63, 0x01); // 355 K : 82 °C
+        (page[48 + 268], page[48 + 269]) = (0x66, 0x01); // 358 K : 85 °C
+        C("limites de température lues dans l'identité du contrôleur ; réponse tronquée ou nulle, limites inconnues",
+            Native.ParseNvmeLimits(page, page.Length) == (82, 85) && Native.ParseNvmeLimits(page, 200) == (null, null) && Native.ParseNvmeLimits(new byte[page.Length], page.Length) == (null, null));
+        Native.NvmeHealth T(int t, int? warn, int? crit, byte critical = 0) => new(critical, t, 100, 10, 3, 0, 0, 100) { WarnTempC = warn, CritTempC = crit };
+        C("température : jugée avec les limites du disque, repère de 75 °C seulement à défaut",
+            DiskText.Heat(T(78, 82, 85)) == null && DiskText.Heat(T(83, 82, 85))?.Weight == 2 && DiskText.Heat(T(86, 82, 85))?.Weight == 3 && DiskText.Heat(T(70, 65, null))?.Weight == 2
+            && DiskText.Heat(T(76, null, null))?.Text.Contains("n'annonce pas") == true && DiskText.Heat(T(74, null, null)) == null);
+
+        List<DevNode> nodes = [new(@"PCI\VEN_144D&DEV_A80A\1", null, "SCSIAdapter", "Contrôleur NVMe"), new(@"SCSI\DISK\A", @"PCI\VEN_144D&DEV_A80A\1", "DiskDrive", "A"), new(@"SCSI\DISK\B", @"PCI\VEN_144D&DEV_A80A\1", "DiskDrive", "B")];
+        DiskInfo N(int n, string letter, string pnp, int bus = 17) => new(n, "SSD " + letter, "", 1L << 40, letter, letter + @":\", 0, 0, T(40, 82, 85, 0x04), "S" + letter) { Bus = bus, Media = "SSD", Pnp = pnp };
+        List<DiskInfo> pair = [N(0, "C", @"SCSI\DISK\A"), N(1, "D", @"SCSI\DISK\B")];
+        var d = Diagnosis.Build(new SystemInfo { Disks = pair, Devices = nodes }, new(), [], null, DateTime.Now);
+        ComponentReport Of(string k) => d.Components.Single(c => c.Key == k);
+        C("deux espaces de noms d'un même contrôleur : une seule alerte critique, l'autre volume prévenu sans panne inventée",
+            Of("disk:SC").Evidence.Count(e => e.Weight >= 5) == 1 && Of("disk:SD").Evidence.All(e => e.Weight <= 1) && Of("disk:SD").Evidence.Any(e => e.Text.Contains("aussi concernées")));
+        C("deux disques derrière un contrôleur RAID ou SATA : jamais confondus", Topology.SharedControllers(nodes, [N(0, "C", @"SCSI\DISK\A", 8), N(1, "D", @"SCSI\DISK\B", 8)]).Count == 0);
+    }
+
     static bool Rejected(params string[] args)
     {
         try { using var ctx = new WorkerContext(args, Stream.Null); DiskArgs.Parse(ctx); return false; }

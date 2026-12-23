@@ -101,6 +101,7 @@ public static partial class DiskSelfTest
         Protocol(C);
         Regressions(C);
         Safety(C);
+        Ssd(C);
     }
 
     static void Integrity(Action<string, bool> C)

@@ -82,6 +82,18 @@ public static class Topology
             : $"Liaison entre {a.Name} et {Label(byId, b)} non identifiée" + (common != null ? $" (ancêtre commun lointain : {common.Name}, ce qui ne prouve aucune dépendance)" : "");
     }
 
+    /// Disques NVMe directs servis par le même contrôleur (plusieurs espaces de noms d'un seul SSD) : clé de chaque disque suivant → titre du premier.
+    /// Un contrôleur RAID ou SATA, qui dessert des disques distincts, n'est pas concerné.
+    public static Dictionary<string, string> SharedControllers(IReadOnlyList<DevNode> nodes, IEnumerable<DiskInfo> disks)
+    {
+        var byId = nodes.GroupBy(n => n.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, string>();
+        foreach (var g in disks.Where(d => d.Bus == 17 && d.Pnp != "").Select(d => (Disk: d, Controller: byId.GetValueOrDefault(d.Pnp) is { } n ? Chain(byId, n).FirstOrDefault(a => a.Class is "SCSIAdapter" or "HDC")?.Id : null))
+                     .Where(x => x.Controller != null).GroupBy(x => x.Controller, StringComparer.OrdinalIgnoreCase))
+            foreach (var x in g.OrderBy(x => x.Disk.Number).Skip(1)) map[x.Disk.Key] = g.MinBy(y => y.Disk.Number).Disk.Title;
+        return map;
+    }
+
     /// Erreur PCI Express désignant un périphérique (VEN:DEV) : candidats derrière le même port. Aucune propagation aux autres appareils.
     public static List<string> Candidates(IReadOnlyList<DevNode> nodes, string ven, string dev)
     {

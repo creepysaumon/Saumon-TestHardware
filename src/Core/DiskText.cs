@@ -23,7 +23,8 @@ public static class DiskText
     {
         var w = n.Warnings.ToList();
         yield return w.Count == 0 ? "Aucun avertissement critique déclaré par le disque." : $"Avertissement critique déclaré par le disque : {string.Join(", ", w)}.";
-        yield return n.TemperatureC is { } t ? $"Température composite : {t} °C." : "Température : inconnue (non fournie par le disque).";
+        yield return n.TemperatureC is { } t ? $"Température composite : {t} °C{Limits(n)}." : "Température : inconnue (non fournie par le disque).";
+        if (n.WarningTempMinutes is > 0 and var wm) yield return $"Temps passé au-dessus de la limite d'avertissement depuis la mise en service : {wm} min" + (n.CriticalTempMinutes is > 0 and var cm ? $", dont {cm} min au-dessus de la limite critique." : ".");
         if (n.SparePct is { } sp) yield return $"Réserve de secours : {sp} %" + (n.SpareThreshold is { } th ? $" (seuil d'alerte {th} %)." : ".");
         if (!hdd && n.UsedPct is { } u) yield return $"Endurance consommée : {u} %" + (u >= 100 ? " : durée prévue dépassée, attention particulière, ce n'est pas une preuve de panne immédiate." : ".");
         yield return n.MediaErrors is { } m ? $"Erreurs d'intégrité enregistrées depuis la mise en service : {N(m)}." : "Erreurs d'intégrité : compteur non reçu, inconnu.";
@@ -32,6 +33,15 @@ public static class DiskText
         if (n.BytesWritten is { } bw) yield return $"Données écrites par l'ordinateur depuis la mise en service : environ {Tb(bw)} (unités de 512 000 octets, arrondies par le disque).";
         if (n.Returned < 512) yield return $"Réponse du disque incomplète ({n.Returned} octets sur 512) : les champs manquants sont inconnus.";
     }
+
+    static string Limits(Native.NvmeHealth n) => n.WarnTempC == null && n.CritTempC == null ? " (limites non fournies par le disque)"
+        : $" (limites annoncées par le disque : {(n.WarnTempC is { } w ? $"avertissement {w} °C" : "avertissement inconnu")}, {(n.CritTempC is { } c ? $"critique {c} °C" : "critique inconnue")})";
+
+    /// Température jugée d'abord avec les limites annoncées par le disque ; à défaut seulement, repère prudent de 75 °C. Null : rien à signaler.
+    public static (int Weight, string Text)? Heat(Native.NvmeHealth n) => n.TemperatureC is not { } t ? null
+        : n.CritTempC is { } c && t >= c ? (3, $"Température de {t} °C, au-dessus de la limite critique annoncée par ce disque ({c} °C) : laissez-le refroidir, vérifiez l'aération et le radiateur")
+        : n.WarnTempC is { } w ? (t >= w ? (2, $"Température de {t} °C, au-dessus de la limite d'avertissement annoncée par ce disque ({w} °C) : il ralentit pour se protéger, vérifiez l'aération") : null)
+        : n.CritTempC == null && t >= 75 ? (2, $"Température élevée ({t} °C) ; ce disque n'annonce pas ses propres limites") : null;
 
     public static IEnumerable<string> State(DiskInfo d, Native.NvmeHealth? now)
     {
@@ -68,7 +78,7 @@ public static class DiskText
         if (s.CpuSeconds > 0) yield return $"Calcul et comparaison par le processeur, mesurés à part : {s.CpuSeconds:0.#} s pour {DiskSummary.Size(s.CpuBytes)}. Ce temps n'entre pas dans les débits du disque.";
         if (s.Stalls > 0) yield return $"{s.Stalls} accès de plus de 3 s : retard notable, qui ne prouve aucune corruption.";
         if (s.ShortReads > 0) yield return $"{s.ShortReads} lecture(s) courte(s) : partie non vérifiée, signalée à part.";
-        if (s.MaxTempC is { } t) yield return $"Température maximale relevée pendant l'essai : {t} °C.";
+        if (s.MaxTempC is { } t) yield return $"Température maximale relevée pendant l'essai : {t} °C{Limits(s.After ?? s.Before ?? new(0, t, null, null, null, null, null, null))}.";
         if (s.Before is { } b && s.After is { } a)
         {
             if (Delta("Erreurs d'intégrité du disque", b.MediaErrors, a.MediaErrors) is { } me) yield return me;

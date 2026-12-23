@@ -206,7 +206,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         var volume = Native.DiskOfVolume(disk.TestPath[0]);
         if (DiskSafety.Moved(disk, volume, Native.DiskOfPhysical(disk.Number)) is { } moved) return (moved, null, "");
         var now = DiskSafety.Health(disk);
-        var last = history.LastOrDefault(r => r.Key == disk.Key && r.Disk?.After != null)?.Disk?.After ?? disk.Nvme;
+        // Sans numéro de série, un ancien relevé peut venir d'un autre disque : seule la lecture faite à l'ouverture est comparable.
+        var last = (disk.Serial == "" ? null : history.LastOrDefault(r => r.Key == disk.Key && r.Disk?.After != null)?.Disk?.After) ?? disk.Nvme;
         return (DiskSafety.WriteBlock(disk, now ?? disk.Nvme, last) ?? (dataSafe ? null : DiskSafety.HistoryBlock(history, disk.Key, Since(disk.Key))), now, DiskSafety.Tag(volume!));
     }
 

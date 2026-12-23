@@ -256,6 +256,7 @@ public sealed class Diagnosis
             else
                 cpu.Evidence.Add(new(live ? 0 : 1, $"Modèle touché par le défaut de tension des Intel 13e/14e génération. Le correctif est actif (microcode 0x{sys.Microcode:X}), mais il ne répare pas un processeur déjà abîmé", cpu.Repaired ?? DateTime.MinValue));
         }
+        var owner = Topology.SharedControllers(sys.Devices, sys.Disks);
         foreach (var disk in sys.Disks)
         {
             var c = Get(disk.Key)!;
@@ -275,6 +276,14 @@ public sealed class Diagnosis
             if (disk.Nvme is not { } n)
             {
                 if (baseline?.MediaErrors > 0) c.Evidence.Add(new(0, $"{baseline.MediaErrors} erreur(s) d'intégrité relevée(s) à {mark} ; compteur illisible actuellement : évolution inconnue"));
+                continue;
+            }
+            // Deux espaces de noms d'un même contrôleur NVMe rendent le même journal global : une seule alerte, rappelée sur l'autre disque.
+            if (owner.TryGetValue(disk.Key, out var main))
+            {
+                bool danger = n.CriticalWarning != 0 || n.MediaErrors > 0 || n.SparePct < n.SpareThreshold;
+                c.Evidence.Add(danger ? new(1, $"Même contrôleur NVMe que « {main} », où son alerte globale est comptée une seule fois. Les données de ce volume sont aussi concernées. {DiskText.DataFirst}") { Solidity = "État déclaré par le disque" }
+                    : new(0, $"Même contrôleur NVMe que « {main} » : santé commune, affichée une seule fois"));
                 continue;
             }
             // Alerte active : visible quelle que soit la réinitialisation.
@@ -304,7 +313,7 @@ public sealed class Diagnosis
             }
             if (n.SparePct < n.SpareThreshold) c.Evidence.Add(new(5, $"Réserve de secours épuisée ({n.SparePct} %)"));
             if (n.UsedPct >= 100) c.Evidence.Add(new(2, $"Endurance consommée au-delà de la durée prévue ({n.UsedPct} %) : à surveiller, ce n'est pas une preuve de panne") { Solidity = "État déclaré par le disque" });
-            if (n.TemperatureC >= 75) c.Evidence.Add(new(2, $"Température élevée ({n.TemperatureC} °C)"));
+            if (DiskText.Heat(n) is { } heat) c.Evidence.Add(new(heat.Weight, heat.Text) { Solidity = "État déclaré par le disque" });
         }
 
         // Erreur PCI Express désignant un périphérique : candidats derrière le même port, d'après l'arbre des périphériques. Aucune propagation.
