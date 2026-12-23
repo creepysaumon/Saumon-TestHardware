@@ -15,25 +15,20 @@ public sealed partial class TestRunner
     {
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
-        var nodes = Topology.Read();
+        var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
         string? diskWhy = test.BoardDiskWhy == "" ? null : test.BoardDiskWhy, diskArgs = null;
         long granted = 0;
-        Native.NvmeHealth? before = null;
         if (disk != null)
         {
-            (var why, before, string tag) = Clearance(disk, history, test.DataSafe);
+            // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
+            (var why, _, var ok) = Clearance(disk, test, history);
+            if (why == null) (granted, why) = Grant(disk, test);
             if (why != null) diskWhy = why;
-            else
-            {
-                // Parcours seul : au plus 2 Gio préparés ; budget partagé avec le test SSD du même support, jamais un second budget.
-                granted = Budget.Reserve(disk.Key, Wanted(Budget, test, _next));
-                if (granted < DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); diskWhy = "budget d'écriture de la campagne épuisé pour ce support"; }
-                else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, tag);
-            }
+            else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume);
         }
         var phases = BoardPlan.Build(test.Seconds, test.BoardGpu == null ? test.BoardGpuWhy : null, diskArgs == null ? diskWhy ?? "SSD non exercé" : null);
-        var launcher = new ProcessLauncher(m => Message?.Invoke(test, m));
+        var launcher = Host.BoardLauncher(m => Message?.Invoke(test, m));
         var watchClock = Stopwatch.StartNew();
         var devices = new BoardWatch(nodes);
         double nextCheck = 10;
@@ -41,42 +36,41 @@ public sealed partial class TestRunner
         {
             if (watchClock.Elapsed.TotalSeconds < nextCheck) return null;
             nextCheck = watchClock.Elapsed.TotalSeconds + 10;
-            devices.See(Topology.Read(), false);
+            devices.See(Host.Devices(), false);
             // Incident matériel noté par Windows pendant l'essai : arrêt, sans attendre la fin. Une erreur corrigée isolée est seulement relevée.
-            if (EventHistory.Read(res.Start, disks).Events.FirstOrDefault(e => e.Weight >= 2 && e.Time >= res.Start) is { } seen) return $"Windows signale un incident matériel ({seen.Text})";
+            if (Host.Events(res.Start, disks).Events.FirstOrDefault(e => e.Weight >= 2 && e.Time >= res.Start) is { } seen) return $"Windows signale un incident matériel ({seen.Text})";
             if (disk == null || diskArgs == null) return null;
-            if (!Directory.Exists(disk.TestPath)) return "le support de stockage a disparu";
-            return DiskSafety.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
+            if (!Host.Present(disk.TestPath)) return "le support de stockage a disparu";
+            return Host.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
         }
-        var campaign = new BoardCampaign(launcher, new RealClock(stop))
+        var campaign = new BoardCampaign(launcher, Host.BoardClock(stop))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
             Entering = phase => { running.Step = phase; Store.SaveRunning(running); },
             Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Store.SaveRunning(running); },
-            Loaded = _ => devices.See(Topology.Read(), true),
+            Loaded = _ => devices.See(Host.Devices(), true),
         };
         var sum = campaign.Run(phases, test.Profile ?? "");
-        devices.See(Topology.Read(), false);
-        sum.Topology = [SystemInfo.BoardLine(), .. Topology.Describe(nodes, disks)];
+        devices.See(Host.Devices(), false);
+        sum.Topology = [Host.BoardLine(), .. Topology.Describe(nodes, disks)];
         sum.Links = devices.Links();
         sum.Lost = devices.Lost();
         if (disk != null && diskArgs != null)
         {
             // Une écriture d'issue inconnue reste décomptée.
-            Budget.Settle(disk.Key, granted, launcher.DiskDone?.Submitted);
+            Budget.Settle(disk.Key, granted, Sent(launcher.DiskDone, launcher.DiskFinals, false, disk.TestPath));
             BoardDiskCheck(sum, launcher.DiskDone, disk.TestPath);
         }
         res.Board = sum;
         res.Seconds = (DateTime.Now - res.Start).TotalSeconds;
         res.LastStep = running.Step;
-        Thread.Sleep(500);
-        BoardConclude(res, campaign.Errors, disk?.Key, EventHistory.Read(res.Start, disks), DateTime.Now);
+        Thread.Sleep(Host.JournalDelayMs);
+        BoardConclude(res, campaign.Errors, disk?.Key, Host.Events(res.Start, disks), DateTime.Now);
         return res;
     }
 
-    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "") =>
-        FormattableString.Invariant($"path={root} sizegb={bytes / (double)(1L << 30):0.###} maxgb={bytes / (double)(1L << 30):0.###} mode=serve")
-        + (folder != "" ? $" \"folder={folder}\"" : "") + (support != "" ? $" support={support}" : "");
+    public static string BoardDiskArgs(string root, long bytes, string folder = "", string support = "", string volume = "") =>
+        $"path={root} sizegb={DiskProfile.Gb(bytes)} maxgb={DiskProfile.Gb(bytes)} mode=serve" + DiskProfile.Where(folder, support, volume);
 
     /// Bilan final du processus du SSD : sans lui, ou sans relecture complète des données préparées, le chemin du SSD reste partiel.
     public static void BoardDiskCheck(BoardSummary b, DiskSummary? d, string root)
@@ -138,7 +132,7 @@ public sealed partial class TestRunner
     }
 
     /// Horloge réelle : arrêt demandé par l'utilisateur, attente par pas.
-    sealed class RealClock(CancellationToken stop) : IBoardClock
+    internal sealed class RealClock(CancellationToken stop) : IBoardClock
     {
         readonly Stopwatch _sw = Stopwatch.StartNew();
         public double Now => _sw.Elapsed.TotalSeconds;
@@ -152,18 +146,14 @@ public sealed partial class TestRunner
     }
 
     /// Vrais processus de test, lancés avec les mêmes arguments que la ligne de commande. Leur entrée standard reste ouverte : si l'application disparaît, ils s'arrêtent.
-    sealed class ProcessLauncher(Action<Msg> forward) : IBoardLauncher
+    internal sealed class ProcessLauncher(RunnerHost host, Action<Msg> forward) : IBoardLauncher
     {
         public DiskSummary? DiskDone { get; private set; }
+        public int DiskFinals { get; private set; }
         public IBoardWorker Start(string kind, string args, int seconds)
         {
-            var psi = new ProcessStartInfo(Environment.ProcessPath!)
-            {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8,
-            };
-            foreach (var a in (string[])["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)]) psi.ArgumentList.Add(a);
-            var w = new ProcessWorker(kind, Process.Start(psi)!, forward, d => DiskDone = d);
-            return w;
+            var p = Launch(host, ["--worker", kind, $"seconds={seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)]);
+            return new ProcessWorker(kind, p, forward, d => { DiskDone = d; DiskFinals++; });
         }
     }
 

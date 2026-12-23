@@ -14,6 +14,7 @@ public static class Program
     public static int Main(string[] args)
     {
         if (args.Length >= 2 && args[0] == "--worker") return WorkerHost.Run(args[1], args[2..]);
+        if (args.Length >= 3 && args[0] == "--faux-worker") return FakeWorker.Run(args[1], args[2], args[3..]); // recette seulement : aucun matériel
         if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
         if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
         if (args.Length >= 2 && args[0] == "--demo") return DemoReports.Write(args[1]);
@@ -36,7 +37,7 @@ public static class Program
             Sans argument : ouvre l'interface.
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|carte-mere|cpu|gpu]
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 

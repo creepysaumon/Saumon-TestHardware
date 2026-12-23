@@ -122,14 +122,23 @@ Une consultation de l'état n'est jamais présentée comme un test d'intégrité
 | Long | 60 min | 24 Gio (relectures en plus, le fichier n'est pas réécrit) |
 
 Le plafond est une limite, jamais un objectif. Le test SSD et le parcours carte mère sur un même support partagent un seul budget.
-Une écriture dont l'issue est inconnue reste décomptée.
+Une écriture dont l'issue est inconnue reste décomptée. Supprimer le fichier d'essai ne rend rien au budget.
+
+**Votre accord**
+
+- Une question par disque annonce l'emplacement, la durée et le nombre maximum d'octets écrits, préparation du parcours carte mère comprise. « Non » est la réponse par défaut ; « Annuler » abandonne toute la campagne.
+- Ce nombre est calculé une seule fois : la plus petite valeur entre le plafond du profil et la moitié de l'espace libre au-delà de la réserve. C'est lui qui est appliqué. Si de la place se libère ensuite, il ne remonte pas ; s'il en manque, l'essai est réduit ou refusé.
+- Exemple avec 9 Gio libres, 5 Gio de réserve et un profil Standard : 2 Gio au plus en tout, soit 1,5 Gio pour le test SSD et 512 Mio pour le parcours carte mère.
+- « Non » ferme l'écriture sur ce disque pour toute la campagne. Le parcours carte mère continue alors sans lui.
+- Espace illisible, volume non identifiable ou moins de 256 Mio possibles : aucune écriture n'est proposée, et la raison est donnée.
+- Une donnée fausse déjà relevée sur ce disque demande en plus de confirmer vos sauvegardes. Refaire un motif demande son propre accord, limité à 256 Mio.
 
 **Garde-fous**
 
 - Aucune écriture brute sur un disque, un volume ou un secteur ; rien sur les partitions, le micrologiciel, le TRIM, le chiffrement ou le système de fichiers ; aucune réparation automatique.
 - Fichier au nom aléatoire, créé en exclusivité dans un dossier dédié, ouvert sans partage et supprimé à la fermeture. Le volume est vérifié avant l'ouverture et sur le fichier ouvert ; une redirection ou un changement de lettre arrête l'essai.
 - Espace libre : 5 Gio gardés (15 Gio sur le disque de Windows), le fichier ne prend pas plus de la moitié du reste, et l'espace est recontrôlé pendant l'écriture.
-- Avant chaque écriture, l'application vérifie que la lettre désigne toujours le disque choisi. Un seul essai à la fois par disque.
+- Avant chaque écriture, l'application vérifie que la lettre désigne toujours le disque et le volume que vous avez autorisés. Un seul essai à la fois par disque.
 - Dossier refusé par Windows : des boutons proposent le dossier temporaire ou un autre dossier du **même** disque. Jamais de bascule vers un autre disque, jamais de demande de droits.
 - Écritures refusées si le disque signale une alerte critique, passe en lecture seule, disparaît ou montre de nouvelles erreurs d'intégrité. Une information de santé absente est « inconnue », jamais « saine ».
 - Après un plantage, seul un fichier dont l'appartenance à une session terminée est prouvée (volume, identité du fichier, processus) est supprimé. Un fichier sentinelle, un dossier existant, un lien redirigé ou le fichier d'une autre instance restent en place. Aucun lecteur n'est parcouru.
@@ -293,7 +302,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.

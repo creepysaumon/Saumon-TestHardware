@@ -45,8 +45,14 @@ public partial class MainWindow : Window
     TestDef? _current;
     readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(2) };
 
-    public MainWindow()
+    readonly RunnerHost _host;
+    readonly Func<Ask, Answer> _ask;
+
+    /// host et ask : remplacés par la recette, qui conduit la vraie fenêtre sans matériel, sans moteur et sans boîte de dialogue.
+    public MainWindow(RunnerHost? host = null, Func<Ask, Answer>? ask = null)
     {
+        _host = host ?? RunnerHost.Real;
+        _ask = ask ?? ShowAsk;
         InitializeComponent();
         Logo.Source = System.Windows.Media.Imaging.BitmapDecoder.Create(new Uri("pack://application:,,,/saumon.ico"),
             System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames.MaxBy(f => f.PixelWidth);
@@ -71,10 +77,10 @@ public partial class MainWindow : Window
                 ? $"L'application s'est arrêtée pendant le test « {crash.Name} » lancé le {crash.Start:dd/MM à HH:mm}, à l'étape « {crash.LastStep} ». Windows n'a pas redémarré. La trace est gardée dans l'historique ; elle ne désigne aucun composant."
                 : $"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». Refaites le même test pour voir si l'arrêt se reproduit.") + string.Concat(crash.Notes.Select(n => " " + n)));
         }
-        var inventory = TestRunner.InventoryAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
+        var inventory = _host.CardsAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
         DiskSession.CleanReport? clean = null;
-        _sys = await Task.Run(() => { clean = DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
+        _sys = await Task.Run(() => { clean = _host.CleanLeftovers(); return _host.ReadSystem(); });
         if (clean?.Kept.Where(k => !k.Contains("session encore en cours")).ToList() is { Count: > 0 } kept)
             ShowBanner($"Fichier(s) d'essai disque laissé(s) en place par prudence : {string.Join(" ; ", kept.Take(3))}. Ils ne sont supprimés que si leur appartenance à une session terminée est prouvée.");
         (_sys.GpuCards, _sys.GpuNote) = await inventory;
@@ -256,7 +262,7 @@ public partial class MainWindow : Window
         // Lecture du journal hors du fil de l'interface. Une analyse plus récente a pu être lancée entre-temps : la plus ancienne est écartée.
         var (diag, live) = await Task.Run(() =>
         {
-            var history = EventHistory.Read(DateTime.Now.AddDays(-HistoryDays), sys.Disks, programs: true);
+            var history = _host.History(DateTime.Now.AddDays(-HistoryDays), sys.Disks);
             return (Diagnosis.Build(sys, history, results, repairs, null, period), Diagnosis.Now(sys, history, results, session));
         });
         if (!_guard.IsCurrent(generation)) return;
@@ -484,13 +490,14 @@ public partial class MainWindow : Window
             var replay = new Button { Content = "Refaire ce motif (fichier neuf, 30 s)", Margin = new Thickness(0, 6, 8, 4), HorizontalAlignment = HorizontalAlignment.Left };
             replay.Click += async (_, _) =>
             {
-                if (!_guard.Idle || !disk.Testable || MessageBox.Show(this, $"Refaire ce motif sur un fichier temporaire neuf de 256 Mio sur {disk.TestPath} ?\n\n{DiskText.Fault(f)}\n\n"
-                    + "Au plus 256 Mio écrits par l'application, pendant 30 s environ. Vos fichiers ne sont ni lus ni modifiés. L'écart d'origine reste dans l'historique et ce rejeu ne donne aucune durée acquise.",
-                    "Refaire ce motif", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+                if (!_guard.Idle) return;
+                var (consent, why) = WriteApproval.DecideReplay(f, disk, _diskFolders.GetValueOrDefault(disk.Key, ""), _results, SinceFor(disk.Key), _host, _ask);
+                if (why != null) ShowBanner($"Rejeu refusé : {why}. Rien n'a été écrit.");
+                if (consent == null) return;
                 _guard.Replay = true;
                 replay.IsEnabled = false;
                 replay.Content = "Rejeu en cours…";
-                try { ShowBanner(await TestRunner.ReplayAsync(f, disk, _diskFolders.GetValueOrDefault(disk.Key, ""))); }
+                try { ShowBanner(await TestRunner.ReplayAsync(f, disk, consent, _host)); }
                 catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
                 finally { _guard.Replay = false; replay.IsEnabled = true; replay.Content = "Refaire ce motif (fichier neuf, 30 s)"; UpdateTotal(); }
             };
@@ -685,29 +692,25 @@ public partial class MainWindow : Window
     /// Dernière réparation déclarée : les essais plus anciens ne bloquent plus. Une simple réinitialisation des alertes ne lève pas un risque pour les données.
     DateTime? SinceFor(string key) => _repairs.TryGetValue(key, out var r) ? r : null;
 
+    /// Questions avant une campagne ou un rejeu. Pour une écriture, « Non » est la réponse par défaut ; fermer la question ou « Annuler » abandonne tout.
+    Answer ShowAsk(Ask a)
+    {
+        bool start = a.Kind == AskKind.Start;
+        return MessageBox.Show(this, a.Text + (a.Kind is AskKind.Write or AskKind.Backup ? "\n\nNon : les tests continuent sans écrire sur ce disque. Annuler : aucun test n'est lancé." : ""), a.Title,
+            start ? MessageBoxButton.OKCancel : a.Kind == AskKind.Replay ? MessageBoxButton.YesNo : MessageBoxButton.YesNoCancel,
+            a.Kind is AskKind.Start or AskKind.Backup ? MessageBoxImage.Warning : MessageBoxImage.Question, start ? MessageBoxResult.OK : MessageBoxResult.No) switch
+        {
+            MessageBoxResult.Yes or MessageBoxResult.OK => Answer.Yes,
+            MessageBoxResult.No => Answer.No,
+            _ => Answer.Cancel,
+        };
+    }
+
     async Task RunTests(List<TestDef> tests)
     {
         if (tests.Count == 0 || !_guard.Idle) return;
-        if (tests.Any(t => t.Workers.Length > 0 || t.Id == "board" && t.Seconds > 10) && MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
-            "Avant de commencer", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        // Écriture de test : cible, durée, octets maximum et espace laissé, rappelés et acceptés support par support, préparation du parcours carte mère comprise.
-        foreach (var d in _sys!.Disks)
-        {
-            int ssd = tests.FindIndex(t => t.Key == d.Key && t.Workers is [("disk", _)]), board = tests.FindIndex(t => t.Id == "board" && t.Seconds > 10 && t.BoardDisk == d.Key);
-            if (ssd < 0 && board < 0) continue;
-            long free;
-            try { free = new DriveInfo(d.TestPath).AvailableFreeSpace; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { free = 0; }
-            string what = ssd >= 0 ? DiskSafety.Announce(d, DiskProfile.For(tests[ssd].Seconds).Cap, Diagnosis.Duration(tests[ssd].Seconds), free, tests[ssd].Folder)
-                + (board >= 0 ? " Le parcours carte mère préparera lui aussi un fichier temporaire sur ce disque : ses écritures sont comprises dans cette limite." : "")
-                : DiskSafety.Announce(d, DiskProfile.BoardCap, "préparation du parcours carte mère", free, tests[board].Folder);
-            bool ok = MessageBox.Show(this, what + "\n\nAutoriser ces écritures de test ?", "Écritures de test sur un disque", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
-            if (ok && DiskSafety.HistoryBlock(_results, d.Key, SinceFor(d.Key)) is { } bad)
-                ok = MessageBox.Show(this, $"Attention, {bad}.\n\nVos fichiers importants de ce disque sont-ils sauvegardés ailleurs ?", "Vos données d'abord", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
-            if (board >= 0) tests[board] = ok ? tests[board] with { DataSafe = true } : tests[board] with { BoardDisk = null, BoardDiskWhy = "vous n'avez pas autorisé l'écriture d'un fichier temporaire" };
-            if (ssd >= 0 && ok) tests[ssd] = tests[ssd] with { DataSafe = true };
-            else if (ssd >= 0) tests.RemoveAt(ssd);
-        }
-        if (tests.Count == 0) return;
+        // Cible, durée, octets maximum et espace laissé, rappelés et acceptés support par support, préparation du parcours carte mère comprise.
+        if (WriteApproval.Decide(tests, _sys!.Disks, _results, SinceFor, _host, _ask) is not { } plan) return;
 
         _stop = new CancellationTokenSource();
         _badCores.Clear();
@@ -716,18 +719,18 @@ public partial class MainWindow : Window
         _guard.Campaign = true;
         _session = _session.ForCampaign(DateTime.UtcNow, _results, _sys!.Disks);
         SetRunning(true);
-        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor };
+        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host };
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusText(r.Status).ToLowerInvariant()}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
         string? halted = null;
         runner.Halted += why => { halted = why; Dispatcher.BeginInvoke(() => AddLog(why)); };
         var token = _stop.Token;
         var results = _results;
-        _run = Task.Run(() => runner.RunAsync(tests, results, token));
+        _run = Task.Run(() => runner.RunAsync(plan, results, token));
         try { await _run; }
         finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; }
         if (_closeWhenDone) { Close(); return; }
-        await Task.Run(_sys.RefreshHealth);
+        await Task.Run(() => _sys.RefreshHealth(_host.Health));
         await Diagnose();
         SetRunning(false);
         if (halted != null) ShowBanner(halted);

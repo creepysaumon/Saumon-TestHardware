@@ -24,7 +24,13 @@ public interface IBoardWorker
     void Kill();
 }
 
-public interface IBoardLauncher { IBoardWorker Start(string kind, string args, int seconds); }
+public interface IBoardLauncher
+{
+    IBoardWorker Start(string kind, string args, int seconds);
+    /// Bilan final du processus disque, et nombre de bilans reçus : un seul est recevable.
+    DiskSummary? DiskDone => null;
+    int DiskFinals => 0;
+}
 
 public interface IBoardClock
 {

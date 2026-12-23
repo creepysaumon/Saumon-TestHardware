@@ -22,8 +22,6 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
     public string BoardGpuWhy { get; init; } = "";
     /// Dossier accessible choisi par l'utilisateur sur le même disque, quand la racine est refusée ; vide : racine du volume.
     public string Folder { get; init; } = "";
-    /// L'utilisateur a confirmé que ses fichiers sont sauvegardés, après une donnée fausse relevée par un essai précédent.
-    public bool DataSafe { get; init; }
 
     /// Durées proposées pour la carte graphique, en plus de « Selon le profil » (1, 8 ou 30 min selon la profondeur choisie).
     public static readonly int[] GpuDurations = [60, 480, 1800, 3600];
@@ -86,6 +84,8 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
 
 public sealed partial class TestRunner(List<DiskInfo> disks)
 {
+    /// Accès au système ; la recette le remplace par des supports, des journaux et des processus simulés.
+    public RunnerHost Host { get; init; } = RunnerHost.Real;
     /// Appelés depuis des fils d'arrière-plan.
     public event Action<TestDef, Msg>? Message;
     public event Action<TestResult>? Finished;
@@ -101,11 +101,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Dernière réparation déclarée pour un composant : les essais plus anciens ne bloquent plus rien.
     public Func<string, DateTime?> Since { get; init; } = _ => null;
 
-    /// Plafonds d'écriture fixés avant le premier test, dans l'ordre : profil du test SSD, sinon 2 Gio pour le parcours carte mère seul.
-    public static void SetCaps(WriteBudget b, IReadOnlyList<TestDef> tests)
+    /// Plafonds fixés avant le premier test : la limite acceptée par l'utilisateur, et jamais plus que celle du profil (2 Gio pour le parcours carte mère seul).
+    /// Sans autorisation, pas de plafond : aucun octet ne peut être réservé.
+    public static void SetCaps(WriteBudget b, IReadOnlyList<TestDef> tests, IReadOnlyDictionary<string, WriteConsent> consents)
     {
-        foreach (var t in tests) if (t.Workers is [("disk", _)]) b.Cap(t.Key, DiskProfile.For(t.Seconds).Cap);
-        foreach (var t in tests) if (t.Id == "board" && t.Seconds > 10 && t.BoardDisk is { } k) b.Cap(k, DiskProfile.BoardCap);
+        foreach (var t in tests) if (WriteApproval.IsSsd(t) && consents.GetValueOrDefault(t.Key) is { Ssd: true } c) b.Cap(t.Key, Math.Min(DiskProfile.For(t.Seconds).Cap, c.Cap));
+        foreach (var t in tests) if (WriteApproval.IsActiveBoard(t) && t.BoardDisk is { } k && consents.GetValueOrDefault(k) is { Board: true } c) b.Cap(k, Math.Min(DiskProfile.BoardCap, c.Cap));
     }
 
     /// Octets à demander pour un test : le test SSD ne prend jamais la part du parcours carte mère encore à faire sur le même support, et inversement.
@@ -114,16 +115,25 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         if (test.Id == "board")
         {
             long cap = b.CapOf(test.BoardDisk!);
-            return next.Any(t => t.Workers is [("disk", _)] && t.Key == test.BoardDisk) ? DiskProfile.BoardShare(cap) : Math.Min(DiskProfile.BoardCap, cap);
+            return next.Any(t => WriteApproval.IsSsd(t) && t.Key == test.BoardDisk) ? DiskProfile.BoardShare(cap) : Math.Min(DiskProfile.BoardCap, cap);
         }
         long left = b.Remaining(test.Key);
-        return next.Any(t => t.Id == "board" && t.Seconds > 10 && t.BoardDisk == test.Key) ? left - DiskProfile.BoardShare(b.CapOf(test.Key)) : left;
+        return next.Any(t => WriteApproval.IsActiveBoard(t) && t.BoardDisk == test.Key) ? left - DiskProfile.BoardShare(b.CapOf(test.Key)) : left;
     }
 
-    public async Task RunAsync(IReadOnlyList<TestDef> tests, List<TestResult> results, CancellationToken stop)
+    /// Octets réellement envoyés d'après un bilan recevable. Null : issue inconnue (bilan absent, répété, incohérent, processus planté), rien n'est rendu au budget.
+    public static long? Sent(DiskSummary? d, int finals, bool crashed, string root) =>
+        d == null || finals != 1 || crashed || !d.SubmittedKnown || d.Submitted < 0 || d.Problems(root, 0).Count > 0 ? null : d.Submitted;
+
+    /// Lance une campagne acceptée. Un plan ne sert qu'une fois : le relancer demande une nouvelle décision, donc un nouveau budget.
+    public async Task RunAsync(CampaignPlan plan, List<TestResult> results, CancellationToken stop)
     {
+        if (!plan.TryStart()) { Halted?.Invoke("Campagne non lancée : ces autorisations ont déjà servi. Relancez les tests pour en donner de nouvelles."); return; }
+        var tests = plan.Tests;
+        _plan = plan;
         _campaign = DateTime.Now;
-        SetCaps(Budget, tests);
+        Budget = new WriteBudget();
+        SetCaps(Budget, tests, plan.Consents);
         for (int i = 0; i < tests.Count; i++)
         {
             if (stop.IsCancellationRequested) break;
@@ -154,7 +164,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     }
 
     /// Budget d'écriture de la campagne, par support : partagé par le test SSD et le parcours carte mère.
-    public WriteBudget Budget { get; } = new();
+    public WriteBudget Budget { get; private set; } = new();
+    CampaignPlan? _plan;
 
     async Task<TestResult> RunOne(TestDef test, CancellationToken stop, List<TestResult> history)
     {
@@ -162,16 +173,15 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         if (test.Id == "board" && test.Seconds > 10) return await Task.Run(() => RunBoard(test, res, history, stop));
         if (test.Workers.Length == 0) return await Task.Run(() => Observe(test, res, history));
         // Disque : garde-fous et budget avant tout lancement ; relevés de santé avant et après, pris par l'application.
-        var disk = test.Workers is [("disk", _)] ? disks.FirstOrDefault(d => d.Key == test.Key) : null;
+        var disk = WriteApproval.IsSsd(test) ? disks.FirstOrDefault(d => d.Key == test.Key) : null;
         Native.NvmeHealth? before = null;
         long granted = 0;
         if (disk != null)
         {
-            (var why, before, string tag) = await Task.Run(() => Clearance(disk, history, test.DataSafe));
+            (var why, before, var ok) = await Task.Run(() => Clearance(disk, test, history));
+            if (why == null) (granted, why) = Grant(disk, test);
             if (why != null) return Blocked(res, test, why, before);
-            granted = Budget.Reserve(disk.Key, Wanted(Budget, test, _next));
-            if (granted < Saumon.Workers.DiskTest.MinBytes) { Budget.Settle(disk.Key, granted, 0); return Blocked(res, test, "budget d'écriture de la campagne épuisé pour ce support", before); }
-            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, tag))] };
+            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
         }
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
         Store.SaveRunning(running);
@@ -186,34 +196,57 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         res.LastStep = running.Step;
         if (disk != null)
         {
-            // Une écriture d'issue inconnue (pas de bilan) reste décomptée du budget.
-            Budget.Settle(disk.Key, granted, res.Disk?.Submitted);
-            var after = await Task.Run(() => DiskSafety.Health(disk));
+            // Une écriture d'issue inconnue reste décomptée du budget.
+            Budget.Settle(disk.Key, granted, Sent(res.Disk, _diskFinals, codes.Contains(Outcome.Crashed), disk.TestPath));
+            var after = await Task.Run(() => Host.Health(disk));
             if (res.Disk != null)
             {
                 res.Disk.Before = before; res.Disk.After = after; res.Disk.MaxTempC = await temps;
                 // Emplacement haché, seulement pour un disque identifié : il sert à comparer plusieurs disques ou plusieurs emplacements.
-                if (disk.Serial != "") res.Disk.Path = await Task.Run(() => Topology.PathTag(Topology.Read(), disk));
+                if (disk.Serial != "") res.Disk.Path = await Task.Run(() => Host.PathTag(disk)) ?? "";
             }
         }
 
         // Windows a-t-il relevé des erreurs matérielles pendant ce test ?
-        await Task.Delay(500, CancellationToken.None);
-        var seen = await Task.Run(() => EventHistory.Read(res.Start, disks));
+        await Task.Delay(Host.JournalDelayMs, CancellationToken.None);
+        var seen = await Task.Run(() => Host.Events(res.Start, disks));
         Conclude(test, res, codes, stop.IsCancellationRequested, seen, DateTime.Now);
         return res;
     }
 
-    /// Feu vert avant toute écriture sur un support, juste avant le lancement : même disque derrière la lettre, santé, historique. Why null : autorisé.
-    (string? Why, Native.NvmeHealth? Health, string Tag) Clearance(DiskInfo disk, List<TestResult> history, bool dataSafe)
+    /// Bilans finaux reçus du dernier processus disque : un seul est recevable.
+    int _diskFinals;
+
+    /// Feu vert juste avant toute réservation : autorisation de cette campagne, même disque et même volume derrière la lettre, santé, historique. Why null : autorisé.
+    (string? Why, Native.NvmeHealth? Health, WriteConsent? Consent) Clearance(DiskInfo disk, TestDef test, List<TestResult> history)
     {
-        if (!disk.Testable) return (disk.Untestable, null, "");
-        var volume = Native.DiskOfVolume(disk.TestPath[0]);
-        if (DiskSafety.Moved(disk, volume, Native.DiskOfPhysical(disk.Number)) is { } moved) return (moved, null, "");
-        var now = DiskSafety.Health(disk);
+        if (!disk.Testable) return (disk.Untestable, null, null);
+        if (_plan?.Consents.GetValueOrDefault(disk.Key) is not { } ok) return (_plan?.Refused.GetValueOrDefault(disk.Key) ?? "vous n'avez pas autorisé d'écriture sur ce disque pour cette campagne", null, null);
+        var volume = Host.DiskOfVolume(disk.TestPath);
+        if (DiskSafety.Moved(disk, volume, Host.DiskOfPhysical(disk.Number)) is { } moved) return (moved, null, null);
+        if (ok.Mismatch(_plan.Id, WriteApproval.IsActiveBoard(test), disk, test.Folder, DiskSafety.Tag(volume!), Host.VolumeTag(disk.TestPath)) is { } stale) return (stale, null, null);
+        if (test.Folder != "" && Host.CheckFolder(disk.TestPath, test.Folder) is { } folder) return (folder, null, null);
+        var now = Host.Health(disk);
         // Sans numéro de série, un ancien relevé peut venir d'un autre disque : seule la lecture faite à l'ouverture est comparable.
         var last = (disk.Serial == "" ? null : history.LastOrDefault(r => r.Key == disk.Key && r.Disk?.After != null)?.Disk?.After) ?? disk.Nvme;
-        return (DiskSafety.WriteBlock(disk, now ?? disk.Nvme, last) ?? (dataSafe ? null : DiskSafety.HistoryBlock(history, disk.Key, Since(disk.Key))), now, DiskSafety.Tag(volume!));
+        // Les sauvegardes confirmées couvrent les écarts connus à ce moment, pas ceux relevés depuis.
+        var since = Since(disk.Key);
+        if (ok.BackupConfirmed && (since == null || ok.At > since)) since = ok.At;
+        return (DiskSafety.WriteBlock(disk, now ?? disk.Nvme, last) ?? DiskSafety.HistoryBlock(history, disk.Key, since), now, ok);
+    }
+
+    /// Réserve les octets d'un essai : sa part du plafond accepté, réduite si l'espace libre a baissé depuis. Un espace qui a grandi ne change rien.
+    (long Granted, string? Why) Grant(DiskInfo disk, TestDef test)
+    {
+        const string spent = "budget d'écriture de la campagne épuisé pour ce support";
+        long wanted = Wanted(Budget, test, _next);
+        if (Math.Min(wanted, Budget.Remaining(disk.Key)) < DiskTest.MinBytes) return (0, spent);
+        var (room, why) = WriteApproval.Limit(wanted, Host.Free(disk.TestPath), Host.Reserve(disk.TestPath));
+        if (why != null) return (0, why);
+        long granted = Budget.Reserve(disk.Key, room);
+        if (granted >= DiskTest.MinBytes) return (granted, null);
+        Budget.Settle(disk.Key, granted, 0);
+        return (0, spent);
     }
 
     /// Écritures de test refusées : rien n'est lancé, la raison est gardée. Ce n'est ni un succès ni une panne.
@@ -233,15 +266,15 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         res.Credit = 0;
         if (disks.FirstOrDefault(d => d.Key == test.Key) is { } d)
         {
-            var now = DiskSafety.Health(d);
+            var now = Host.Health(d);
             res.Disk = new DiskSummary { Target = d.TestPath, Mode = "state", End = "consultation", Before = now, After = now, MaxTempC = now?.TemperatureC };
             res.Notes.Add("Consultation de l'état du support : aucune écriture, aucun fichier d'essai. Ce n'est pas un test d'intégrité des données.");
             res.Notes.AddRange(DiskText.State(d, now));
         }
         else if (test.Id == "board")
         {
-            var nodes = Topology.Read();
-            res.Board = new BoardSummary { Profile = "analyse passive", Topology = [SystemInfo.BoardLine(), .. Topology.Describe(nodes, disks)], Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité" };
+            var nodes = Host.Devices();
+            res.Board = new BoardSummary { Profile = "analyse passive", Topology = [Host.BoardLine(), .. Topology.Describe(nodes, disks)], Verdict = "Inventaire passif : aucun chemin exercé, rien n'est conclu sur leur stabilité" };
             res.Board.Paths.Add(new("Processeur, mémoire, carte graphique, SSD", "non exercés", "choisissez une durée pour les solliciter"));
             res.Board.Paths.Add(new("USB, réseau, audio", "observés passivement, non exercés"));
             if (nodes.Count == 0) res.Board.Limits.Add("arbre des périphériques illisible");
@@ -252,14 +285,14 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     }
 
     /// Température du disque toutes les 10 s pendant l'essai, si la source la donne ; null sinon.
-    static async Task<int?> DiskTemps(DiskInfo disk, CancellationToken stop)
+    async Task<int?> DiskTemps(DiskInfo disk, CancellationToken stop)
     {
         int? max = null;
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                if (DiskSafety.Health(disk)?.TemperatureC is { } t) max = Math.Max(max ?? t, t);
+                if (Host.Health(disk)?.TemperatureC is { } t) max = Math.Max(max ?? t, t);
                 await Task.Delay(10_000, stop);
             }
         }
@@ -396,7 +429,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
     async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunningTest running, CancellationToken stop)
     {
-        using var p = Launch(Arguments(test, kind, args), keepErrors: true);
+        using var p = Launch(Host, Arguments(test, kind, args), keepErrors: true);
         // Sortie d'erreur : seule trace d'un plantage du processus (les rapports d'erreur de Windows y sont désactivés). Les 4 derniers Kio sont gardés.
         var tail = new StringBuilder();
         var errTask = Task.Run(async () =>
@@ -461,6 +494,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         string crashLog; lock (tail) crashLog = tail.ToString();
 
         string gpuMode = args.Contains("mode=burn") ? "burn" : args.Contains("mode=link") ? "link" : "full";
+        if (kind == "disk") _diskFinals = dones;
         lock (res) return Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog, kind == "disk" ? DiskPath(args) : null);
     }
 
@@ -468,13 +502,15 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     public static List<string> Arguments(TestDef test, string kind, string args) =>
         ["--worker", kind, $"seconds={test.Seconds.ToString(CultureInfo.InvariantCulture)}", .. Split(args)];
 
-    static Process Launch(IEnumerable<string> args, bool keepErrors = false)
+    static Process Launch(IReadOnlyList<string> args) => Launch(RunnerHost.Real, args);
+    internal static Process Launch(RunnerHost host, IReadOnlyList<string> args, bool keepErrors = false)
     {
-        var psi = new ProcessStartInfo(Environment.ProcessPath!)
+        var (file, list) = host.Command(args);
+        var psi = new ProcessStartInfo(file)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = keepErrors, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = keepErrors ? Encoding.UTF8 : null,
         };
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        foreach (var a in list) psi.ArgumentList.Add(a);
         return Process.Start(psi)!;
     }
 
@@ -517,13 +553,16 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         };
     }
 
-    /// Refait un motif disque sur un fichier temporaire neuf (256 Mio, 30 s), après un nouveau consentement. Affiché, jamais enregistré : n'efface pas l'écart, ne donne aucun crédit.
-    public static async Task<string> ReplayAsync(DiskFault fault, DiskInfo disk, string folder = "")
+    /// Refait un motif disque sur un fichier temporaire neuf (256 Mio, 30 s), avec l'autorisation donnée par WriteApproval.DecideReplay.
+    /// Affiché, jamais enregistré : n'efface pas l'écart, ne donne aucun crédit.
+    public static async Task<string> ReplayAsync(DiskFault fault, DiskInfo disk, WriteConsent ok, RunnerHost? host = null)
     {
-        // Le rejeu demande un nouveau consentement : l'écart d'origine ne le bloque pas, un support en danger si.
-        var volume = Native.DiskOfVolume(disk.TestPath.Length > 0 ? disk.TestPath[0] : '?');
-        if ((DiskSafety.Moved(disk, volume, Native.DiskOfPhysical(disk.Number)) ?? DiskSafety.WriteBlock(disk, DiskSafety.Health(disk) ?? disk.Nvme, disk.Nvme)) is { } why0) return $"Rejeu refusé : {why0}.";
-        using var p = Launch([.. ReplayArgs(fault, disk.TestPath), $"support={DiskSafety.Tag(volume!)}", .. folder == "" ? Array.Empty<string>() : [$"folder={folder}"]]);
+        host ??= RunnerHost.Real;
+        // Recontrôlé juste avant l'écriture : l'écart d'origine ne bloque pas le rejeu, un support en danger ou remplacé si.
+        var volume = host.DiskOfVolume(disk.TestPath);
+        if ((DiskSafety.Moved(disk, volume, host.DiskOfPhysical(disk.Number)) ?? ok.Mismatch(ok.Campaign, false, disk, ok.Folder, DiskSafety.Tag(volume!), host.VolumeTag(disk.TestPath))
+            ?? DiskSafety.WriteBlock(disk, host.Health(disk) ?? disk.Nvme, disk.Nvme)) is { } why0) return $"Rejeu refusé : {why0}.";
+        using var p = Launch(host, [.. ReplayArgs(fault, disk.TestPath), $"support={ok.Support}", $"volume={ok.Volume}", .. ok.Folder == "" ? Array.Empty<string>() : [$"folder={ok.Folder}"]]);
         DiskSummary? sum = null;
         int faults = 0;
         string why = "";
