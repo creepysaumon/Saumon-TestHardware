@@ -30,7 +30,8 @@
                 </Decorator>
                 <Decorator x:Name="SideBody">
                     <ScrollViewer x:Name="PrepareScroll" VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="Options" Margin="0,0,10,0">
+                        <StackPanel Margin="0,0,10,0">
+                        <StackPanel x:Name="Options">
                             <TextBlock x:Name="Machine" Style="{StaticResource Note}" Margin="0,0,0,12" Text="Lecture de la configuration…"/>
                             <TextBlock Text="Durée" FontWeight="SemiBold" Margin="0,0,0,4"/>
                             <RadioButton x:Name="Quick" Checked="Depth_Changed"/>
@@ -47,6 +48,13 @@
                             </WrapPanel>
                             <StackPanel x:Name="TestList"/>
                         </StackPanel>
+                        <!-- Hors de « Options » : reste lisible pendant un test, avec la raison de son indisponibilité. -->
+                        <StackPanel x:Name="UpdateEntry" Visibility="Collapsed" Margin="0,18,0,4">
+                            <Border Height="1" Background="{DynamicResource Line}" Margin="0,0,0,10"/>
+                            <TextBlock x:Name="UpdateEntryText" Style="{StaticResource Note}"/>
+                            <Button x:Name="UpdateButton" Content="Mises à jour" Click="Updates_Click" HorizontalAlignment="Left" Margin="0,4,0,0" AutomationProperties.AutomationId="Updates" AutomationProperties.HelpText="{Binding Text, ElementName=UpdateEntryText}"/>
+                        </StackPanel>
+                    </StackPanel>
                     </ScrollViewer>
                 </Decorator>
             </DockPanel>
@@ -76,6 +84,14 @@
                                     <Button x:Name="ReportButton" Content="Exporter la session" Click="Report_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
                                     <Button x:Name="AdminButton" Content="Lire aussi la santé des disques (administrateur)" Click="Admin_Click" Margin="0,0,8,6" Visibility="Collapsed"/>
                                 </WrapPanel>
+                                <!-- Mises à jour : après les faits et les alertes matérielles, jamais avant. -->
+                                <Border x:Name="UpdateCard" Style="{StaticResource Card}" Margin="0,8,0,10" Visibility="Collapsed">
+                                    <StackPanel>
+                                        <TextBlock x:Name="UpdateCardText" TextWrapping="Wrap" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="UpdateCardText"/>
+                                        <TextBlock x:Name="UpdateCardNote" Style="{StaticResource Note}" Margin="0,4,0,0"/>
+                                        <WrapPanel x:Name="UpdateCardButtons" Margin="0,8,0,0"/>
+                                    </StackPanel>
+                                </Border>
                                 <StackPanel x:Name="Cards"/>
                             </StackPanel>
                         </ScrollViewer>
@@ -90,6 +106,55 @@
                                     <TextBlock x:Name="PrepWhy" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Suspect}"/>
                                     <StackPanel x:Name="PrepFacts" Margin="0,6,0,0"/>
                                     <TextBlock Style="{StaticResource Note}" Margin="0,12,0,0" Text="Rien n'est encore lancé. « Retour » vous ramène là où vous étiez, avec la même sélection de tests."/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                        <DockPanel x:Name="UpdateView" Visibility="Collapsed">
+                            <WrapPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                                <Button x:Name="UpdateBack" Content="Retour" Click="UpdateBack_Click" Padding="16,9" Margin="0,0,8,4"/>
+                            </WrapPanel>
+                            <ScrollViewer x:Name="UpdateScroll" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,12,0">
+                                    <TextBlock x:Name="UpdateTitle" Style="{StaticResource Title}" Text="Mises à jour" Focusable="True" KeyboardNavigation.IsTabStop="False" FocusVisualStyle="{x:Null}" AutomationProperties.HeadingLevel="Level1"/>
+                                    <TextBlock x:Name="UpdateState" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,10,0,0" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock x:Name="UpdateDates" Style="{StaticResource Note}" Margin="0,4,0,0"/>
+                                    <TextBlock x:Name="UpdateMessage" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed"/>
+                                    <Button x:Name="UpdateCheck" Content="Vérifier maintenant" Click="UpdateCheck_Click" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+
+                                    <StackPanel x:Name="UpdateBusy" Visibility="Collapsed" Margin="0,12,0,0">
+                                        <TextBlock x:Name="UpdateBusyText" TextWrapping="Wrap"/>
+                                        <ProgressBar x:Name="UpdateProgress" Height="8" Maximum="1" Margin="0,8,0,0" Background="{DynamicResource Line}" Foreground="{DynamicResource Accent}" AutomationProperties.Name="Avancement du téléchargement"/>
+                                        <Button x:Name="UpdateCancel" Content="Annuler" Click="UpdateCancel_Click" HorizontalAlignment="Left" Margin="0,8,0,0" AutomationProperties.Name="Annuler la recherche ou le téléchargement"/>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="UpdateReady" Visibility="Collapsed" Margin="0,12,0,0">
+                                        <TextBlock x:Name="UpdateReadyText" TextWrapping="Wrap"/>
+                                        <WrapPanel Margin="0,8,0,0">
+                                            <Button x:Name="UpdateInstall" Style="{DynamicResource Primary}" Content="Installer et redémarrer" Click="UpdateInstall_Click" Margin="0,0,8,4"/>
+                                            <Button x:Name="UpdateWait" Content="Plus tard" Click="UpdateWait_Click" Margin="0,0,8,4" AutomationProperties.Name="Installer plus tard"/>
+                                            <Button x:Name="UpdateDiscard" Content="Supprimer le téléchargement" Click="UpdateDiscard_Click" Margin="0,0,8,4"/>
+                                        </WrapPanel>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="UpdateNew" Visibility="Collapsed">
+                                        <TextBlock x:Name="UpdateNewTitle" Style="{StaticResource Section}" AutomationProperties.HeadingLevel="Level2"/>
+                                        <TextBlock x:Name="UpdateNewFacts" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="UpdateNewWhy" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource Suspect}" Visibility="Collapsed"/>
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <Button x:Name="UpdateDownload" Style="{DynamicResource Primary}" Content="Télécharger" Click="UpdateDownload_Click" Margin="0,0,8,4"/>
+                                            <Button x:Name="UpdatePage" Content="Ouvrir la page de téléchargement" Click="UpdatePage_Click" Margin="0,0,8,4"/>
+                                            <Button x:Name="UpdateLater" Content="Plus tard" Click="UpdateLater_Click" Margin="0,0,8,4" AutomationProperties.Name="Me le rappeler dans une semaine"/>
+                                            <Button x:Name="UpdateIgnore" Content="Ignorer cette version" Click="UpdateIgnore_Click" Margin="0,0,8,4"/>
+                                        </WrapPanel>
+                                        <TextBlock x:Name="UpdateNotesTitle" Style="{StaticResource Section}" Text="Nouveautés" AutomationProperties.HeadingLevel="Level2"/>
+                                        <TextBlock x:Name="UpdateNotes" TextWrapping="Wrap"/>
+                                    </StackPanel>
+
+                                    <TextBlock Style="{StaticResource Section}" Text="Recherche automatique" AutomationProperties.HeadingLevel="Level2"/>
+                                    <CheckBox x:Name="UpdateAuto" Click="UpdateAuto_Click" AutomationProperties.Name="Rechercher automatiquement les mises à jour sur GitHub" AutomationProperties.AutomationId="UpdateAuto">
+                                        <TextBlock Text="Rechercher automatiquement les mises à jour sur GitHub" TextWrapping="Wrap"/>
+                                    </CheckBox>
+                                    <TextBlock x:Name="UpdatePrivacy" Style="{StaticResource Note}" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </DockPanel>

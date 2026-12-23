@@ -110,6 +110,8 @@ public static class Store
         _unread = r == null && File.Exists(ResultsFile) ? ResultsFile : null;
         return r ?? [];
     }
+    /// Résultats lisibles sur le disque ; -1 : historique illisible. Sert à vérifier qu'une mise à jour retrouve les mêmes données.
+    public static int CountResults() => !File.Exists(ResultsFile) ? 0 : Load<List<TestResult>>(ResultsFile)?.Count ?? -1;
     /// Renvoie null si l'historique est durablement écrit, sinon la raison ; l'ancien fichier reste alors intact.
     public static string? SaveResults(List<TestResult> r)
     {
@@ -190,6 +192,8 @@ public static class Store
 
     /// Ces écritures renvoient null si elles sont durables, sinon la raison.
     public static string? SaveRunning(RunningTest t) { t.Updated = DateTime.Now; return WriteThrough(RunningFile, t); }
+    /// Trace d'un essai en cours, ou pas encore rangée dans l'historique.
+    public static bool TracePending => File.Exists(RunningFile);
     /// Essai terminé : son résultat est d'abord posé dans la trace, puis dans l'historique, puis la trace est retirée. À tout instant, un des deux le contient.
     public static string? SaveEnded(TestResult r) => SaveRunning(new RunningTest { Run = r.Run ?? "", Id = r.Id, Key = r.Key, Title = r.Title, Profile = r.Profile, Planned = r.Planned, Start = r.Start, Campaign = r.Campaign, Step = r.LastStep, Result = r });
     public static string? ClearRunning()

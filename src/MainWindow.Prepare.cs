@@ -225,14 +225,17 @@ public partial class MainWindow
         var lines = _prep != null ? ["Un test ciblé est en préparation.", "Votre sélection est gardée : elle revient avec « Retour »."] : PlanText.Summary(Selected, _sys.Disks);
         if (!_guard.Idle && _guard.Why != "") lines.Add($"{_guard.Why} : le lancement sera possible juste après.");
         TotalTime.Text = string.Join(Compact ? " " : "\n", Compact && lines.Count > 1 ? [lines[0] + ".", .. lines.Skip(1)] : lines).Replace("..", ".");
-        StartButton.IsEnabled = Selected.Count > 0 && _guard.Idle;
+        StartButton.IsEnabled = CanStart;
         StartButton.Visibility = _prep != null ? Visibility.Collapsed : Visibility.Visible;
         StartButton.Content = Selected.Count > 0 && Selected.All(PlanText.Passive) ? "Lancer la lecture" : "Lancer les tests";
         ResetButton.IsEnabled = UndoButton.IsEnabled = _guard.Idle;
         ResetNote.Text = _guard.Idle ? "Ouvre une nouvelle période : seuls les prochains résultats compteront. Les anciens restent consultables ici et un risque toujours présent reste affiché. Annulable."
             : $"Indisponible pour l'instant : {_guard.Why.ToLowerInvariant()}.";
         ProfileLabels();
+        if (_updates != null) Dispatcher.BeginInvoke(ShowUpdates); // une fois la place d'un essai rendue
     }
+
+    bool CanStart => Selected.Count > 0 && _guard.Idle && _updates?.Phase != Core.Updates.UpdatePhase.Installing;
 
     // ---- Test ciblé, proposé par un conseil
 
@@ -251,6 +254,7 @@ public partial class MainWindow
             if (tab != null) tab.IsSelected = true;
             Dispatcher.BeginInvoke(() => { DiagnosisView.ScrollToVerticalOffset(now); PastScroll.ScrollToVerticalOffset(past); from?.Focus(); }, System.Windows.Threading.DispatcherPriority.Loaded);
         };
+        CloseUpdateView(back: false);
         _prep = t;
         PrepTitle.Text = t.Title;
         PrepWhy.Text = t.Unavailable;

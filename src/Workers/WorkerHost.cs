@@ -200,7 +200,7 @@ public static class WorkerHost
         return real > 0 ? 2 : cpu is { Complete: false } || gpuIncomplete || disk is { Complete: false } || disk?.ReferenceFaults > 0 ? 3 : 0;
     }
 
-    static int Refuse(string why)
+    internal static int Refuse(string why)
     {
         using var o = Console.OpenStandardOutput();
         o.Write(Encoding.UTF8.GetBytes(new Msg { T = "skip", Text = why }.ToJson() + "\n"));

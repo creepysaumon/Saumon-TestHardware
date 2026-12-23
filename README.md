@@ -22,7 +22,7 @@ rouvrez l'application, elle dira quel test tournait.
 1. Téléchargez le fichier `.zip` de la [dernière version](https://github.com/creepysaumon/Saumon-TestHardware/releases/latest) et décompressez-le.
 2. Ouvrez `Saumon-TestHardware.exe`. Rien d'autre à installer (Windows 10 ou 11, 64 bits).
 
-L'application n'est pas signée : si SmartScreen s'affiche, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
+L'application n'a pas de signature Windows : si SmartScreen s'affiche, cliquez sur **Informations complémentaires** puis **Exécuter quand même**.
 
 > **Attention :** les tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu.
 > Sauvegardez vos données et enregistrez votre travail avant de commencer.
@@ -46,6 +46,55 @@ L'application n'est pas signée : si SmartScreen s'affiche, cliquez sur **Inform
 **Refus.** « Non » à une écriture l'exclut pour ce disque, parcours carte mère compris. S'il ne reste rien à faire, l'application écrit « Aucun test lancé » et pourquoi.
 
 **Petit écran ou affichage agrandi.** Quand deux colonnes ne tiennent pas, la préparation devient l'onglet « Préparer » et la barre de lancement reste visible en bas. Les couleurs de Windows remplacent celles de l'application si le contraste élevé est actif.
+
+## Mises à jour
+
+Tous les tests marchent sans Internet. L'application ne cherche une nouvelle version que si vous le voulez.
+
+- **La première fois**, elle demande : « Rechercher automatiquement les mises à jour sur GitHub ? » Tant que vous n'avez pas répondu oui, elle ne contacte personne. Vous changez d'avis quand vous voulez dans **Mises à jour**, en bas de la colonne de gauche (onglet « Préparer » sur un petit écran).
+- **Recherche automatique** : une demande par 24 heures au plus, même si elle échoue, et jamais pendant un test. **Vérifier maintenant** marche à tout moment en dehors des tests.
+- **Une nouvelle version est annoncée**, rien de plus. Vous pouvez lire les nouveautés, choisir « Plus tard » (rappel dans une semaine) ou « Ignorer cette version ».
+- **Télécharger**, puis **Installer et redémarrer** : deux accords séparés. Fermer la fenêtre n'installe jamais rien.
+- **Pendant l'installation** (quelques secondes), l'application se ferme, remplace ses fichiers et se rouvre. Le remplacement lui-même ne s'annule pas.
+- **Si la nouvelle version ne démarre pas**, l'ancienne revient toute seule et vous dit pourquoi.
+- **Un test passe toujours avant** : le lancer pendant un téléchargement arrête le téléchargement et supprime ses fichiers.
+
+La version 0.2.0 et les précédentes n'ont pas cette fonction : installez la suivante à la main, comme la première fois.
+
+### Installer une version à la main
+
+Fermez l'application, puis décompressez le nouveau `.zip` par-dessus l'ancien dossier (ou ailleurs). Vos résultats et réglages sont rangés à part et sont retrouvés.
+C'est aussi la solution quand l'installation intégrée n'est pas possible : dossier protégé ou en réseau, clé USB en FAT32 ou exFAT, application ouverte depuis le `.zip` ou en administrateur, programme renommé. L'application le dit alors avant de télécharger.
+
+### L'application ne s'ouvre plus après une mise à jour
+
+1. Fermez toutes les fenêtres de Saumon-TestHardware, puis rouvrez l'application : une mise à jour interrompue est reconnue et l'ancienne version est rétablie.
+2. Si rien ne s'ouvre, entrez dans le dossier `Saumon-TestHardware-mise-a-jour`, puis `ancien`, ouvrez `Saumon-TestHardware.exe` et choisissez **Restaurer l'ancienne version**.
+3. Sinon, décompressez de nouveau le `.zip` de la version voulue.
+
+### Ce que GitHub reçoit, ce qui reste sur le PC
+
+| Quand | Ce qui part |
+|---|---|
+| Recherche (accord automatique, ou « Vérifier maintenant ») | Une demande Internet ordinaire à `api.github.com` : votre adresse IP et la version de l'application |
+| « Télécharger » | La même chose, plus le téléchargement de trois fichiers depuis le stockage de GitHub |
+| « Ouvrir la page de téléchargement » | Votre navigateur ouvre la page GitHub |
+
+Ni compte, ni identifiant du PC, ni résultat, rapport, numéro de série, chemin ou événement Windows. Aucun contact pendant un test, avec `--worker`, `--selftest`, `--report`, `--demo`, `--captures`, ni pendant une restauration.
+
+| Où | Quoi |
+|---|---|
+| `%LOCALAPPDATA%\Saumon-TestHardware\mises-a-jour.json` | Votre choix, dates du dernier essai et du dernier contrôle réussi, version reportée ou ignorée. Fichier illisible : la recherche automatique est désactivée |
+| `Saumon-TestHardware-mise-a-jour`, à côté du programme | Nouvelle version vérifiée et sauvegarde de l'ancienne. Supprimé à la fin ; jamais d'autres fichiers du dossier |
+| `%LOCALAPPDATA%\Saumon-TestHardware` (le reste) | Résultats, réparations, période, chronologie : jamais modifiés par une mise à jour |
+
+### Ce qui est vérifié, et les limites
+
+- Chaque version porte la signature du mainteneur (ECDSA P-256). L'application la contrôle avec une clé qu'elle contient déjà, puis contrôle la taille et l'empreinte de chaque fichier, une première fois au téléchargement et de nouveau juste avant l'installation. Un paquet non signé est toujours refusé.
+- Ce n'est **pas** une signature Windows (Authenticode) : SmartScreen peut réapparaître à la première ouverture d'une nouvelle version.
+- L'installation intégrée demande un disque NTFS ou ReFS de ce PC, un dossier que vous pouvez modifier et environ 450 Mo libres.
+- L'ancienne version est gardée sur le même disque. Une panne de ce disque, ou une coupure de courant qui abîme aussi la sauvegarde, peut empêcher le retour automatique : il reste l'installation à la main.
+- Tant que la nouvelle version n'a pas confirmé qu'elle fonctionne, aucun test ne peut commencer.
 
 ## Test du processeur
 
@@ -207,7 +256,7 @@ Une donnée fausse, une alerte critique, un support disparu, un incident matéri
 Pendant le parcours, l'application relève aussi la vitesse des liaisons sous charge et les périphériques USB, réseau ou audio disparus ou passés en erreur. Une erreur PCI Express corrigée empêche le meilleur constat ; répétée sous charge, elle renforce la piste sans désigner de composant.
 Un processus de test qui s'arrête sans qu'on le lui demande, même une fraction de seconde avant la fin d'une phase, ou qui se termine avec un code anormal, empêche tout constat favorable. Le rapport donne alors son code de sortie. Cela seul ne prouve aucune panne de composant. Un processus qui ne répond pas à la demande d'arrêt est fermé de force et signalé comme tel.
 La trace d'un essai n'est retirée qu'une fois son résultat enregistré. Si l'enregistrement échoue (disque plein, accès refusé), l'application le dit, garde la trace et ne lance aucun autre test qui l'écraserait. Un même essai n'est jamais compté deux fois.
-Une chronologie locale et bornée (`chronologie.jsonl`, à côté de l'historique) note les lancements, les demandes d'arrêt et les fins de processus, sans chemin, numéro de série ni contenu de mémoire. Rien n'est envoyé.
+Une chronologie locale et bornée (`chronologie.jsonl`, à côté de l'historique) note les lancements, les demandes d'arrêt et les fins de processus, sans chemin, numéro de série ni contenu de mémoire. Elle reste sur ce PC.
 Après un arrêt du PC ou de l'application, la réouverture donne la dernière étape et celles qui étaient vraiment finies. Aucune écriture n'est reprise.
 Le meilleur constat possible est « Aucune anomalie observée sur les chemins testés ». Aucun composant ne reçoit de crédit de ce parcours.
 
@@ -241,7 +290,7 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
   Application laissée ouverte : une campagne lancée plus de 12 heures après le dernier test repart d'un écran vierge.
 - **Historique** garde tout le reste : anciens tests, incidents de Windows sur 60 jours, réparations, réinitialisations, et le bilan par composant qui en découle.
   Les règles ci-dessus (minutes cumulées, soupçons atténués) et ci-dessous ne concernent que cet onglet et le rapport complet.
-- Chaque onglet a son rapport : « Exporter la session » pour les tests en cours, « Exporter le rapport complet » pour l'historique. Même fait, même priorité et mêmes réserves que l'écran, avec leurs dates. `--report` écrit le rapport complet. Rien n'est envoyé.
+- Chaque onglet a son rapport : « Exporter la session » pour les tests en cours, « Exporter le rapport complet » pour l'historique. Même fait, même priorité et mêmes réserves que l'écran, avec leurs dates. `--report` écrit le rapport complet. Un rapport reste sur ce PC tant que vous ne le partagez pas.
 - L'historique montre les 30 éléments les plus récents ; les plus anciens s'affichent à la demande.
 
 ### Réinitialiser, « J'ai réparé », « Supprimer les tests et réparations »
@@ -320,14 +369,15 @@ Des rapports de démonstration, sur données fictives, sont dans `docs/demo` (r�
 dotnet publish src -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o dist
 ```
 
-Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
+Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Une version compilée ainsi annonce les mises à jour, mais ne les installe elle-même que si `src/cles-publiques.pem` contient la clé publique du mainteneur. Préparer et signer une version : [docs/livraison/publier.md](docs/livraison/publier.md).
 
 ## Vérifier
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
+- `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2), les signe avec une clé jetable et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.

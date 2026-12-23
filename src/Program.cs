@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 CreepySaumon
 
+using Saumon.Core.Updates;
 using Saumon.Workers;
 
 namespace Saumon;
@@ -13,7 +14,12 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-        if (args.Length >= 2 && args[0] == "--worker") return WorkerHost.Run(args[1], args[2..]);
+        if (args.Length >= 2 && args[0] == "--worker")
+        {
+            // Une liste de cartes n'est pas une charge. Tout le reste empêche de remplacer les fichiers de l'application, et inversement.
+            using var place = args.Contains("mode=list") ? null : UpdateProgram.EnterTest();
+            return place == null && !args.Contains("mode=list") ? WorkerHost.Refuse("Une mise à jour de l'application est en cours. Aucun test lancé : réessayez dans un instant.") : WorkerHost.Run(args[1], args[2..]);
+        }
         if (args.Length >= 3 && args[0] == "--faux-worker") return FakeWorker.Run(args[1], args[2], args[3..]); // recette seulement : aucun matériel
         if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
         if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
@@ -21,11 +27,22 @@ public static class Program
         if (args.Length >= 2 && args[0] == "--captures") return WindowShots.Write(args[1]);
         if (args.Length >= 1 && args[0] is "--help" or "-h" or "/?") return Help();
 
+        if (args is [UpdateHelper.Apply or UpdateHelper.Restore, _]) return UpdateProgram.Helper(args[0], args[1]);
+        if (UpdateHelper.Home(Installation.Current.Dir) is { } home) return UpdateProgram.Rescue(home);
+        // Version que l'auxiliaire vient de lancer : elle seule porte l'identifiant de la mise à jour.
+        string? after = args is [UpdateHelper.After, var id] ? id : null;
+
         using var mutex = new Mutex(true, "Saumon-TestHardware-UI", out bool first);
-        if (!first && !args.Contains("--restart")) return 0;
+        if (!first && !args.Contains("--restart") && after == null) return 0;
+        if (UpdateProgram.BeforeWindow(after) is { } code) return code;
+        using var updates = UpdateProgram.Service();
         var app = new App();
         app.InitializeComponent();
-        return app.Run(new MainWindow());
+#if RECETTE
+        return app.Run(Recette.Window(updates, after));
+#else
+        return app.Run(new MainWindow(updates: updates, after: after));
+#endif
     }
 
     /// Aide intégrée : mêmes commandes et mêmes limites que le README.
@@ -39,7 +56,7 @@ public static class Program
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
               --captures dossier             images de la fenêtre sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|reprise|fenetre|parcours|cpu|gpu]
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|reprise|fenetre|parcours|maj|fenetre-maj|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
