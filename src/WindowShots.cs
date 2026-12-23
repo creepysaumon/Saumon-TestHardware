@@ -175,7 +175,7 @@ public static class WindowShots
         return 0;
     }
 
-    /// Mises à jour : question, annonce, vue détaillée et paquet prêt. GitHub simulé, installation jetable, clé d'essai.
+    /// Mises à jour : question, annonce, vue détaillée et paquet prêt. GitHub simulé, installation jetable.
     static void Updates(string dir, string root, (string Tag, double W, double H, double Scale) z)
     {
         void Shot(string name, bool? auto, Action<MainWindow, Core.Updates.UpdateService>? act)

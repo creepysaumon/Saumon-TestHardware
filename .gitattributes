@@ -1,4 +1,2 @@
 * text=auto
 *.ico binary
-# Octets exacts : une fin de ligne convertie casserait la signature.
-docs/livraison/exemple/* -text

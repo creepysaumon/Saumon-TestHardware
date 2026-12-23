@@ -54,8 +54,8 @@ public class UpdateSystem
 public enum HelperEnd { Confirmed, Restored, Unchanged, Blocked }
 
 /// Auxiliaire : la copie vérifiée de l'ancien exécutable, lancée depuis le dossier de travail, donc hors des fichiers à remplacer.
-/// Il ne reçoit qu'un identifiant : la cible se déduit de son propre emplacement, le contenu est de nouveau authentifié avec ses propres clés.
-public sealed class UpdateHelper(UpdateSystem sys, TrustedKeys keys, Action<string> say)
+/// Il ne reçoit qu'un identifiant : la cible se déduit de son propre emplacement, le contenu est de nouveau contrôlé.
+public sealed class UpdateHelper(UpdateSystem sys, Action<string> say)
 {
     public const string Apply = "--maj-appliquer", Restore = "--maj-restaurer", After = "--apres-maj";
 
@@ -101,7 +101,7 @@ public sealed class UpdateHelper(UpdateSystem sys, TrustedKeys keys, Action<stri
         if (!parentGone) { tx.Move(Stage.Ready, "La fenêtre ne s'est pas fermée à temps. Rien n'a été remplacé."); return HelperEnd.Unchanged; }
         // Autre fenêtre, test lancé à la main : on diffère, on n'arrête personne.
         if (!Until(() => !sys.InUse(tx.Exe), FreeMax)) return Later(tx, "Une autre fenêtre ou un test utilisait encore l'application. Rien n'a été remplacé : fermez-la, puis réessayez.");
-        if (tx.VerifyStaged(keys) is { Length: > 0 } why) { tx.Move(Stage.Restored, $"Le fichier reçu n'a pas pu être vérifié ({why}). Votre version actuelle est conservée."); Open(tx); return HelperEnd.Unchanged; }
+        if (tx.VerifyStaged() is { Length: > 0 } why) { tx.Move(Stage.Restored, $"Le fichier reçu n'a pas pu être vérifié ({why}). Votre version actuelle est conservée."); Open(tx); return HelperEnd.Unchanged; }
         if (!tx.AllOld) { tx.Move(Stage.Restored, "Les fichiers de l'application ont changé entre-temps. Rien n'a été remplacé."); Open(tx); return HelperEnd.Unchanged; }
 
         say($"Installation de la version {tx.Journal.To}. N'éteignez pas le PC : cela prend quelques secondes…");

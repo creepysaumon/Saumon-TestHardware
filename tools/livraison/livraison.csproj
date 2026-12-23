@@ -11,6 +11,6 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/Core/Updates/AppVersion.cs;../../src/Core/Updates/PackageManifest.cs;../../src/Core/Updates/PackageArchive.cs" LinkBase="Partage" />
+    <Compile Include="../../src/Core/Updates/AppVersion.cs;../../src/Core/Updates/Package.cs;../../src/Core/Updates/PackageArchive.cs" LinkBase="Partage" />
   </ItemGroup>
 </Project>

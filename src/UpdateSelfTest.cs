@@ -17,7 +17,7 @@ using Saumon.Core.Updates;
 namespace Saumon;
 
 /// Mises à jour, sans Internet, sans GitHub et sans toucher une vraie installation : horloge réglable, transport simulé,
-/// paquets signés par des clés jetables et dossiers temporaires. « --selftest maj ».
+/// paquets fictifs et dossiers temporaires. « --selftest maj ».
 internal static partial class UpdateSelfTest
 {
     // ---- Outillage, partagé avec la partie fenêtre
@@ -37,28 +37,19 @@ internal static partial class UpdateSelfTest
         return m.ToArray();
     }
 
-    /// Version publiée fictive : ZIP, manifeste et signature d'une clé jetable.
+    /// Version publiée fictive : le ZIP et ce qu'il contient.
     internal sealed class Parcel
     {
         public readonly AppVersion V;
-        public byte[] Zip, Manifest, Signature;
+        public byte[] Zip;
         public readonly byte[] Exe, License;
-        public Parcel(string version, ECDsa key, byte[]? exe = null, byte[]? license = null)
+        public Parcel(string version)
         {
             V = AppVersion.Parse(version)!.Value;
-            Exe = exe ?? Bytes(300_000, V.Patch);
-            License = license ?? Encoding.UTF8.GetBytes("Licence " + version);
+            Exe = Bytes(300_000, V.Patch);
+            License = Encoding.UTF8.GetBytes("Licence " + version);
             Zip = ZipOf((Package.License, License), (Package.Exe, Exe));
-            Manifest = Describe().ToBytes();
-            Signature = ManifestSignature.Sign(Manifest, key);
         }
-        public PackageManifest Describe() => new()
-        {
-            Schema = 1, Product = Package.Product, Version = V.ToString(), Platform = Package.Platform,
-            Archive = new() { Name = Package.ZipName(V), Size = Zip.Length, Sha256 = Package.Hash(Zip) },
-            Files = [Of(Package.License, License), Of(Package.Exe, Exe)],
-        };
-        public static PackageFile Of(string n, byte[] b) => new() { Name = n, Size = b.Length, Sha256 = Package.Hash(b) };
     }
 
     /// GitHub simulé : répond d'après un paquet, note chaque demande, et peut répondre de travers.
@@ -69,8 +60,8 @@ internal static partial class UpdateSelfTest
 
         public bool Draft, Pre;
         public string Notes = "## Nouveautés\n- **Première** ligne";
-        /// Empreinte annoncée par GitHub ; null : absente.
-        public string? Digest;
+        /// Empreinte annoncée par GitHub, exacte par défaut ; null : absente.
+        public Func<Parcel, string?> Digest = p => "sha256:" + Package.Hash(p.Zip);
         /// Taille annoncée pour le ZIP, à la place de la vraie : images seulement.
         public long? Size;
         public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>?>? Odd;
@@ -87,12 +78,11 @@ internal static partial class UpdateSelfTest
             if (Odd?.Invoke(q, stop) is { } odd) return await odd;
             var p = Latest;
             if (p == null) return Json("{}", 404);
-            (string Name, byte[] Data)[] files = [(Package.ZipName(p.V), p.Zip), (Package.ManifestName(p.V), p.Manifest), (Package.SignatureName(p.V), p.Signature)];
             string path = q.RequestUri!.AbsolutePath;
             if (path.EndsWith("/releases/latest", StringComparison.Ordinal)) return Json(JsonSerializer.Serialize(new
             {
                 tag_name = "v" + p.V, draft = Draft, prerelease = Pre, body = Notes,
-                assets = files.Select((f, i) => new { id = i + 1, name = f.Name, size = i == 0 && Size is { } z ? z : f.Data.Length, state = "uploaded", digest = i == 0 ? Digest : null }),
+                assets = new[] { new { id = 1, name = Package.ZipName(p.V), size = Size ?? p.Zip.Length, state = "uploaded", digest = Digest(p) } },
             }));
             if (q.RequestUri.Host == "api.github.com")
             {
@@ -100,8 +90,7 @@ internal static partial class UpdateSelfTest
                 r.Headers.Location = new Uri($"https://release-assets.githubusercontent.com/fichier/{path.Split('/')[^1]}?sig=SECRET");
                 return r;
             }
-            int n = int.Parse(path.Split('/')[^1]) - 1;
-            return new(HttpStatusCode.OK) { Content = n == 0 && Body != null ? new StreamContent(Body(files[0].Data)) : new ByteArrayContent(files[n].Data) };
+            return new(HttpStatusCode.OK) { Content = Body != null ? new StreamContent(Body(p.Zip)) : new ByteArrayContent(p.Zip) };
         }
     }
 
@@ -135,7 +124,6 @@ internal static partial class UpdateSelfTest
     {
         public readonly string Dir, Data;
         public readonly byte[] OldExe = Bytes(250_000, 1), OldLicense = Encoding.UTF8.GetBytes("Licence 0.2.1");
-        public readonly ECDsa Key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         public readonly Clock Clock = new();
         public readonly GitHub Net = new();
         public readonly UpdateGate Gate;
@@ -143,6 +131,8 @@ internal static partial class UpdateSelfTest
         public bool HelperAnswers = true;
         public long Room = 50L << 30;
         public string Obstacle = "";
+        /// Version lue dans l'exécutable reçu ; les faux n'en portent pas.
+        public Func<AppVersion?> Built;
         readonly Dictionary<string, string> _before;
 
         public Site(string root)
@@ -158,13 +148,13 @@ internal static partial class UpdateSelfTest
             File.WriteAllText(Path.Combine(Data, "periode.json"), "{}");
             File.WriteAllText(Path.Combine(Data, "mon rapport.html"), "<p>rapport</p>");
             Gate = UpdateGate.For(Dir);
+            Built = () => Net.Latest?.V;
             _before = Others();
         }
 
         public string Work => Path.Combine(Dir, UpdateTransaction.FolderName);
         public byte[] Exe => File.ReadAllBytes(Path.Combine(Dir, Package.Exe));
-        public TrustedKeys Keys => Trust(Key);
-        public Parcel New(string v = "0.2.2") => Net.Latest = new Parcel(v, Key);
+        public Parcel New(string v = "0.2.2") => Net.Latest = new Parcel(v);
 
         Dictionary<string, string> Others() => new[] { Dir, Data }.SelectMany(d => Directory.GetFiles(d, "*", SearchOption.AllDirectories))
             .Where(f => !f.StartsWith(Work + @"\", StringComparison.Ordinal) && f != Path.Combine(Dir, Package.Exe) && f != Path.Combine(Dir, Package.License) && !Path.GetFileName(f).StartsWith("mises-a-jour", StringComparison.Ordinal))
@@ -175,12 +165,12 @@ internal static partial class UpdateSelfTest
         public bool IsNew(Parcel p) => Same(p.Exe, p.License);
         bool Same(byte[] exe, byte[] lic) => File.Exists(Path.Combine(Dir, Package.Exe)) && Exe.AsSpan().SequenceEqual(exe) && File.ReadAllBytes(Path.Combine(Dir, Package.License)).AsSpan().SequenceEqual(lic);
 
-        public UpdateService Service(TrustedKeys? keys = null, string local = "0.2.1", bool open = true)
+        public UpdateService Service(string local = "0.2.1", bool open = true)
         {
             var v = AppVersion.Parse(local)!.Value;
             var s = new UpdateService(new UpdateContext
             {
-                Client = new ReleaseClient(Net, v, Clock) { MetadataTimeout = TimeSpan.FromSeconds(5), StallTimeout = TimeSpan.FromSeconds(5) }, Gate = Gate, Dir = Dir, Keys = keys ?? Keys, Local = v, Clock = Clock,
+                Client = new ReleaseClient(Net, v, Clock) { MetadataTimeout = TimeSpan.FromSeconds(5), StallTimeout = TimeSpan.FromSeconds(5) }, Gate = Gate, Dir = Dir, VersionOf = _ => Built(), Local = v, Clock = Clock,
                 Obstacle = () => Obstacle, License = Package.Hash(OldLicense), Free = _ => Room, StartHelper = (_, _) => { Helpers++; return Task.FromResult(HelperAnswers); },
             });
             if (open) s.Open(); // sinon laissé à la fenêtre
@@ -194,7 +184,7 @@ internal static partial class UpdateSelfTest
             tx.Cut = cut;
             using var zip = tx.CreateZip();
             zip.Write(p.Zip);
-            if (tx.Prepare(zip, p.Manifest, p.Signature, Keys, default) is { Length: > 0 } why) throw new InvalidOperationException(why);
+            if (tx.Prepare(zip, Package.Hash(p.Zip), _ => p.V, default) is { Length: > 0 } why) throw new InvalidOperationException(why);
             return tx;
         }
 
@@ -206,7 +196,7 @@ internal static partial class UpdateSelfTest
         }
 
         public UpdateHelper Helper(Machine m, Action<string>? cut = null, Action<string, string>? fault = null) =>
-            new(m, Keys, m.Said.Add) { Cut = cut, Opened = t => (t.Fault, t.Tries, t.Pause) = (fault, 3, TimeSpan.Zero) };
+            new(m, m.Said.Add) { Cut = cut, Opened = t => (t.Fault, t.Tries, t.Pause) = (fault, 3, TimeSpan.Zero) };
         /// Reprise d'une transaction après une coupure ou un échec.
         public UpdateTransaction Again(Action<string>? cut = null, Action<string, string>? fault = null)
         {
@@ -215,8 +205,6 @@ internal static partial class UpdateSelfTest
             return tx;
         }
     }
-
-    internal static TrustedKeys Trust(params ECDsa[] keys) => TrustedKeys.Parse("Clés d'essai\n" + string.Join("\n", keys.Select(k => k.ExportSubjectPublicKeyInfoPem())));
 
     /// Windows vu par l'auxiliaire : temps simulé, aucun processus lancé.
     internal sealed class Machine : UpdateSystem
@@ -244,7 +232,7 @@ internal static partial class UpdateSelfTest
 
     // ---- Recette
 
-    public static void Run(Action<string, bool> check, Action<string> note)
+    public static void Run(Action<string, bool> check)
     {
         void C(string name, bool ok) => check("Mise à jour : " + name, ok);
         string? saved = Environment.GetEnvironmentVariable("SAUMON_DATA");
@@ -257,7 +245,7 @@ internal static partial class UpdateSelfTest
             Network(C);
             Cadence(C, Fresh);
             Offers(C, Fresh);
-            Trusts(C);
+            Programs(C, Fresh);
             Archives(C);
             Downloads(C, Fresh);
             Exclusion(C, Fresh);
@@ -273,8 +261,6 @@ internal static partial class UpdateSelfTest
             Environment.SetEnvironmentVariable("SAUMON_DATA", saved);
             try { Directory.Delete(root, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        note(TrustedKeys.Embedded.Problem != "" ? "Clés publiques embarquées : " + TrustedKeys.Embedded.Problem + "." : TrustedKeys.Embedded.Any ? "Clés publiques embarquées : " + string.Join(", ", TrustedKeys.Embedded.Spki.Select(TrustedKeys.Fingerprint)) + "."
-            : "Aucune clé publique embarquée : cette compilation annonce les versions, mais ne peut pas les installer elle-même. À corriger avant une publication (docs/livraison/publier.md).");
     }
 
     static void Versions(Action<string, bool> C)
@@ -290,14 +276,13 @@ internal static partial class UpdateSelfTest
 
     static void Network(Action<string, bool> C)
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var clock = new Clock();
-        var p = new Parcel("0.2.2", key);
+        var p = new Parcel("0.2.2");
         ReleaseClient With(GitHub g, double seconds = 5) => new(g, new(0, 2, 1), clock) { MetadataTimeout = TimeSpan.FromSeconds(seconds), StallTimeout = TimeSpan.FromSeconds(seconds) };
         NetFail? Kind(GitHub g, double seconds = 5) { using var c = With(g, seconds); return Fail(() => c.LatestAsync(default))?.Kind; }
         GitHub Odd(Func<HttpResponseMessage> r) => new() { Latest = p, Odd = (_, _) => Task.FromResult(r()) };
 
-        var net = new GitHub { Latest = p, Digest = "sha256:" + Package.Hash(p.Zip) };
+        var net = new GitHub { Latest = p };
         using (var c = With(net))
         {
             var r = c.LatestAsync(default).GetAwaiter().GetResult();
@@ -344,13 +329,17 @@ internal static partial class UpdateSelfTest
         C("brouillon et préversion écartés", Kind(new GitHub { Latest = p, Draft = true }) == NetFail.Invalid && Kind(new GitHub { Latest = p, Pre = true }) == NetFail.Invalid);
 
         // Fichiers joints
-        string Problem(params string[] names)
+        string Read1(string? digest, long size, params string[] names)
         {
-            using var c = With(Odd(() => GitHub.Json(JsonSerializer.Serialize(new { tag_name = "v0.2.2", draft = false, prerelease = false, body = (string?)null, assets = names.Select((n, i) => new { id = i + 1, name = n, size = 64, state = "uploaded" }) }))));
+            using var c = With(Odd(() => GitHub.Json(JsonSerializer.Serialize(new { tag_name = "v0.2.2", draft = false, prerelease = false, body = (string?)null, assets = names.Select((n, i) => new { id = i + 1, name = n, size, state = "uploaded", digest }) }))));
             return c.LatestAsync(default).GetAwaiter().GetResult().Problem;
         }
-        string z = Package.ZipName(p.V), m = Package.ManifestName(p.V), s = Package.SignatureName(p.V);
-        C("les trois fichiers exacts sont exigés, chacun une seule fois", Problem(z, m, s) == "" && Problem(m, s).Contains("absent") && Problem(z, s).Contains("manifeste") && Problem(z, m).Contains("signature") && Problem(z, z, m, s).Contains("ambigu") && Problem(z, z.ToUpperInvariant(), m, s).Contains("ambigu") && Problem("Saumon-TestHardware-v0.2.3-win-x64.zip", m, s).Contains("absent"));
+        string sha = "sha256:" + new string('a', 64), z = Package.ZipName(p.V);
+        string Problem(params string[] names) => Read1(sha, 64, names);
+        C("le ZIP exact est exigé, une seule fois ; les autres fichiers sont ignorés", Problem(z) == "" && Problem(z, "SHA256SUMS.txt") == "" && Problem().Contains("absent") && Problem(z, z).Contains("ambigu") && Problem(z, z.ToUpperInvariant()).Contains("ambigu") && Problem("Saumon-TestHardware-v0.2.3-win-x64.zip").Contains("absent"));
+        string?[] none = [null, "", "sha256:", "sha256:abc", "sha512:" + new string('a', 64), new string('a', 64), "sha256:" + new string('g', 64), sha + "a"];
+        C($"empreinte SHA-256 absente ou douteuse : version non installable ({none.Length} formes)", none.All(d => Read1(d, 64, z).Contains("empreinte")));
+        C("paquet trop gros : version non installable", Read1(sha, Package.MaxZip + 1, z).Contains("taille"));
     }
 
     static void Cadence(Action<string, bool> C, Func<Site> fresh)
@@ -488,45 +477,49 @@ internal static partial class UpdateSelfTest
         }
     }
 
-    static void Trusts(Action<string, bool> C)
+    static void Programs(Action<string, bool> C, Func<Site> fresh)
     {
-        using var a = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var b = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        using var big = ECDsa.Create(ECCurve.NamedCurves.nistP384);
-        var p = new Parcel("0.2.2", a);
-        C("signature valable acceptée, 64 octets", p.Signature.Length == 64 && ManifestSignature.Verify(p.Manifest, p.Signature, Trust(a)));
-        C("rotation : deux clés publiques acceptées ensemble", ManifestSignature.Verify(p.Manifest, p.Signature, Trust(b, a)));
-        C("autre clé, ou aucune : refus", !ManifestSignature.Verify(p.Manifest, p.Signature, Trust(b)) && !ManifestSignature.Verify(p.Manifest, p.Signature, TrustedKeys.None));
-        C("un octet changé, une fin de ligne convertie ou une marque d'encodage ajoutée : refus", !ManifestSignature.Verify([.. p.Manifest, 10], p.Signature, Trust(a)) && !ManifestSignature.Verify(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(p.Manifest).Replace("\n", "\r\n")), p.Signature, Trust(a)) && !ManifestSignature.Verify([0xEF, 0xBB, 0xBF, .. p.Manifest], p.Signature, Trust(a)));
-        C("autre format de signature refusé", !ManifestSignature.Verify(p.Manifest, a.SignData(p.Manifest, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence), Trust(a)) && !ManifestSignature.Verify(p.Manifest, new byte[64], Trust(a)) && !ManifestSignature.Verify(p.Manifest, [], Trust(a)));
-        C("fichier de clés contenant une clé privée, une autre courbe ou un bloc abîmé : aucune clé retenue", new[] { a.ExportPkcs8PrivateKeyPem() + "\n" + a.ExportSubjectPublicKeyInfoPem(), big.ExportSubjectPublicKeyInfoPem(), a.ExportSubjectPublicKeyInfoPem()[..80] }.All(t => TrustedKeys.Parse(t) is { Any: false, Problem.Length: > 0 }));
-        C("fichier de clés sans clé : reconnu comme vide", TrustedKeys.Parse("Aucune clé pour l'instant.") is { Any: false, Problem: "" });
+        string root = fresh().Dir;
+        C("version lue dans ce programme, sans le lancer", Package.VersionOf(Environment.ProcessPath!) == AppVersion.Local);
+        C("autre programme, ou fichier quelconque : aucune version reconnue", Package.VersionOf(Path.Combine(Environment.SystemDirectory, "notepad.exe")) == null && Package.VersionOf(Path.Combine(root, Package.Exe)) == null);
 
-        string text = Encoding.UTF8.GetString(p.Manifest);
-        C("manifeste relu à l'identique", PackageManifest.Read(p.Manifest).Manifest is { } m && m.ToBytes().AsSpan().SequenceEqual(p.Manifest));
-        string exe = Package.Hash(p.Exe);
-        (string From, string To)[] bad =
-        [
-            ("\"schema\": 1", "\"schema\": 2"), ("\"product\": \"Saumon", "\"product\": \"Autre"), ("win-x64\"", "win-arm64\""), ("\"version\": \"0.2.2\"", "\"version\": \"v0.2.2\""), ("\"version\": \"0.2.2\"", "\"version\": \"0.2.3\""),
-            ("\"schema\"", "\"commande\": \"x\", \"schema\""), ($"\"size\": {p.Exe.Length}", "\"size\": -1"), ($"\"size\": {p.Exe.Length}", "\"size\": 99999999999"), (exe, exe.ToUpperInvariant()), (exe, "abc"), ("\"Saumon-TestHardware.exe\"", "\"..\\\\Saumon-TestHardware.exe\""), ("\"LICENSE\"", "\"autre.dll\""), ("\"LICENSE\"", "\"saumon-testhardware.EXE\""), ("\"files\"", "\"fichiers\""),
-        ];
-        C($"manifestes faux refusés ({bad.Length} formes)", bad.All(x => text.Contains(x.From) && PackageManifest.Read(Encoding.UTF8.GetBytes(text.Replace(x.From, x.To))).Manifest == null) && PackageManifest.Read([]).Manifest == null && PackageManifest.Read(new byte[70_000]).Manifest == null && PackageManifest.Read("null"u8.ToArray()).Manifest == null);
-        string[] names = ["", ".", "..", "a/b", @"a\b", @"C:\a", "C:a", "/a", @"\\serveur\a", "a:flux", "a.", "a ", "CON", "nul.txt", "com1.exe", "a\0b", "é.exe", "a*b", new string('a', 65)];
-        C($"noms de fichier dangereux refusés ({names.Length} formes)", names.All(n => !Package.SafeName(n)) && Package.Names.All(Package.SafeName));
+        string Prepare(Func<Parcel, string> sha, Func<string, AppVersion?> version)
+        {
+            var s = fresh(); var p = s.New();
+            var tx = UpdateTransaction.Begin(s.Dir, new(0, 2, 1), p.V);
+            using var zip = tx.CreateZip();
+            zip.Write(p.Zip);
+            string why = tx.Prepare(zip, sha(p), version, default);
+            return why == "" == (tx.Journal.Stage == Stage.Ready) && s.IsOld && s.Untouched ? why : "état incohérent";
+        }
+        C("paquet relu sur le disque avant d'être ouvert : accepté, ou refusé s'il a changé", Prepare(p => Package.Hash(p.Zip), _ => new(0, 2, 2)) == "" && Prepare(_ => new string('0', 64), _ => new(0, 2, 2)).Contains("changé sur le disque"));
+
+        var t = fresh();
+        var ready = t.Staged(t.New());
+        C("paquet préparé : relu à l'identique", UpdateTransaction.Open(t.Dir).Tx!.VerifyStaged() == "");
+        File.WriteAllText(Path.Combine(t.Work, "nouveau", "installer.cmd"), "x");
+        C("fichier ajouté au paquet préparé : refus", UpdateTransaction.Open(t.Dir).Tx!.VerifyStaged().Contains("contenu"));
+        File.Delete(Path.Combine(t.Work, "nouveau", "installer.cmd"));
+        ready.Journal.Received.RemoveAt(0);
+        C("fichier non contrôlé dans le journal : refus", ready.VerifyStaged().Contains("contenu"));
     }
 
     static void Archives(Action<string, bool> C)
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var p = new Parcel("0.2.2", key);
-        var m = p.Describe();
-        string Try(byte[] zip) => PackageArchive.Extract(new MemoryStream(zip), m, null);
+        var p = new Parcel("0.2.2");
+        string Try(byte[] zip) => PackageArchive.Extract(new MemoryStream(zip), null).Why;
         (string, byte[]) L = (Package.License, p.License), E = (Package.Exe, p.Exe);
-        C("archive conforme acceptée", Try(p.Zip) == "");
+        var (files, none) = PackageArchive.Extract(new MemoryStream(p.Zip), null);
+        C("archive conforme acceptée, taille et empreinte de chaque fichier relevées", none == "" && files.Select(f => (f.Name, f.Size, f.Sha256)).SequenceEqual([(Package.License, p.License.Length, Package.Hash(p.License)), (Package.Exe, p.Exe.Length, Package.Hash(p.Exe))]));
         foreach (var (name, extra) in new[] { ("fichier de trop", "script.ps1"), ("chemin qui remonte", "../../Saumon-TestHardware.exe"), ("chemin absolu", @"C:\Windows\a.dll"), ("flux alternatif", "LICENSE:cache"), ("dossier", "sous-dossier/"), ("même nom en majuscules", "SAUMON-TESTHARDWARE.EXE"), ("même nom avec un point final", "LICENSE.") })
             C($"refusée : {name}", Try(ZipOf(L, E, (extra, [1]))) != "" && Try(ZipOf((extra, p.License), E)) != "");
         C("refusée : même fichier deux fois, fichier absent, vide", Try(ZipOf(E, E)) != "" && Try(ZipOf(E)) != "" && Try(ZipOf()) != "");
-        C("refusée : contenu changé à taille égale, plus court, plus long", Try(ZipOf(L, (Package.Exe, Bytes(p.Exe.Length, 99)))) != "" && Try(ZipOf(L, (Package.Exe, p.Exe[..^1]))) != "" && Try(ZipOf(L, (Package.Exe, [.. p.Exe, 0]))) != "");
+        C("refusée : fichier vide", Try(ZipOf(L, (Package.Exe, []))).Contains("limites"));
+        // Remplace une valeur de la table du ZIP, partout où elle figure.
+        static byte[] Patch(byte[] zip, uint from, uint to) { var b = zip.ToArray(); for (int i = 0; i <= b.Length - 4; i++) if (BitConverter.ToUInt32(b, i) == from) BitConverter.TryWriteBytes(b.AsSpan(i), to); return b; }
+        uint crc;
+        using (var z = new ZipArchive(new MemoryStream(p.Zip))) crc = z.GetEntry(Package.Exe)!.Crc32;
+        C("refusée : contenu qui ne donne pas la somme de contrôle du ZIP", Try(Patch(p.Zip, crc, crc ^ 1)) != "");
         C("refusée : archive tronquée ou qui n'en est pas une", Try(p.Zip[..(p.Zip.Length / 2)]) != "" && Try(new byte[1000]) != "");
         byte[] link;
         using (var s = new MemoryStream())
@@ -538,8 +531,8 @@ internal static partial class UpdateSelfTest
         C("refusée : lien symbolique", Try(link).Contains("ordinaire"));
         // Taille annoncée fausse : l'en-tête ment, le contenu réel est compté.
         var bomb = ZipOf(L, (Package.Exe, new byte[5_000_000]));
-        for (int i = 0; i < bomb.Length - 4; i++) if (BitConverter.ToInt32(bomb, i) == 5_000_000) BitConverter.TryWriteBytes(bomb.AsSpan(i), p.Exe.Length);
-        C("refusée : contenu plus grand que la taille annoncée", Try(bomb) != "");
+        C("refusée : contenu plus grand que la taille annoncée", Try(Patch(bomb, 5_000_000, 300_000)) != "");
+        C("refusée : contenu annoncé au-delà du plafond", Try(Patch(bomb, 5_000_000, (uint)Package.MaxExpanded + 1)).Contains("limites"));
     }
 
     static void Downloads(Action<string, bool> C, Func<Site> fresh)
@@ -550,7 +543,6 @@ internal static partial class UpdateSelfTest
 
         var s = fresh();
         var p = s.New();
-        s.Net.Digest = "sha256:" + Package.Hash(p.Zip);
         using (var u = s.Service())
         {
             double last = 0; bool grew = true;
@@ -559,7 +551,7 @@ internal static partial class UpdateSelfTest
             C("la recherche ne demande aucun fichier", s.Net.Count("/assets/") == 0);
             u.DownloadAsync().GetAwaiter().GetResult();
             C("téléchargement accepté : vérifié, prêt, avancement croissant jusqu'au bout", u.Staged == p.V && u.Phase == UpdatePhase.Ready && grew && last == 1 && s.IsOld && s.Untouched);
-            C("signature et manifeste demandés avant le paquet", s.Net.Asked.Where(a => a.Url.Contains("/releases/assets/")).Select(a => a.Url[^1]).SequenceEqual("321"));
+            C("un seul fichier demandé : le paquet", s.Net.Asked.Where(a => a.Url.Contains("/releases/assets/")).Select(a => a.Url[^1]).SequenceEqual("1"));
             C("aucun fichier installé, l'auxiliaire n'est pas lancé", s.Helpers == 0);
         }
         var acl = new DirectoryInfo(s.Work).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().Select(r => r.IdentityReference).ToList();
@@ -572,13 +564,12 @@ internal static partial class UpdateSelfTest
             C("paquet modifié après report : installation refusée, version conservée", !ok && u.Message.StartsWith("Le fichier reçu n'a pas pu être vérifié", StringComparison.Ordinal) && Refused(s, u));
         }
 
-        s = fresh(); p = s.New();
-        using (var u = s.Service(TrustedKeys.None))
+        s = fresh(); p = s.New(); s.Net.Digest = _ => null;
+        using (var u = s.Service())
         {
             Get(u);
-            C("clé publique absente : version annoncée, installation indisponible et expliquée, rien n'est demandé", u.Offer == p.V && u.Message.Contains("clé publique") && s.Net.Count("/assets/") == 0 && !Directory.Exists(s.Work));
+            C("empreinte absente : version annoncée, installation indisponible et expliquée, rien n'est demandé", u.Offer == p.V && u.Message.Contains("empreinte") && s.Net.Count("/assets/") == 0 && !Directory.Exists(s.Work));
         }
-        using (var other = ECDsa.Create(ECCurve.NamedCurves.nistP256)) using (var u = s.Service(Trust(other))) { Get(u); C("signature d'une autre clé : refus avant même de demander le paquet", Refused(s, u) && u.Message.Contains("signature") && s.Net.Count("/assets/1") == 0); }
 
         void Bad(string name, Action<Site, Parcel> spoil, string word)
         {
@@ -587,12 +578,12 @@ internal static partial class UpdateSelfTest
             Get(u);
             C(name, Refused(t, u) && u.Message.Contains(word, StringComparison.Ordinal));
         }
-        Bad("manifeste changé après signature", (_, q) => q.Manifest = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(q.Manifest).Replace("0.2.2", "0.2.2 ")), "signature");
-        Bad("paquet tronqué, tailles différentes", (_, q) => q.Zip = q.Zip[..^100], "manifeste");
-        Bad("paquet remplacé à taille égale : empreinte refusée", (_, q) => q.Zip = [.. q.Zip[..^30], .. new byte[30]], "empreinte");
-        Bad("empreinte de GitHub différente du manifeste", (t, _) => t.Net.Digest = "sha256:" + new string('0', 64), "GitHub");
-        Bad("manifeste signé d'une autre version", (t, q) => { var old = new Parcel("0.2.1", t.Key, q.Exe, q.License); (q.Manifest, q.Signature) = (old.Manifest, old.Signature); }, "manifeste");
-        Bad("paquet signé contenant un fichier de trop", (t, q) => { q.Zip = ZipOf((Package.License, q.License), (Package.Exe, q.Exe), ("installer.cmd", [1])); q.Manifest = q.Describe().ToBytes(); q.Signature = ManifestSignature.Sign(q.Manifest, t.Key); }, "nombre de fichiers");
+        Bad("paquet reçu différent à taille égale : empreinte refusée", (t, _) => t.Net.Body = d => new MemoryStream([.. d[..^30], .. new byte[30]]), "empreinte");
+        Bad("un seul bit faux dans le paquet reçu : empreinte refusée", (t, _) => t.Net.Body = d => { var b = d.ToArray(); b[b.Length / 2] ^= 1; return new MemoryStream(b); }, "empreinte");
+        Bad("empreinte annoncée d'un autre fichier", (t, _) => t.Net.Digest = _ => "sha256:" + new string('0', 64), "GitHub");
+        Bad("programme d'une autre version que celle annoncée", (t, _) => t.Built = () => new(0, 2, 1), "n'est pas Saumon-TestHardware 0.2.2");
+        Bad("autre programme sous notre nom", (t, _) => t.Built = () => null, "n'est pas Saumon-TestHardware 0.2.2");
+        Bad("paquet contenant un fichier de trop", (_, q) => q.Zip = ZipOf((Package.License, q.License), (Package.Exe, q.Exe), ("installer.cmd", [1])), "nombre de fichiers");
         Bad("connexion coupée pendant le transfert", (t, _) => t.Net.Body = d => new Slow(d, d.Length / 2, cut: true), "coupée");
         Bad("transfert plus court que prévu", (t, _) => t.Net.Body = d => new MemoryStream(d[..^1]), "taille reçue");
         Bad("transfert fini trop tôt sans taille annoncée", (t, _) => t.Net.Body = d => { var b = new Slow(d[..^1], 1); b.Go.SetResult(); return b; }, "coupée");
