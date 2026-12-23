@@ -288,7 +288,7 @@ Règles particulières :
 
 Pendant une campagne, un incident grave (plantage du test, calcul faux vérifié, erreurs, incident de Windows pendant le test) arrête proprement les tests suivants, avec une explication : ce n'est pas une erreur de calcul en soi, et rien n'est relancé automatiquement. Une référence indécidable ou un simple ralentissement de disque n'arrête pas la campagne.
 
-Les plantages de programmes viennent du journal Application de Windows. Seuls comptent les accès mémoire impossibles, les instructions invalides et les arrêts internes du moteur .NET ; ceux de l'application elle-même sont écartés. Le rapport cite le nom des programmes, jamais leur chemin.
+Les plantages de programmes viennent du journal Application de Windows. Seuls comptent les accès mémoire impossibles, les instructions invalides et les arrêts internes du moteur .NET ; ceux de l'application elle-même et de ses processus de test sont écartés, y compris pour un module partagé. Ce qui précède une réinitialisation, ou la réparation du composant concerné, est retiré avant toute comparaison ; deux plantages au même endroit à plus de 30 jours d'écart ne sont pas rapprochés. Le rapport cite le nom des programmes, jamais leur chemin, et masque le nom du compte Windows dans les dossiers.
 
 Des rapports de démonstration, sur données fictives, sont dans `docs/demo` (régénérés par `Saumon-TestHardware.exe --demo docs/demo`).
 

@@ -32,27 +32,32 @@ public static class Programs
         return new AppFault(e.Time, app, family.ToLowerInvariant(), module, system, code, e.Values[7].TrimStart('0').ToLowerInvariant(), e.Record);
     }
 
+    /// L'application elle-même et ses processus de test : leurs plantages ont leur propre trace et n'appuient jamais une piste.
+    static bool Own(AppFault f) => f.App.StartsWith("Saumon-TestHardware", StringComparison.OrdinalIgnoreCase);
+    static bool Near(AppFault a, AppFault b) => Math.Abs((a.Time - b.Time).TotalDays) <= WindowDays;
+
     /// Module étranger (surcouche, antivirus, pilote) qui plante dans plusieurs programmes.
     static List<IGrouping<string, AppFault>> Foreign(IEnumerable<AppFault> all) =>
         all.Where(f => !f.SystemModule).GroupBy(f => f.Module.ToLowerInvariant()).Where(g => g.Select(f => f.Family).Distinct().Count() >= 2).ToList();
 
     /// Plantages sans explication logicielle visible : ni l'application elle-même, ni un endroit déjà vu, ni un module étranger partagé.
+    /// Seuls les plantages fournis comptent, et seulement à moins de 30 jours l'un de l'autre : à l'appelant de retirer d'abord ce qui est archivé ou réparé.
     public static List<AppFault> Varied(IReadOnlyList<AppFault> all)
     {
-        var mine = all.Where(f => Codes.Contains(f.Code) && !f.App.StartsWith("Saumon-TestHardware", StringComparison.OrdinalIgnoreCase)).ToList();
-        var foreign = Foreign(mine).SelectMany(g => g).ToHashSet();
+        var mine = all.Where(f => Codes.Contains(f.Code) && !Own(f)).ToList();
+        var foreign = Foreign(mine).SelectMany(g => g.Where(f => g.Any(o => o.Family != f.Family && Near(o, f)))).ToHashSet();
         return mine.Where(f => !foreign.Contains(f))
             .GroupBy(f => (Where: f.Module.Equals("unknown", StringComparison.OrdinalIgnoreCase) ? f.App.ToLowerInvariant() : f.Module.ToLowerInvariant(), f.Offset))
-            .Where(g => g.Count() == 1).SelectMany(g => g).OrderBy(f => f.Time).ToList();
+            .SelectMany(g => g.Where(f => g.Count(o => Near(o, f)) == 1)).OrderBy(f => f.Time).ToList();
     }
 
     public static void Analyse(EventHistory history, ComponentReport cpu, ComponentReport ram, ComponentReport soft, Func<ComponentReport?, DateTime, bool> counts, Func<uint, bool> corruption)
     {
-        var varied = Varied(history.Faults);
         foreach (var c in new[] { cpu, ram })
         {
             (int Weight, List<AppFault> Faults, int Families, bool Blue) best = (0, [], 0, false);
-            var mine = varied.Where(f => counts(c, f.Time)).ToList();
+            // Ce qui est archivé ou réparé pour ce composant est retiré avant toute comparaison : il ne doit plus rien changer, dans un sens ni dans l'autre.
+            var mine = Varied([.. history.Faults.Where(f => counts(c, f.Time))]);
             // Fenêtre glissante : des plantages dispersés sur des mois ne sont pas rapprochés. À poids égal, la plus récente l'emporte.
             foreach (var end in mine)
             {
@@ -70,7 +75,7 @@ public static class Programs
                 + " : un seul logiciel l'explique mal. Le processeur ou la mémoire vive sont à vérifier en premier, sans exclure un logiciel présent partout (antivirus, pilote)", last)
                 { When = [.. best.Faults.Select(f => f.Time)], Solidity = "Piste à vérifier" });
         }
-        foreach (var g in Foreign(history.Faults.Where(f => Codes.Contains(f.Code) && counts(soft, f.Time))).Where(g => g.Select(f => f.Family).Distinct().Count() >= Few))
+        foreach (var g in Foreign(history.Faults.Where(f => Codes.Contains(f.Code) && !Own(f) && counts(soft, f.Time))).Where(g => g.Select(f => f.Family).Distinct().Count() >= Few))
             soft.Evidence.Add(new(1, $"Le module {g.First().Module} apparaît dans les plantages de {g.Select(f => f.Family).Distinct().Count()} programmes différents ({Names([.. g])}), le dernier le {g.Max(f => f.Time):dd/MM/yyyy} : mettez à jour ou retirez le logiciel qui l'installe. Un module cité n'est pas forcément fautif", g.Max(f => f.Time))
                 { When = [.. g.Select(f => f.Time)], Solidity = "Piste à vérifier" });
     }

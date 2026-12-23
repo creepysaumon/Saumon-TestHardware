@@ -45,7 +45,7 @@ public static class SelfTest
             t.AppendLine($"[{c.VerdictText}] {c.Title}");
             foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Display} {e.Relief}");
         }
-        return (d, Report.Html(sys, d, results), t.ToString());
+        return (d, Report.Html(sys, d, results), Mask.Paths(t.ToString()));
     }
 
     public static int Run(string only = "")

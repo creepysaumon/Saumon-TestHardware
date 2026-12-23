@@ -206,6 +206,11 @@ public static class RecoverySelfTest
 
     static void Masks(Action<string, bool> C)
     {
-        C("chemins : nom du compte masqué, le reste lisible", Mask.Paths(@"dans C:\Users\Jean Dupont\AppData\x, D:\Essais\y") == @"dans C:\Users\…\AppData\x, D:\Essais\y" && Mask.Paths(@"C:\\Users\\jean\\a") == @"C:\\Users\\…\\a" && Mask.Paths(@"C:\Users\Public\z") == @"C:\Users\Public\z");
+        C("chemins : nom du compte masqué, le reste lisible", Mask.Paths(@"dans C:\Users\Jean Dupont\AppData\x, D:\Essais\y") == @"dans C:\Users\…\AppData\x, D:\Essais\y" && Mask.Paths(@"C:\\Users\\jean\\a") == @"C:\\Users\\…\\a" && Mask.Paths(@"C:\Users\Public\z") == @"C:\Users\Public\z"
+            && Mask.Paths(@"dans C:\Users\jean, faute de place. Suite") == @"dans C:\Users\…, faute de place. Suite");
+        // Texte d'un essai refusé, qui cite le dossier choisi : visible dans l'application, masqué dans ce qui se partage.
+        var refused = new TestResult { Id = "disk:SA", Key = "disk:SA", Title = "Disque", Status = TestStatus.Skipped, Start = DateTime.Now, Notes = [@"Windows refuse la création du fichier dans C:\Users\prenom.nom\Essais"] };
+        var (_, html, text) = SelfTest.Compose(new SystemInfo(), new EventHistory(), [refused], [], Period.Empty);
+        C("rapport : nom du compte masqué dans la page et dans le texte", html.Contains("Windows refuse") && !html.Contains("prenom.nom") && !text.Contains("prenom.nom"));
     }
 }
