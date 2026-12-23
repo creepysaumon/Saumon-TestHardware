@@ -1,132 +1,135 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 CreepySaumon
 
-using System.Diagnostics;
-using System.Runtime.InteropServices;
+using System.Globalization;
+using Microsoft.Win32.SafeHandles;
+using Saumon.Core;
 
 namespace Saumon.Workers;
 
-/// Écrit un fichier temporaire sans cache Windows, le relit et le compare, puis fait des lectures aléatoires.
-/// Ne touche jamais aux fichiers existants.
-public static unsafe class DiskTest
+/// Paramètres validés du test disque, avant toute création de fichier. Toute valeur hors bornes, ambiguë ou incompatible est refusée.
+public sealed record DiskArgs(string Root, string? Folder, long Size, long Budget, string Mode, string Pattern, ulong Seed, int Depth, double Rest, bool Inject)
 {
-    public const string FolderName = "Saumon-TestHardware.tmp";
-    const int Block = 8 << 20;
+    public const double MaxGb = 64;
+    static readonly HashSet<string> Known = ["path", "folder", "sizegb", "maxgb", "mode", "pattern", "seed", "depth", "rest", "seconds", "standalone", "inject"];
 
-    public static void Run(WorkerContext ctx)
+    public static DiskArgs Parse(WorkerContext ctx)
     {
+        if (ctx.Keys.FirstOrDefault(k => !Known.Contains(k)) is { } unknown) throw new ArgumentException($"Paramètre inconnu pour le test disque : {unknown}");
         string root = ctx.Arg("path", "");
-        if (root == "") throw new NotSupportedException("Aucun disque indiqué.");
-        long free = new DriveInfo(root).AvailableFreeSpace;
-        long size = Math.Min((long)(ctx.Number("sizegb", 2) * (1L << 30)), (free - (5L << 30)) / 2) / Block * Block;
-        if (size < 256L << 20) throw new NotSupportedException($"Pas assez d'espace libre sur {root}");
-
-        string dir = Path.Combine(root, FolderName);
-        byte* w = (byte*)NativeMemory.AlignedAlloc(Block, 4096), r = (byte*)NativeMemory.AlignedAlloc(Block, 4096);
-        double slowest = 0;
-        int stalls = 0;
-        var rnd = new Random(1);
-        ulong seed = (ulong)DateTime.Now.Ticks;
-
-        double Timed(Action io, string what)
-        {
-            var sw = Stopwatch.StartNew();
-            io();
-            double ms = sw.Elapsed.TotalMilliseconds;
-            slowest = Math.Max(slowest, ms);
-            if (ms > 3000 && ++stalls <= 20) ctx.Error("disk", $"{root} : le disque s'est figé {ms / 1000:F1} s pendant {what}", kind: "stall");
-            return ms;
-        }
-
-        try
-        {
-            Directory.CreateDirectory(dir);
-            const FileOptions noBuffering = (FileOptions)0x20000000;
-            using var h = File.OpenHandle(Path.Combine(dir, $"test-{Environment.ProcessId}.bin"), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-                noBuffering | FileOptions.WriteThrough | FileOptions.DeleteOnClose);
-
-            double Verify(long at, int len)
-            {
-                int got = 0;
-                double ms = Timed(() => got = RandomAccess.Read(h, new Span<byte>(r, len), at), "une lecture");
-                Fill(w, len, seed, at);
-                if (got == len && new Span<byte>(r, len).SequenceEqual(new Span<byte>(w, len))) return ms;
-                RandomAccess.Read(h, new Span<byte>(r, len), at);
-                bool transient = new Span<byte>(r, len).SequenceEqual(new Span<byte>(w, len));
-                ctx.Error("disk", $"{root} : données relues différentes à {at / 1e6:F0} Mo" + (transient ? " (correctes à la seconde lecture)" : " (erreur persistante)"), kind: "data");
-                return ms;
-            }
-
-            ctx.Step($"{root} écriture de {size / (double)(1L << 30):F1} Go");
-            double ioMs = 0;
-            long done = 0;
-            // L'écriture prend au plus 40 % du temps, la relecture doit suivre.
-            for (; done < size && !ctx.Stop && ctx.Elapsed < ctx.Seconds * 0.4; done += Block)
-            {
-                Fill(w, Block, seed, done);
-                if (ctx.Inject && done == Block) w[777] ^= 4;
-                long at = done;
-                ioMs += Timed(() => RandomAccess.Write(h, new ReadOnlySpan<byte>(w, Block), at), "une écriture");
-            }
-            if (done == 0) return;
-            ctx.Note($"{root} écriture : {done / 1e9:F1} Go à {done / 1e6 / (ioMs / 1000):F0} Mo/s");
-
-            for (int pass = 1; !ctx.Expired; pass++)
-            {
-                ctx.Step($"{root} relecture et comparaison, passe {pass}");
-                ioMs = 0;
-                long read = 0;
-                for (long at = 0; at < done && !ctx.Expired; at += Block) { ioMs += Verify(at, Block); read += Block; }
-                if (pass == 1 && read > 0) ctx.Note($"{root} lecture : {read / 1e6 / (ioMs / 1000):F0} Mo/s" + (read < done ? " (relecture incomplète, durée trop courte)" : ""));
-                if (ctx.Expired) break;
-                ctx.Step($"{root} lectures aléatoires");
-                double until = Math.Min(ctx.Seconds, ctx.Elapsed + 15);
-                while (!ctx.Stop && ctx.Elapsed < until)
-                {
-                    int len = 4096 << rnd.Next(0, 9);
-                    Verify(rnd.NextInt64((done - len) / 4096 + 1) * 4096, len);
-                }
-            }
-            ctx.Note($"{root} accès le plus lent : {slowest:F0} ms");
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            int code = e.HResult & 0xFFFF;
-            // 112 = disque plein, 5 = accès refusé : ce ne sont pas des pannes matérielles.
-            if (code is 112 or 5 || e is UnauthorizedAccessException) throw new NotSupportedException($"{root} : {e.Message}");
-            ctx.Error("disk", $"{root} : erreur d'entrée-sortie {code}, {e.Message}", kind: "io");
-        }
-        finally
-        {
-            NativeMemory.AlignedFree(w);
-            NativeMemory.AlignedFree(r);
-            try { Directory.Delete(dir); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
+        string? folder = ctx.Keys.Contains("folder") ? ctx.Arg("folder", "") : null;
+        if (DiskSession.CheckForm(root, folder) is { } why) throw new ArgumentException(why);
+        double gb = ctx.Number("sizegb", 2), max = ctx.Number("maxgb", gb);
+        if (gb is <= 0 or > MaxGb) throw new ArgumentException($"Taille refusée : sizegb={gb} (entre 0 et {MaxGb})");
+        if (max is <= 0 or > MaxGb) throw new ArgumentException($"Budget refusé : maxgb={max} (entre 0 et {MaxGb})");
+        string mode = ctx.Arg("mode", "full");
+        if (mode is not ("full" or "serve" or "replay")) throw new ArgumentException($"Mode refusé : {mode} (full, serve ou replay)");
+        bool inject = ctx.Inject;
+        if (inject && mode != "full") throw new ArgumentException("L'injection n'existe qu'en mode full");
+        string pattern = ctx.Arg("pattern", DiskPattern.V2);
+        if (pattern is not (DiskPattern.V1 or DiskPattern.V2)) throw new ArgumentException($"Motif refusé : {pattern} (v1 ou v2)");
+        string s = ctx.Arg("seed", "");
+        bool hex = s.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+        ulong seed = s == "" ? (ulong)DateTime.UtcNow.Ticks * 0x9E3779B97F4A7C15
+            : ulong.TryParse(hex ? s[2..] : s, hex ? NumberStyles.HexNumber : NumberStyles.None, CultureInfo.InvariantCulture, out var v) ? v : throw new ArgumentException($"Graine illisible : {s}");
+        double d = ctx.Number("depth", 1);
+        if (d is not (1 or 4)) throw new ArgumentException($"Profondeur refusée : {d} (1 ou 4)");
+        double rest = ctx.Number("rest", 0);
+        if (rest is < 0 or > 600) throw new ArgumentException($"Repos refusé : {rest} s (entre 0 et 600)");
+        return new DiskArgs(root, folder, (long)(gb * (1L << 30)), (long)(max * (1L << 30)), mode, pattern, seed, (int)d, rest, inject);
     }
 
-    static void Fill(byte* p, int len, ulong seed, long offset)
+    /// Réserve d'espace libre à ne jamais entamer : 5 Gio, plus 10 Gio sur le volume de Windows.
+    public static long ReserveFor(string root) => (5L << 30) + (string.Equals(Path.GetPathRoot(Environment.SystemDirectory), root, StringComparison.OrdinalIgnoreCase) ? 10L << 30 : 0);
+
+    /// Plafond lié à l'espace libre : la moitié de ce qui reste au-delà de la réserve.
+    public static long SpaceCap(long free, long reserve) => Math.Max(0, (free - reserve) / 2);
+}
+
+/// Écrit un fichier temporaire sans cache Windows, le relit et le compare, puis fait des lectures aléatoires.
+/// Ne touche jamais aux fichiers existants, n'écrit jamais en dehors du fichier qu'il vient de créer.
+public static class DiskTest
+{
+    public const string FolderName = DiskSession.FolderName;
+    public const long MinBytes = 256L << 20;
+
+    static bool _paused = true;
+
+    public static DiskSummary Run(WorkerContext ctx)
     {
-        ulong* q = (ulong*)p;
-        ulong first = (ulong)offset / 8;
-        for (int i = 0; i < len / 8; i++)
+        var a = DiskArgs.Parse(ctx);
+        // Espace contrôlé avant la création du fichier : plan annulé plutôt qu'un disque rempli.
+        long free = new DriveInfo(a.Root).AvailableFreeSpace, reserve = DiskArgs.ReserveFor(a.Root);
+        long size = Math.Min(Math.Min(a.Size, a.Budget), DiskArgs.SpaceCap(free, reserve)) / DiskEngine.Block * DiskEngine.Block;
+        if (size < MinBytes) throw new NotSupportedException($"{a.Root} : pas assez d'espace libre pour un essai sûr ({DiskSummary.Size(free)} libres, réserve de {DiskSummary.Size(reserve)} gardée). Aucun fichier créé");
+        var align = Native.Alignment(a.Root[0]);
+        using var session = DiskSession.Create(a.Root, a.Folder);
+        var io = new FileIo(session, align);
+        if (align is { Offset: not 0 } al) ctx.Note($"{a.Root} : partition décalée de {al.Offset} octets par rapport au secteur physique");
+        ctx.Note($"{a.Root} : fichier d'essai créé sur le volume vérifié ({session.Volume.FileSystem}), secteurs logique {io.LogicalSector} et physique {io.PhysicalSector} octets"
+            + (align == null ? " (taille physique inconnue : alignement prudent sur 4 Kio)" : ""));
+        var o = new DiskOptions
         {
-            ulong v = seed + (first + (ulong)i) * 0x9E3779B97F4A7C15;
-            v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9;
-            q[i] = v ^ (v >> 27);
+            Target = a.Root, Size = size, Min = MinBytes, Seconds = ctx.Seconds, Seed = a.Seed, Pattern = a.Pattern, Inject = a.Inject, Budget = a.Budget,
+            Reserve = reserve, Depth = a.Depth, Rest = a.Rest, Profile = $"{ctx.Seconds / 60:0.#} min",
+        };
+        if (a.Mode == "serve")
+        {
+            // Commandes du coordinateur, une par ligne : read, rest, stop. Fin de l'entrée = arrêt : jamais de processus orphelin.
+            o.Paused = () => Volatile.Read(ref _paused);
+            new Thread(() =>
+            {
+                using var r = new StreamReader(Console.OpenStandardInput());
+                while (r.ReadLine() is { } line)
+                    switch (line.Trim())
+                    {
+                        case "read": Volatile.Write(ref _paused, false); break;
+                        case "rest": Volatile.Write(ref _paused, true); break;
+                        case "stop": ctx.Stop = true; return;
+                    }
+                ctx.Stop = true;
+            }) { IsBackground = true }.Start();
         }
+        var sum = DiskEngine.Run(io, o, new CtxClock(ctx), new CtxSink(ctx, a.Root));
+        sum.Volume = session.Volume.Digest;
+        sum.Mode = a.Mode;
+        ctx.Note($"{a.Root} : {sum.Coverage}. Voie : {io.Mode}");
+        return sum;
     }
 
-    /// Supprime les fichiers laissés par un arrêt brutal pendant un test.
-    public static void CleanLeftovers()
+    /// Supprime seulement les fichiers d'essai dont la propriété est établie (voir DiskSession.CleanLeftovers).
+    public static DiskSession.CleanReport CleanLeftovers() => DiskSession.CleanLeftovers();
+
+    sealed class CtxClock(WorkerContext ctx) : IDiskClock
     {
-        foreach (var d in DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady))
-            try
-            {
-                string dir = Path.Combine(d.Name, FolderName);
-                if (!Directory.Exists(dir)) continue;
-                foreach (var f in Directory.GetFiles(dir, "test-*.bin")) File.Delete(f);
-                Directory.Delete(dir);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        public double Elapsed => ctx.Elapsed;
+        public bool Stop => ctx.Stop;
+        public void Wait(double until) => ctx.Wait(until);
+    }
+
+    sealed class CtxSink(WorkerContext ctx, string root) : IDiskSink
+    {
+        public void Step(string text) => ctx.Step(text);
+        public void Note(string text) => ctx.Note(text);
+        public void Error(string text, DiskFault fault) => ctx.Error("disk", text, kind: fault.Kind, disk: fault);
+        public void Update(DiskFault fault) => ctx.Send(new Msg { T = "replay", DiskFault = fault, Text = root });
+        public void Tick() => ctx.Tick();
+        public void SequentialRead(long bytes, double seconds) => ctx.SequentialRead(bytes, seconds);
+    }
+
+    /// Accès réel, sans cache de Windows, au seul fichier de la session. Ne promet rien sur le cache interne du SSD.
+    sealed class FileIo(DiskSession session, (int Logical, int Physical, int Offset)? align) : IDiskIo, IDiskQueue
+    {
+        readonly SafeFileHandle _h = session.Handle;
+        int _checks;
+        public int LogicalSector { get; } = align?.Logical is int l and >= 512 ? l : 512;
+        public int PhysicalSector { get; } = align?.Physical is int p and >= 512 ? Math.Max(p, align.Value.Logical) : 4096;
+        public string Mode => "sans cache de Windows, écriture immédiate ; le cache interne du SSD n'est pas contourné";
+        public int Write(long at, ReadOnlySpan<byte> data) { RandomAccess.Write(_h, data, at); return data.Length; }
+        public int Read(long at, Span<byte> data) => RandomAccess.Read(_h, data, at);
+        public Task<int> ReadAsync(long at, Memory<byte> data) => RandomAccess.ReadAsync(_h, data, at).AsTask();
+        // Contrôle de la cible tous les 4 blocs : un changement de support ou de montage arrête l'essai.
+        public string? Check() => ++_checks % 4 == 1 ? session.Check() : null;
+        public long? Free() { try { return new DriveInfo(session.Volume.Root).AvailableFreeSpace; } catch (IOException) { return null; } }
     }
 }

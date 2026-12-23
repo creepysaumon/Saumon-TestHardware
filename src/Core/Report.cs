@@ -15,6 +15,7 @@ public static class Report
         TestStatus.Crashed => "Test planté",
         TestStatus.PcCrash => "Arrêt du PC",
         TestStatus.Skipped => "Non concluant",
+        TestStatus.Inventory => "État relevé, sans test",
         _ => "Interrompu",
     };
 
@@ -43,7 +44,7 @@ public static class Report
         var cascades = d.Cascades.ToList();
         if (cascades.Count > 0)
         {
-            string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? key;
+            string Name(string key) => d.Components.FirstOrDefault(c => c.Key == key)?.Title ?? (key.StartsWith("disk:", StringComparison.Ordinal) ? "disque absent de cette machine" : key); // jamais de numéro de série brut
             b.Append("<h2>Incidents</h2>").Append($"<p class=m>{E(Counts(d))}</p>");
             foreach (var i in cascades)
             {
@@ -62,6 +63,7 @@ public static class Report
             foreach (var e in c.Evidence) b.Append($"<li{(e.Effective == 0 ? " class=m" : "")}>{E(e.Display)}{(e.Relief == "" ? "" : $" <i>({E(e.Relief)})</i>")}</li>");
             foreach (var p in c.Passed) b.Append($"<li class=m>{E(p)}</li>");
             b.Append("</ul>");
+            if (c.Paths.Count > 0) b.Append("<p class=m>Par chemin :</p><ul>").Append(string.Concat(c.Paths.Select(p => $"<li>{E(p)}</li>"))).Append("</ul>");
             if (c.Next != "") b.Append($"<p>{E(c.Next)}</p>");
             if (c.Advice.Count > 0) b.Append("<b>À faire</b><ul>").Append(string.Concat(c.Advice.Select(a => $"<li>{E(a.Text)}</li>"))).Append("</ul>");
             b.Append("</section>");
@@ -82,6 +84,22 @@ public static class Report
         var gpu = results.Where(r => r.Gpus != null || r.Errors.Any(e => e.Gpu != null)).TakeLast(10).Reverse().ToList();
         if (gpu.Count > 0) b.Append("<h2>Détail des tests des cartes graphiques</h2>");
         foreach (var r in gpu) GpuText.Html(b, r);
+        var disk = results.Where(r => r.Disk != null || r.Errors.Any(e => e.Disk != null)).TakeLast(10).Reverse().ToList();
+        if (disk.Count > 0) b.Append("<h2>Détail des supports de stockage</h2>");
+        foreach (var r in disk)
+        {
+            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r.Status))}</h3><ul>");
+            foreach (var l in DiskText.Lines(r)) b.Append($"<li>{E(l)}</li>");
+            b.Append("</ul>");
+        }
+        var board = results.Where(r => r.Board != null).TakeLast(5).Reverse().ToList();
+        if (board.Count > 0) b.Append("<h2>Carte mère et interconnexions</h2><p class=m>Aucune mesure de tension, d'étage d'alimentation ou de piste : seuls les chemins observables par le système sont décrits ou sollicités.</p>");
+        foreach (var r in board)
+        {
+            b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r.Status))}</h3><ul>");
+            foreach (var l in BoardText.Lines(r.Board!)) b.Append($"<li>{E(l)}</li>");
+            b.Append("</ul>");
+        }
         b.Append("<h2>Configuration</h2><table>");
         foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
         b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");
@@ -103,8 +121,12 @@ public static class Report
                 : $"{c.Name} : non testable. {c.Reason}")));
         else l.AddRange(s.Gpus.Select(g => ("Carte graphique", g)));
         if (s.GpuNote != "") l.Add(("Détection des cartes graphiques", GpuText.Clean(s.GpuNote)));
-        l.AddRange(s.Disks.Select(d => ("Disque " + d.Number, $"{d.Title}, {d.Size / 1e9:F0} Go, micrologiciel {d.Firmware}" +
-            (d.Nvme is { } n ? $", {n.TemperatureC} °C, usure {n.UsedPct} %, {n.MediaErrors} erreur d'intégrité, {n.UnsafeShutdowns} coupures brutales" : ""))));
+        // Valeur absente : « inconnue », jamais 0. Aucun numéro de série.
+        static string U<T>(T? v, string unit = "") where T : struct => v is { } x ? $"{x}{unit}" : "inconnue";
+        l.AddRange(s.Disks.Select(d => ("Disque " + d.Number, $"{d.Title}, {d.Size / 1e9:F0} Go, micrologiciel {(d.Firmware == "" ? "inconnu" : d.Firmware)}, bus {d.BusName}, type {(d.Media == "inconnu" ? "non déclaré" : d.Media)}" +
+            (d.Nvme is { } n ? $", température {U(n.TemperatureC, " °C")}, usure {U(n.UsedPct, " %")}, erreurs d'intégrité {U(n.MediaErrors)}, coupures brutales {U(n.UnsafeShutdowns)}" : "")
+            + (d.Mapping != "" ? $" ; {d.Mapping}" : "") + (d.HealthNote != "" ? $" ; informations absentes : {d.HealthNote}" : ""))));
+        l.AddRange(Topology.Describe(s.Devices, s.Disks).Select(t => ("Liaisons (lecture passive)", t)));
         return l;
     }
 }

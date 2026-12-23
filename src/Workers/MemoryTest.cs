@@ -80,9 +80,9 @@ public static unsafe class MemoryTest
         ctx.Note(pass == 0 ? "Première passe de mémoire incomplète : durée trop courte" : $"{pass} passe(s) complète(s) de la mémoire");
     }
 
-    delegate void SegmentAction(ulong* p, ulong firstIndex, CoreInfo core);
+    internal delegate void SegmentAction(ulong* p, ulong firstIndex, CoreInfo core);
 
-    static void Each(WorkerContext ctx, List<CoreInfo> cores, List<nint> segs, SegmentAction act)
+    internal static void Each(WorkerContext ctx, List<CoreInfo> cores, List<nint> segs, SegmentAction act)
     {
         int next = -1;
         var threads = cores.Take(16).Select(c => new Thread(() =>
@@ -94,6 +94,7 @@ public static unsafe class MemoryTest
                 int i = Interlocked.Increment(ref next);
                 if (i >= segs.Count) return;
                 act((ulong*)segs[i], (ulong)i * (ulong)Words, c);
+                ctx.Tick(); // travail terminé, visible du parcours carte mère
             }
         }) { IsBackground = true }).ToList();
         threads.ForEach(t => t.Start());

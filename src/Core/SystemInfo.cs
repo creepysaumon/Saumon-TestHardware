@@ -9,11 +9,35 @@ using Microsoft.Win32;
 
 namespace Saumon.Core;
 
-public sealed record DiskInfo(int Number, string Model, string Firmware, long Size, string Letters, string TestPath, int ScsiPort, int Health, Native.NvmeHealth? Nvme, string Serial = "")
+/// Compteurs de fiabilité donnés par Windows (MSFT_StorageReliabilityCounter), souvent réservés à l'administrateur. Null : inconnu.
+public sealed record Reliability(int? TemperatureC, byte? WearPct, ulong? ReadErrors, ulong? WriteErrors, ulong? PowerOnHours);
+
+public sealed record DiskInfo(int Number, string Model, string Firmware, long Size, string Letters, string TestPath, int ScsiPort, int? Health, Native.NvmeHealth? Nvme, string Serial = "")
 {
     /// Le numéro Windows peut changer d'un démarrage à l'autre : le numéro de série garde le bon historique au bon disque.
     public string Key => Serial == "" ? $"disk:{Number}" : $"disk:{Serial}";
-    public string Title => $"{Model} ({string.Join(" ", Letters.Select(l => l + ":"))})";
+    public string Title => $"{Model} ({(Letters == "" ? "sans lettre" : string.Join(" ", Letters.Select(l => l + ":")))})";
+    /// Bus déclaré par Windows (STORAGE_BUS_TYPE) ; -1 inconnu.
+    public int Bus { get; init; } = -1;
+    /// SSD, HDD ou inconnu. Un bus SATA peut servir l'un ou l'autre ; le format M.2 ne dit rien du protocole.
+    public string Media { get; init; } = "inconnu";
+    /// Faux : seul l'état est consultable (pas de volume, cible ambiguë, volume réparti…). Untestable dit pourquoi.
+    public bool Testable { get; init; } = true;
+    public string Untestable { get; init; } = "";
+    /// Limite du rapprochement volume ↔ disque ↔ contrôleur ; vide si le rapprochement est sûr.
+    public string Mapping { get; init; } = "";
+    public Reliability? Counters { get; init; }
+    /// Raison des informations de santé absentes (couche observée, droit refusé…).
+    public string HealthNote { get; init; } = "";
+    /// Identifiant Plug and Play du disque, pour la topologie (jamais affiché tel quel).
+    public string Pnp { get; init; } = "";
+
+    public string BusName => Bus switch
+    {
+        1 => "SCSI", 3 => "ATA", 7 => "USB", 8 => "RAID", 10 => "SAS", 11 => "SATA", 12 => "SD", 13 => "MMC", 16 => "espace de stockage", 17 => "NVMe", 18 => "SCM", 19 => "UFS",
+        _ => "inconnu",
+    };
+    public bool IsSsd => Media == "SSD" || Bus == 17;
 }
 
 public sealed class SystemInfo
@@ -30,6 +54,8 @@ public sealed class SystemInfo
     public string Ram { get; internal set; } = "";
     public List<string> Gpus { get; private set; } = [];
     public List<DiskInfo> Disks { get; set; } = [];
+    /// Arbre Plug and Play lu passivement (topologie des liaisons) ; vide s'il est illisible.
+    public List<DevNode> Devices { get; set; } = [];
     /// Cartes vues par le processus d'inventaire OpenCL et DXGI ; null tant qu'il n'a pas répondu.
     public List<GpuDevice>? GpuCards { get; set; }
     public string GpuNote { get; set; } = "";
@@ -42,6 +68,7 @@ public sealed class SystemInfo
         List<CoreInfo> cores;
         try { cores = Native.Cores(); } catch (Exception e) when (e is InvalidDataException or System.ComponentModel.Win32Exception) { cores = []; }
         var s = new SystemInfo { Cores = cores, RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess };
+        s.Devices = Topology.Read();
         using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
         {
             s.Cpu = (k?.GetValue("ProcessorNameString") as string ?? "Processeur").Trim();
@@ -68,24 +95,98 @@ public sealed class SystemInfo
         return s;
     }
 
+    /// Volume vu par Windows : lettre, espace libre, disque annoncé, étendues physiques.
+    public sealed record VolumeProbe(char Letter, long Free, Native.DiskId? Id, List<(int Disk, long Offset, long Length)>? Extents);
+    /// Disque physique vu par Windows : identité, port, taille, identifiant Plug and Play, type de média, santé et bus déclarés (null : inconnu).
+    public sealed record PhysicalProbe(int Number, Native.DiskId? Id, int Port, long Size, string Pnp, int? MediaType, int? Health, int? Bus);
+
     static List<DiskInfo> ReadDisks()
     {
-        var wmi = Query("SELECT Index,SCSIPort,Size FROM Win32_DiskDrive").ToDictionary(o => Convert.ToInt32(o["Index"]), o => (Port: Convert.ToInt32(o["SCSIPort"] ?? -1), Size: Convert.ToInt64(o["Size"] ?? 0L)));
-        var health = Query("SELECT DeviceId,HealthStatus FROM MSFT_PhysicalDisk", @"root\Microsoft\Windows\Storage")
-            .Where(o => int.TryParse(o["DeviceId"] as string, out _)).GroupBy(o => int.Parse((string)o["DeviceId"]))
-            .ToDictionary(g => g.Key, g => Convert.ToInt32(g.First()["HealthStatus"] ?? 0));
-        return DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
-            .Select(d => (Drive: d, Id: Native.DiskOfVolume(d.Name[0])))
-            .Where(x => x.Id is { BusType: not (14 or 15) } id && !id.Model.Contains("Virtual", StringComparison.OrdinalIgnoreCase)) // disques virtuels exclus
-            .GroupBy(x => x.Id!.Number).OrderBy(g => g.Key)
-            .Select(g =>
-            {
-                var id = g.First().Id!;
-                var w = wmi.GetValueOrDefault(g.Key, (Port: -1, Size: 0L));
-                return new DiskInfo(g.Key, id.Model, id.Firmware, w.Size, string.Concat(g.Select(x => x.Drive.Name[0])),
-                    g.MaxBy(x => x.Drive.AvailableFreeSpace).Drive.Name, w.Port, health.GetValueOrDefault(g.Key), Native.ReadNvmeHealth(g.Key), id.Serial);
-            }).ToList();
+        var vols = DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady)
+            .Select(d => new VolumeProbe(d.Name[0], d.AvailableFreeSpace, Native.DiskOfVolume(d.Name[0]), Native.Extents(d.Name[0]))).ToList();
+        var msft = Query("SELECT DeviceId,HealthStatus,MediaType,BusType FROM MSFT_PhysicalDisk", @"root\Microsoft\Windows\Storage")
+            .Where(o => int.TryParse(o["DeviceId"] as string, out _)).GroupBy(o => int.Parse((string)o["DeviceId"])).ToDictionary(g => g.Key, g => g.First());
+        int? Int(ManagementObject? o, string p) { try { return o?[p] is { } v ? Convert.ToInt32(v) : null; } catch (ManagementException) { return null; } }
+        var health = msft.Where(kv => Int(kv.Value, "HealthStatus") != null).ToDictionary(kv => kv.Key, kv => Int(kv.Value, "HealthStatus")!.Value);
+        var phys = Query("SELECT Index,SCSIPort,Size,PNPDeviceID FROM Win32_DiskDrive").Select(o =>
+        {
+            int n = Convert.ToInt32(o["Index"]);
+            var m = msft.GetValueOrDefault(n);
+            return new PhysicalProbe(n, Native.DiskOfPhysical(n), Convert.ToInt32(o["SCSIPort"] ?? -1), Convert.ToInt64(o["Size"] ?? 0L), o["PNPDeviceID"] as string ?? "",
+                Int(m, "MediaType"), HealthOf(health, n), Int(m, "BusType"));
+        }).ToList();
+        var counters = Query("SELECT DeviceId,Temperature,Wear,ReadErrorsUncorrected,WriteErrorsUncorrected,PowerOnHours FROM MSFT_StorageReliabilityCounter", @"root\Microsoft\Windows\Storage")
+            .Where(o => int.TryParse(o["DeviceId"] as string, out _)).GroupBy(o => int.Parse((string)o["DeviceId"])).ToDictionary(g => g.Key, g => g.First());
+        Reliability? Counters(int n)
+        {
+            if (!counters.TryGetValue(n, out var o)) return null;
+            ulong? U(string p) { try { return o[p] is { } v ? Convert.ToUInt64(v) : null; } catch (ManagementException) { return null; } }
+            // Zéro est une valeur possible mais aussi le remplissage d'un champ non fourni : une température nulle est tenue pour inconnue.
+            return new Reliability(U("Temperature") is { } t and > 0 and < 150 ? (int)t : null, U("Wear") is { } w and <= 255 ? (byte)w : null, U("ReadErrorsUncorrected"), U("WriteErrorsUncorrected"), U("PowerOnHours"));
+        }
+        return Merge(vols, phys, Native.ReadNvmeHealth, Counters, Environment.IsPrivilegedProcess);
     }
+
+    /// Rapproche volumes, disques physiques et santé. Un rapprochement multiple ou incertain limite la portée du verdict et refuse le test ciblé.
+    public static List<DiskInfo> Merge(IEnumerable<VolumeProbe> volumes, IEnumerable<PhysicalProbe> physical, Func<int, Native.NvmeHealth?> nvme, Func<int, Reliability?> reliability, bool admin)
+    {
+        var phys = physical.GroupBy(p => p.Number).ToDictionary(g => g.Key, g => g.First());
+        var notes = new Dictionary<int, List<string>>();
+        void Note(int disk, string t) => (notes.TryGetValue(disk, out var l) ? l : notes[disk] = []).Add(t);
+        var attached = new Dictionary<int, List<VolumeProbe>>();
+        foreach (var v in volumes)
+        {
+            if (v.Id is not { } id) continue; // volume dont le disque n'est pas identifiable : ignoré plutôt que deviné
+            var disks = v.Extents?.Select(e => e.Disk).Distinct().ToList();
+            if (disks is { Count: > 1 })
+            {
+                foreach (int d in disks) Note(d, $"le volume {v.Letter}: est réparti sur plusieurs disques : test ciblé refusé, verdict limité au volume");
+                continue;
+            }
+            if (disks is [int only] && only != id.Number) { Note(id.Number, $"le volume {v.Letter}: est annoncé sur deux disques différents selon la source : test ciblé refusé"); continue; }
+            (attached.TryGetValue(id.Number, out var l) ? l : attached[id.Number] = []).Add(v);
+        }
+        var numbers = phys.Keys.Union(attached.Keys).Order().ToList();
+        var ids = numbers.ToDictionary(n => n, n => phys.GetValueOrDefault(n)?.Id ?? attached.GetValueOrDefault(n)?[0].Id);
+        var serials = ids.Values.Where(i => i is { Serial: not "" }).GroupBy(i => i!.Serial).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var list = new List<DiskInfo>();
+        foreach (int n in numbers)
+        {
+            var p = phys.GetValueOrDefault(n);
+            var id = ids[n];
+            int bus = p?.Bus ?? id?.BusType ?? -1;
+            string model = id?.Model is { Length: > 0 } m ? m : "Disque";
+            if (bus is 14 or 15 || model.Contains("Virtual", StringComparison.OrdinalIgnoreCase)) continue; // disques virtuels exclus
+            string serial = id?.Serial ?? "";
+            if (serials.Contains(serial)) { Note(n, "deux disques annoncent le même numéro de série : identité suivie par le numéro Windows, qui peut changer"); serial = ""; }
+            else if (serial == "") Note(n, "numéro de série absent : identité suivie par le numéro Windows, qui peut changer");
+            var vols = attached.GetValueOrDefault(n) ?? [];
+            string letters = string.Concat(vols.Select(v => v.Letter).Order());
+            string media = p?.MediaType switch { 4 or 5 => "SSD", 3 => "HDD", _ => bus == 17 ? "SSD" : "inconnu" };
+            if (bus == 8) Note(n, "contrôleur RAID ou VMD : le support physique derrière ce volume n'est pas identifié, verdict limité au volume et au contrôleur");
+            if (bus == 16) Note(n, "espace de stockage : verdict limité au volume");
+            if (bus == 7) Note(n, "pont USB : la santé du support est souvent masquée par le pont");
+            var health = new List<string>();
+            var nv = media == "HDD" ? null : nvme(n);
+            if (nv == null && bus == 17) health.Add("journal de santé NVMe illisible (accès refusé ou pilote)");
+            if (nv == null && bus is 7 or 8) health.Add("santé masquée par le pont ou le contrôleur");
+            var rel = reliability(n);
+            if (rel == null && bus != 17) health.Add("compteurs de fiabilité de Windows indisponibles" + (admin ? "" : " (souvent réservés à l'administrateur)"));
+            if (p?.Health == null) health.Add("état de santé non déclaré par Windows");
+            bool hasVolume = vols.Count > 0;
+            string untestable = !hasVolume ? "aucun volume avec une lettre sur ce disque : seul l'état est consultable"
+                : notes.GetValueOrDefault(n)?.FirstOrDefault(t => t.Contains("refusé")) is { } refused ? refused : "";
+            list.Add(new DiskInfo(n, model, id?.Firmware ?? "", p?.Size ?? 0, letters, hasVolume ? vols.MaxBy(v => v.Free)!.Letter + @":\" : "", p?.Port ?? -1, p?.Health, nv, serial)
+            {
+                Bus = bus, Media = media, Testable = untestable == "", Untestable = untestable, Mapping = string.Join(" ; ", notes.GetValueOrDefault(n) ?? []),
+                Counters = media == "HDD" && rel != null ? rel with { WearPct = null } : rel, HealthNote = string.Join(" ; ", health), Pnp = p?.Pnp ?? "",
+            });
+        }
+        return list;
+    }
+
+    /// État de santé déclaré par Windows (MSFT_PhysicalDisk.HealthStatus : 0 sain, 1 avertissement, 2 mauvais). Absent ou « inconnu » (5) : null, jamais « sain ».
+    public static int? HealthOf(IReadOnlyDictionary<int, int> health, int disk) => health.TryGetValue(disk, out int h) && h is 0 or 1 or 2 ? h : null;
 
     static List<ManagementObject> Query(string q, string scope = @"root\cimv2")
     {

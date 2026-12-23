@@ -53,6 +53,8 @@ public static class SelfTest
         void Check(string name, bool ok) { Out.WriteLine($"{(ok ? "OK   " : "ÉCHEC")} {name}"); if (!ok) failed++; }
         if (only == "periode") { PeriodSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "incidents") { IncidentSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
+        if (only == "carte-mere") { BoardSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
+        if (only == "disque") { DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t)); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
         if (only == "gpu") { GpuSelfTest.Run(Check); Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s)."); return failed == 0 ? 0 : 1; }
 
         var now = DateTime.Now;
@@ -110,13 +112,16 @@ public static class SelfTest
         Check("Santé du disque mauvaise : un test réussi ne l'efface pas", Diagnosis.Build(Blank(sick), new(), [Pass("disk:0", 60)]).Components.First(c => c.Key == "disk:0").Verdict == Verdict.Suspect);
         List<TestResult> old = [Fail("disk:1")];
         Store.MigrateDiskKeys(old, [disks[1] with { Serial = "S" }]);
-        Check("Anciens résultats de disque repris", old[0].Key == "disk:S" && old[0].Errors[0].Key == "disk:S");
+        // Révisé en 0.1.4 : un numéro Windows peut être réutilisé par un autre disque. Sans identité vérifiée, l'ancien historique reste à part (était : repris).
+        Check("Anciens résultats de disque : rien de transféré sur le seul numéro Windows (était : repris)", old[0].Key == "disk:1" && old[0].Errors[0].Key == "disk:1");
         // Régressions de la 0.1.1 (écrites avant correction).
         Check("Régression : un passage de zéro seconde ne blanchit pas", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 0, Credit = 0 }) == Verdict.Untested);
         var bare = new TestResult();
         Check("Régression : GPU, sortie 0 sans résumé refusée", TestRunner.Assess("gpu", "gpu", 0, false, false, true, 0, "", bare) != TestRunner.Outcome.Finished);
         PeriodSelfTest.Run(Check);
         IncidentSelfTest.Run(Check);
+        DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t));
+        BoardSelfTest.Run(Check);
         CpuSelfTest.Run(Check);
         GpuSelfTest.Run(Check);
         Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n");

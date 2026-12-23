@@ -554,6 +554,7 @@ public sealed class CpuEngine
             _env.Charge();
             if (m != null) { j.Tally.Faults++; if (!_quiet) Report(w, j, Exchange, block, m, active, altered); }
             if (!done) return;
+            _ctx.Tick();
             if (!producer && m == null) j.Tally.Add(Exchange); // seul le consommateur vérifie
         }
     }
@@ -563,6 +564,7 @@ public sealed class CpuEngine
         bool altered = false;
         Arm(j, () => altered = true);
         var m = Compute(k, j.Scratch, new(_seed, block));
+        _ctx.Tick(); // travail terminé, visible du parcours carte mère
         j.Scratch.Alter = null;
         if (m == null) { j.Tally.Add(k); return true; }
         j.Tally.Faults++;

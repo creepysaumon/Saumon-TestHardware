@@ -28,6 +28,10 @@ public partial class MainWindow : Window
     readonly HashSet<string> _unchecked = [];
     int? _cpuSeconds; // durée choisie pour le processeur seul, gardée pendant la session ; null suit le profil
     int? _gpuSeconds;   // durée choisie pour chaque carte graphique ; null suit le profil (1, 8 ou 30 min)
+    readonly Dictionary<string, DiskLevel> _diskLevels = []; // niveau par disque ; absent : « État du support », sans écriture
+    int? _diskSeconds;  // profil du test SSD sur fichier temporaire ; null suit le profil
+    int _boardSeconds;  // parcours carte mère : 0 = analyse passive
+    List<TestDef> PlanNow() => TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds);
     string? _gpuCard;   // repère de la carte choisie ; null pour toutes
     readonly Dictionary<int, Border> _cores = [];
     readonly HashSet<int> _badCores = [];
@@ -60,7 +64,11 @@ public partial class MainWindow : Window
             ShowBanner($"Le PC s'est arrêté le {crash.Start.AddSeconds(crash.Seconds):dd/MM à HH:mm} pendant le test « {crash.Name} », à l'étape « {crash.LastStep} ». C'est pris en compte dans le diagnostic ci-dessous.");
         }
         var inventory = TestRunner.InventoryAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
-        _sys = await Task.Run(() => { DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
+        // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
+        DiskSession.CleanReport? clean = null;
+        _sys = await Task.Run(() => { clean = DiskTest.CleanLeftovers(); return SystemInfo.Read(); });
+        if (clean?.Kept.Where(k => !k.Contains("session encore en cours")).ToList() is { Count: > 0 } kept)
+            ShowBanner($"Fichier(s) d'essai disque laissé(s) en place par prudence : {string.Join(" ; ", kept.Take(3))}. Ils ne sont supprimés que si leur appartenance à une session terminée est prouvée.");
         (_sys.GpuCards, _sys.GpuNote) = await inventory;
         if (_gpuCard != null && _sys.GpuCards.All(c => c.Id != _gpuCard)) _gpuCard = null;
         Store.MigrateDiskKeys(_results, _sys.Disks);
@@ -91,7 +99,7 @@ public partial class MainWindow : Window
 
     void BuildPlan()
     {
-        _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard);
+        _plan = PlanNow();
         TestList.Children.Clear();
         bool gpuShown = false;
         foreach (var t in _plan)
@@ -107,6 +115,8 @@ public partial class MainWindow : Window
             box.Unchecked += (_, _) => { _unchecked.Add(t.Id); UpdateTotal(); };
             TestList.Children.Add(box);
             if (t.Id == "cpu") TestList.Children.Add(CpuDuration(title));
+            if (t.Key.StartsWith("disk:", StringComparison.Ordinal)) TestList.Children.Add(DiskChoices(t));
+            if (t.Id == "board") TestList.Children.Add(BoardChoices());
         }
         if (!gpuShown && _sys!.GpuCards != null) TestList.Children.Add(GpuChoices());
         UpdateTotal();
@@ -123,10 +133,51 @@ public partial class MainWindow : Window
         box.SelectionChanged += (_, _) =>
         {
             _cpuSeconds = box.SelectedIndex <= 0 ? null : CpuPlan.Durations[box.SelectedIndex - 1];
-            _plan = TestDef.Plan(_sys!, SelectedDepth, _cpuSeconds, _gpuSeconds, _gpuCard);
+            _plan = PlanNow();
             title.Text = $"{_plan.First(t => t.Id == "cpu").Title}, {Diagnosis.Duration(_plan.First(t => t.Id == "cpu").Seconds)}";
             UpdateTotal();
         };
+        return box;
+    }
+
+    /// Disque : niveau d'intervention (consultation par défaut) et, pour le test sur fichier, durée et plafond d'écriture. Rien n'est écrit sans ce choix explicite.
+    StackPanel DiskChoices(TestDef t)
+    {
+        var p = new StackPanel { Margin = new Thickness(28, 0, 0, 10) };
+        var d = _sys!.Disks.First(x => x.Key == t.Key);
+        TextBlock Note(string s) => new() { Text = s, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Res("Muted"), Margin = new Thickness(0, 2, 0, 2) };
+        foreach (var l in DiskText.Identity(d).Skip(1)) p.Children.Add(Note(l));
+        if (!d.Testable) { p.Children.Add(Note($"Test sur fichier indisponible : {d.Untestable}.")); return p; }
+        var level = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260 };
+        System.Windows.Automation.AutomationProperties.SetName(level, $"Niveau de test du disque {d.Title}");
+        level.Items.Add("État du support (sans écriture)");
+        level.Items.Add("Test d'intégrité sur fichier temporaire");
+        level.SelectedIndex = _diskLevels.GetValueOrDefault(d.Key) == DiskLevel.File ? 1 : 0;
+        level.SelectionChanged += (_, _) => { _diskLevels[d.Key] = level.SelectedIndex == 1 ? DiskLevel.File : DiskLevel.State; Dispatcher.BeginInvoke(BuildPlan); };
+        p.Children.Add(level);
+        if (level.SelectedIndex == 1)
+        {
+            var time = new ComboBox { HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260, Margin = new Thickness(0, 4, 0, 0) };
+            System.Windows.Automation.AutomationProperties.SetName(time, "Durée du test du disque");
+            time.Items.Add("Selon le profil");
+            foreach (var pr in DiskProfile.All) time.Items.Add(pr.Label);
+            time.SelectedIndex = _diskSeconds is { } s ? Array.FindIndex(DiskProfile.All, x => x.Seconds == s) + 1 : 0;
+            time.SelectionChanged += (_, _) => { _diskSeconds = time.SelectedIndex <= 0 ? null : DiskProfile.All[time.SelectedIndex - 1].Seconds; Dispatcher.BeginInvoke(BuildPlan); };
+            p.Children.Add(time);
+            p.Children.Add(Note("Un fichier temporaire neuf est créé, relu puis supprimé. Vos fichiers ne sont jamais lus ni modifiés. La cible et les limites sont rappelées avant le départ."));
+        }
+        return p;
+    }
+
+    /// Carte mère et interconnexions : analyse passive par défaut, ou chemins sollicités pendant 2, 8, 30 ou 60 min.
+    ComboBox BoardChoices()
+    {
+        var box = new ComboBox { Margin = new Thickness(28, 0, 0, 10), HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 260 };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Durée du parcours carte mère et interconnexions");
+        box.Items.Add("Analyse passive (sans charge)");
+        foreach (int s in BoardPlan.Durations) box.Items.Add($"Chemins sollicités · {Diagnosis.Duration(s)}");
+        box.SelectedIndex = _boardSeconds == 0 ? 0 : Array.IndexOf(BoardPlan.Durations, _boardSeconds) + 1;
+        box.SelectionChanged += (_, _) => { _boardSeconds = box.SelectedIndex <= 0 ? 0 : BoardPlan.Durations[box.SelectedIndex - 1]; Dispatcher.BeginInvoke(BuildPlan); };
         return box;
     }
 
@@ -228,8 +279,8 @@ public partial class MainWindow : Window
         var latest = _period.Latest;
         var rows = _results.Select(r => (When: r.Start, Row: HistoryRow(r.Name, r.Start,
                 $"{Report.StatusText(r.Status)}, {Diagnosis.Duration(r.Seconds)}" + (Old(r.Start) ? " · archivé (avant la réinitialisation)" : ""), StatusBrush(r.Status),
-                CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
-                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r))))
+                CpuText.Lines(r).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(r.Notes).Concat(r.Status == TestStatus.PcCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+                "Supprimer", () => { _results.Remove(r); Store.SaveResults(_results); }, (UIElement?)CpuDetail(r) ?? GpuDetail(r) ?? DiskDetail(r))))
             .Concat(_repairs.Select(p => (When: p.Value, Row: HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
                 "Réparé ou remplacé", Res("Accent"), ["Les signes et les tests antérieurs sont ignorés."], "Annuler", () => { _repairs.Remove(p.Key); Store.SaveRepairs(_repairs); }))))
             .Concat(_period.File.Resets.Select(x => (When: x.At.ToLocalTime(), Row: HistoryRow("Réinitialisation des alertes matérielles", x.At.ToLocalTime(),
@@ -375,6 +426,34 @@ public partial class MainWindow : Window
     }
 
     /// Le rejeu reprend la même carte dans une nouvelle allocation ; il n'entre ni dans l'historique, ni dans le diagnostic.
+    /// Écart de données d'un disque : détail et « Refaire ce motif » sur un fichier neuf, avec un nouveau consentement.
+    StackPanel? DiskDetail(TestResult r)
+    {
+        var faults = r.Errors.Where(e => e.Disk is { Kind: DiskFault.Data } && e.Disk.Origin == CpuFault.Divergence).Select(e => e.Disk!).ToList();
+        var disk = _sys?.Disks.FirstOrDefault(d => d.Key == r.Key);
+        if (faults.Count == 0 || disk == null) return null;
+        var p = new StackPanel();
+        foreach (var f in faults.Take(3))
+        {
+            p.Children.Add(new TextBlock { Text = DiskText.Fault(f), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 0) });
+            var replay = new Button { Content = "Refaire ce motif (fichier neuf, 30 s)", Margin = new Thickness(0, 6, 8, 4), HorizontalAlignment = HorizontalAlignment.Left };
+            replay.Click += async (_, _) =>
+            {
+                if (!_guard.Idle || !disk.Testable || MessageBox.Show(this, $"Refaire ce motif sur un fichier temporaire neuf de 256 Mio sur {disk.TestPath} ?\n\n{DiskText.Fault(f)}\n\n"
+                    + "Au plus 256 Mio écrits par l'application, pendant 30 s environ. Vos fichiers ne sont ni lus ni modifiés. L'écart d'origine reste dans l'historique et ce rejeu ne donne aucune durée acquise.",
+                    "Refaire ce motif", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+                _guard.Replay = true;
+                replay.IsEnabled = false;
+                replay.Content = "Rejeu en cours…";
+                try { ShowBanner(await TestRunner.ReplayAsync(f, disk)); }
+                catch (System.ComponentModel.Win32Exception ex) { ShowBanner($"Le rejeu n'a pas pu démarrer : {ex.Message}"); }
+                finally { _guard.Replay = false; replay.IsEnabled = true; replay.Content = "Refaire ce motif (fichier neuf, 30 s)"; UpdateTotal(); }
+            };
+            p.Children.Add(replay);
+        }
+        return p;
+    }
+
     async Task ReplayGpu(GpuFault f, Button button)
     {
         if (!_guard.Idle || MessageBox.Show(this, $"Refaire ce cas pendant 20 secondes sur la même carte ?\n\n{GpuText.Incident(f).First()}\n\nUne nouvelle allocation ne garantit pas les mêmes cellules. Enregistrez votre travail : une carte instable peut faire planter le pilote. Le résultat ne change pas le diagnostic.",
@@ -463,6 +542,7 @@ public partial class MainWindow : Window
         foreach (var e in c.Evidence.Take(6)) Line(e.Relief == "" ? e.Display : $"{e.Display}\n{e.Relief}", Res(e.Effective == 0 ? "Muted" : "Ink"));
         if (c.Evidence.Count > 6) Line($"Et {c.Evidence.Count - 6} autres signes, détaillés dans le rapport.", Res("Muted"));
         foreach (var p in c.Passed.TakeLast(3)) Line(p, Res("Muted"));
+        foreach (var p in c.Paths) Line(p, Res("Muted"));
         if (c.Next != "") Line(c.Next, Res("Accent"));
         if (c.Advice.Count > 0)
         {
@@ -527,8 +607,18 @@ public partial class MainWindow : Window
     async Task RunTests(List<TestDef> tests)
     {
         if (tests.Count == 0 || !_guard.Idle) return;
-        if (MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
+        if (tests.Any(t => t.Workers.Length > 0 || t.Id == "board" && t.Seconds > 10) && MessageBox.Show(this, "Ces tests poussent le PC à fond. Un composant instable peut provoquer un écran bleu ou un arrêt brutal.\n\nEnregistrez votre travail et fermez vos applications avant de continuer. Si le PC s'arrête, rouvrez Saumon-TestHardware : il saura quel test était en cours.",
             "Avant de commencer", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        // Écriture de test : cible, volume, durée, octets maximum et espace laissé, rappelés et acceptés support par support.
+        foreach (var t in tests.Where(t => t.Workers is [("disk", _)]).ToList())
+        {
+            var d = _sys!.Disks.First(x => x.Key == t.Key);
+            long free;
+            try { free = new DriveInfo(d.TestPath).AvailableFreeSpace; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { free = 0; }
+            if (MessageBox.Show(this, DiskSafety.Announce(d, DiskProfile.For(t.Seconds), free) + "\n\nLancer ce test d'écriture ?", "Test d'intégrité sur fichier temporaire", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                tests.Remove(t);
+        }
+        if (tests.Count == 0) return;
 
         _stop = new CancellationTokenSource();
         _badCores.Clear();

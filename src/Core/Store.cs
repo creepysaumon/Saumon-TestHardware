@@ -7,7 +7,8 @@ using System.Text.Json.Serialization;
 
 namespace Saumon.Core;
 
-public enum TestStatus { Ok, Errors, Crashed, PcCrash, Skipped, Stopped }
+/// Inventory (0.1.4) : consultation de l'état ou analyse passive, jamais un test réussi.
+public enum TestStatus { Ok, Errors, Crashed, PcCrash, Skipped, Stopped, Inventory }
 
 public sealed record TestError(string Key, string Text, int Core = -1)
 {
@@ -17,6 +18,8 @@ public sealed record TestError(string Key, string Text, int Core = -1)
     public GpuFault? Gpu { get; set; }
     /// Nature de l'erreur (0.1.3) : « stall » disque figé, « data » données relues fausses, « io » erreur d'entrée-sortie. Absente : ancien fichier.
     public string? Kind { get; set; }
+    /// Preuve détaillée d'un écart du test disque (0.1.4) ; absente des anciens fichiers.
+    public DiskFault? Disk { get; set; }
 }
 
 /// Mesures relevées pendant un test graphique, pour la carte réellement testée. Null : indisponible, jamais zéro par substitution.
@@ -52,6 +55,12 @@ public sealed class TestResult
     /// Démarrage de Windows qui a suivi un arrêt du PC pendant ce test : rattache l'écran bleu et le redémarrage brutal au même incident.
     public DateTime? Boot { get; set; }
 
+    // Champs ajoutés en 0.1.4. Absents : test d'une version précédente, couverture inconnue.
+    /// Bilan structuré du test disque : écrit, relu, comparé, latences, santé avant et après.
+    public DiskSummary? Disk { get; set; }
+    /// Bilan du parcours « Carte mère et interconnexions ».
+    public BoardSummary? Board { get; set; }
+
     [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }
 
@@ -71,7 +80,7 @@ public sealed class RunningTest
 public static class Store
 {
     /// SAUMON_DATA sert aux essais, pour ne pas toucher aux vraies données.
-    static string Dir => Environment.GetEnvironmentVariable("SAUMON_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Saumon-TestHardware");
+    public static string Dir => Environment.GetEnvironmentVariable("SAUMON_DATA") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Saumon-TestHardware");
     static string ResultsFile => Path.Combine(Dir, "resultats.json");
     static string RunningFile => Path.Combine(Dir, "en-cours.json");
     static string RepairsFile => Path.Combine(Dir, "reparations.json");
@@ -129,21 +138,9 @@ public static class Store
         return WriteThrough(PeriodPath, file);
     }
 
-    /// Les premières versions désignaient les disques par leur numéro Windows.
-    public static void MigrateDiskKeys(List<TestResult> results, List<DiskInfo> disks)
-    {
-        foreach (var d in disks)
-        {
-            string old = $"disk:{d.Number}";
-            if (old == d.Key) continue;
-            foreach (var r in results)
-            {
-                if (r.Id == old) r.Id = d.Key;
-                if (r.Key == old) r.Key = d.Key;
-                for (int i = 0; i < r.Errors.Count; i++) if (r.Errors[i].Key == old) r.Errors[i] = r.Errors[i] with { Key = d.Key };
-            }
-        }
-    }
+    /// Les premières versions désignaient les disques par leur numéro Windows. Révisé en 0.1.4 : un numéro peut être réutilisé par un autre disque,
+    /// donc rien n'est transféré sur cette seule base. Un disque sans numéro de série garde la clé « disk:N », un ancien résultat d'un disque identifié depuis reste à part.
+    public static void MigrateDiskKeys(List<TestResult> results, List<DiskInfo> disks) { }
 
     /// La version 0.1.0 rangeait les incidents de Windows parmi les erreurs du test : ils comptaient alors deux fois, et trop lourd.
     public static void MigrateWindowsErrors(List<TestResult> results)
@@ -180,14 +177,14 @@ public static class Store
         };
     }
 
-    static T? Load<T>(string file) where T : class
+    internal static T? Load<T>(string file) where T : class
     {
         try { return File.Exists(file) ? JsonSerializer.Deserialize<T>(File.ReadAllText(file), Opt) : null; }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// Écriture atomique : fichier temporaire écrit jusqu'au disque, puis remplacement. Renvoie null en cas de succès, sinon la raison.
-    static string? WriteThrough<T>(string file, T value)
+    internal static string? WriteThrough<T>(string file, T value)
     {
         try
         {

@@ -10,8 +10,9 @@ Application Windows qui cherche les composants instables d'un PC. Elle croise de
 | Processeur | Neuf familles de calculs, cœur par cœur puis ensemble, avec échanges, à-coups et retour au calme |
 | Mémoire vive | Six motifs et leurs inverses, sur 80 % de la mémoire libre (4 Go laissés à Windows) |
 | Cartes graphiques | Une carte après l'autre : transferts, mémoire de la carte, calculs vérifiés par le processeur, alternances de charge (OpenCL) |
-| Disques | Fichier temporaire écrit sans cache, relu et comparé ; blocages de plus de 3 s signalés |
-| Alimentation, carte mère | Processeur, carte graphique et mémoire ensemble |
+| Disques et SSD | État du support sans écriture par défaut ; sur votre choix, fichier temporaire écrit sans cache, relu et comparé, latences et couverture réelle |
+| Alimentation et stabilité sous charge combinée | Processeur, carte graphique et mémoire ensemble |
+| Carte mère et interconnexions | Inventaire passif des liaisons ; sur votre choix, chemins sollicités séparément puis ensemble |
 
 Chaque test tourne dans un processus séparé. L'étape en cours est écrite sur le disque : après un écran bleu,
 rouvrez l'application, elle dira quel test tournait.
@@ -96,6 +97,75 @@ Ce qui est vérifié :
 Un décalage dans la mémoire de la carte ne désigne ni une adresse physique stable, ni une puce : le test ne localise pas une puce.
 Le test ne modifie jamais les réglages TDR, tensions, fréquences ou ventilateurs. Les mesures en direct (température, puissance,
 fréquence) ne viennent que de `nvidia-smi` pour la carte NVIDIA de même UUID ; sinon elles sont « indisponibles », jamais 0 °C.
+
+## Disques et SSD
+
+Vos fichiers ne servent jamais de jeu d'essai. Rien n'est écrit sur un disque sans votre choix explicite, disque par disque.
+
+**Trois niveaux d'intervention**
+
+| Niveau | Ce qui se passe | Écrit sur le disque ? |
+|---|---|---|
+| **État du support** (par défaut) | Santé déclarée par le disque (journal NVMe) ou par Windows, journal de Windows | Non, aucun fichier |
+| **Test d'intégrité sur fichier temporaire** | Un fichier neuf est écrit, relu dans plusieurs ordres et comparé, puis supprimé | Oui, dans la limite annoncée |
+| **Relecture sous charge croisée** | Dans le parcours « Carte mère et interconnexions », relectures vérifiées pendant que la carte graphique travaille | Oui, au plus 2 Gio, dans le même budget |
+
+Avant un test sur fichier, l'application rappelle la cible, la durée, le maximum d'octets écrits et l'espace laissé libre ; il faut accepter, disque par disque.
+Une consultation de l'état n'est jamais présentée comme un test d'intégrité.
+
+| Profil SSD | Durée | Plafond d'écriture (par support et par campagne) |
+|---|---|---|
+| Rapide | 1 min | 2 Gio |
+| Standard | 3 min | 8 Gio |
+| Approfondi | 12 min | 24 Gio |
+| Étendu | 30 min | 24 Gio |
+| Long | 60 min | 24 Gio (relectures en plus, le fichier n'est pas réécrit) |
+
+Le plafond est une limite, jamais un objectif. Le test SSD et le parcours carte mère sur un même support partagent un seul budget.
+Une écriture dont l'issue est inconnue reste décomptée.
+
+**Garde-fous**
+
+- Aucune écriture brute sur un disque, un volume ou un secteur ; rien sur les partitions, le micrologiciel, le TRIM, le chiffrement ou le système de fichiers ; aucune réparation automatique.
+- Fichier au nom aléatoire, créé en exclusivité dans un dossier dédié, ouvert sans partage et supprimé à la fermeture. Le volume est vérifié avant l'ouverture et sur le fichier ouvert ; une redirection ou un changement de lettre arrête l'essai.
+- Espace libre : 5 Gio gardés (15 Gio sur le disque de Windows), le fichier ne prend pas plus de la moitié du reste, et l'espace est recontrôlé pendant l'écriture.
+- Écritures refusées si le disque signale une alerte critique, passe en lecture seule, disparaît ou montre de nouvelles erreurs d'intégrité. Une information de santé absente est « inconnue », jamais « saine ».
+- Après un plantage, seul un fichier dont l'appartenance à une session terminée est prouvée (volume, identité du fichier, processus) est supprimé. Un fichier sentinelle, un dossier existant, un lien redirigé ou le fichier d'une autre instance restent en place. Aucun lecteur n'est parcouru.
+
+**Ce qui est vérifié** : chaque bloc dépend de sa position, d'une graine et de son numéro (motif v2 avec un repère par page de 4 Kio, motif v1 conservé).
+Relectures dans l'ordre, à l'envers et permutées, lectures aléatoires de 4 Kio, 64 Kio et 1 Mio, franchissements de frontières, relecture différée, files de 1 puis 4 requêtes réellement en vol.
+Chaque lecture est contrôlée sur la longueur reçue : une lecture courte est signalée à part, jamais comptée comme une preuve.
+
+**Lire le résultat**
+
+- La couverture réelle est donnée, par exemple « 8 Gio distincts vérifiés, 56 Gio de lectures cumulées, 7 passes ». Un fichier ne certifie pas tout le support.
+- Débits, accès par seconde et latences (médiane, p95, p99, max) par taille et profondeur de file. Un accès de plus de 3 s est un retard, pas une corruption. Il n'y a pas de seuil de débit générique.
+- Une donnée relue fausse arrête les écritures et donne la position, l'attendu, le lu, le XOR et une relecture indépendante, avec la marche à suivre : sauvegarder avant tout.
+- « Refaire ce motif » écrit un fichier neuf, après un nouvel accord ; il n'efface pas l'écart et ne donne aucune durée acquise.
+- Le cache interne du SSD n'est jamais présenté comme contourné.
+
+## Carte mère et interconnexions
+
+L'ancien test « Alimentation et carte mère » s'appelle maintenant **Alimentation et stabilité sous charge combinée** : il ne localise pas un défaut de carte mère et son crédit n'est pas transféré.
+La carte **Carte mère et interconnexions** décrit les chemins observables et peut les solliciter séparément, puis ensemble. Elle ne mesure ni tension, ni étage d'alimentation, ni piste.
+
+- **Analyse passive** (par défaut) : contrôleurs, cartes graphiques, liaisons PCI Express (vitesse et largeur négociées et maximales), contrôleurs USB, réseau et audio, d'après l'arbre des périphériques. Une liaison négociée en dessous du maximum n'est pas une panne. Un ancêtre commun lointain ne prouve aucune dépendance. Aucun numéro d'emplacement M.2 n'est inventé.
+- **Parcours de 2, 8, 30 ou 60 min** :
+
+| Phase | 2 min | 8 min | 30 min | 60 min |
+|---|---|---|---|---|
+| Repos initial | 10 s | 30 s | 90 s | 180 s |
+| Processeur et mémoire | 20 s | 75 s | 300 s | 600 s |
+| Carte graphique | 20 s | 75 s | 300 s | 600 s |
+| Relectures du SSD | 20 s | 75 s | 300 s | 600 s |
+| Carte graphique et SSD ensemble | 25 s | 120 s | 450 s | 900 s |
+| Alternances | 15 s | 75 s | 270 s | 540 s |
+| Repos final et contrôle | 10 s | 30 s | 90 s | 180 s |
+
+Le SSD n'est sollicité que sur un disque pour lequel vous avez choisi le test sur fichier temporaire ; la carte graphique, seulement si OpenCL la voit. Sinon, la phase est exclue avec sa raison.
+Le temps « réellement ensemble » ne compte que lorsque chaque chemin a terminé du travail : un processus qui compile encore ne compte pas.
+Une donnée fausse, une alerte critique, un support disparu ou une référence de calcul invalide arrêtent les phases suivantes : retour au repos, aucun processus laissé derrière.
+Le meilleur constat possible est « Aucune anomalie observée sur les chemins testés ». Aucun composant ne reçoit de crédit de ce parcours.
 
 ## Comment le diagnostic évolue
 
@@ -191,10 +261,12 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône.
 ## Vérifier
 
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
-  `--selftest periode` ne vérifie que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique.
+  `--selftest periode` ne vérifie que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés.
+- `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
-- `--report fichier.html` écrit le rapport sans ouvrir l'interface.
+- `--report fichier.html` écrit le rapport sans ouvrir l'interface ; `--help` rappelle les commandes et leurs limites.
 
 Codes de sortie d'un test : `0` complet et sans erreur, `2` erreurs trouvées, `3` non concluant ou arguments refusés.
 
@@ -233,6 +305,25 @@ Exemple : essai court et borné de la première carte, avec erreurs volontaires.
 .\Saumon-TestHardware.exe --worker gpu device=0 seconds=12 maxmb=1024 inject=all standalone
 ```
 
+Options du test disque (`--worker disk`) :
+
+| Option | Effet |
+|---|---|
+| `path=F:\` | Volume visé (lettre seule). Les chemins réseau, relatifs, de périphérique ou ambigus sont refusés |
+| `folder=F:\Essais` | Dossier existant sur ce même volume, à la place du dossier par défaut |
+| `sizegb=8` | Taille visée, plafond plutôt qu'objectif (au plus 64) ; `maxgb=8` borne les octets envoyés |
+| `seconds=180` | Durée |
+| `pattern=v1` ou `v2`, `seed=0x5EED5EED5EED5EED` | Motif et graine, pour retrouver les mêmes données |
+| `depth=4`, `rest=60` | File de 4 lectures en vol ; relecture différée après ce repos, en secondes |
+| `inject` | Modifie un mot du deuxième bloc après l'écriture : l'écart doit être retrouvé |
+| `mode=replay` | Rejeu d'un motif : aucune durée acquise |
+
+Exemple : essai court sur F:, avec erreur volontaire (exemple de recette : position 8 389 385, attendu 0x56, lu 0x52).
+
+```powershell
+.\Saumon-TestHardware.exe --worker disk path=F:\ sizegb=1 seconds=30 pattern=v1 standalone inject
+```
+
 ## Limites
 
 - Un test réussi ne prouve pas qu'un composant est sain.
@@ -244,6 +335,9 @@ Exemple : essai court et borné de la première carte, avec erreurs volontaires.
 - Le regroupement des incidents repose sur l'heure, la session, le redémarrage et les identifiants que Windows donne. Il ne désigne jamais une cause : un incident « cause à isoler » se lève par des tests séparés, pas par le texte du rapport.
 - Les résultats et copies d'événements des versions précédentes n'ont pas toujours le démarrage suivant ni la source : leurs liens restent « possibles » et la couverture est dite limitée.
 - Le contenu détaillé de l'événement WHEA 17 (bus, périphérique, fonction) n'est pas décodé : seul l'identifiant VEN:DEV est repris quand il est présent.
+- Disques : le cache interne du SSD n'est pas contourné ; les compteurs SMART des disques SATA ne sont lus que par Windows, sans interprétation propre à un fabricant ; derrière un pont USB, un RAID ou un espace de stockage, le support physique peut rester inconnu et le test ciblé est alors refusé.
+- Les compteurs de fiabilité de Windows et le journal NVMe sont souvent réservés à l'administrateur : sans eux, la santé est « inconnue ».
+- Carte mère : aucune mesure de tension, d'étage d'alimentation ou de piste ; les contrôleurs USB, réseau et audio sont seulement observés. Une contention est une hypothèse à vérifier, pas une panne.
 
 ## Licence
 
