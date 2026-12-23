@@ -26,7 +26,7 @@ static class UpdateProgram
 #else
         new(new UpdateContext
         {
-            Client = new ReleaseClient(ReleaseClient.Network(), AppVersion.Local), Gate = Gate, Dir = Installation.Current.Dir, Keys = TrustedKeys.Embedded,
+            Client = new ReleaseClient(ReleaseClient.Network(), AppVersion.Local), Gate = Gate, Dir = Installation.Current.Dir,
             Obstacle = Installation.Current.Obstacle, StartHelper = StartHelper,
         });
 #endif
@@ -172,7 +172,7 @@ static class UpdateProgram
         var end = HelperEnd.Blocked;
         w.Loaded += async (_, _) =>
         {
-            var helper = new UpdateHelper(new UpdateSystem(), TrustedKeys.Embedded, t => w.Dispatcher.BeginInvoke(() => text.Text = t))
+            var helper = new UpdateHelper(new UpdateSystem(), t => w.Dispatcher.BeginInvoke(() => text.Text = t))
 #if RECETTE
             { ConfirmMax = Recette.ConfirmMax, CloseMax = Recette.CloseMax, FreeMax = Recette.FreeMax, Cut = Recette.Cut }
 #endif

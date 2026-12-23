@@ -15,7 +15,7 @@ namespace Saumon;
 /// Recette locale des mises à jour (tools/recette-maj.ps1), compilée seulement avec « -p:Recette=true » : jamais dans une version publiée, « livraison verifier » la refuse.
 /// GitHub est remplacé par un dossier du PC, la machine par des données fictives. Le remplacement des fichiers, les processus et les verrous sont les vrais.
 /// Variables d'environnement, transmises d'elles-mêmes de la fenêtre à l'auxiliaire puis à la nouvelle version :
-///   RECETTE_PUBLICATION  dossier qui contient le ZIP, le manifeste et la signature
+///   RECETTE_PUBLICATION  dossier qui contient le ZIP
 ///   RECETTE_AUTO         « installer » : la fenêtre cherche, télécharge, accepte et installe seule
 ///   RECETTE_PANNE        « version:panne », avec pour panne « fermeture » (se ferme avant d'être prête), « muette » (ne confirme jamais), « figee » (ne confirme pas et refuse de se fermer) ou « coupure » (l'auxiliaire disparaît pendant le remplacement)
 ///   RECETTE_JOURNAL      fichier où chaque processus note ce qu'il a vu
@@ -50,7 +50,7 @@ static class Recette
 
     public static UpdateService Service(UpdateGate gate) => new(new UpdateContext
     {
-        Client = new ReleaseClient(new Folder(Var("RECETTE_PUBLICATION")), AppVersion.Local), Gate = gate, Dir = Installation.Current.Dir, Keys = TrustedKeys.Embedded,
+        Client = new ReleaseClient(new Folder(Var("RECETTE_PUBLICATION")), AppVersion.Local), Gate = gate, Dir = Installation.Current.Dir,
         Obstacle = Installation.Current.Obstacle, StartHelper = UpdateProgram.StartHelper,
     });
 
@@ -118,7 +118,7 @@ static class Recette
                     Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         tag_name = version, draft = false, prerelease = false, body = $"## Recette {version}\n- Version de recette locale.",
-                        assets = files.Select((f, i) => new { id = i + 1, name = Path.GetFileName(f), size = new FileInfo(f).Length, state = "uploaded" }),
+                        assets = files.Select((f, i) => new { id = i + 1, name = Path.GetFileName(f), size = new FileInfo(f).Length, state = "uploaded", digest = "sha256:" + Package.Hash(f) }),
                     })),
                 };
             }

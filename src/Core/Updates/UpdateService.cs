@@ -15,7 +15,8 @@ public sealed class UpdateContext
     public required ReleaseClient Client { get; init; }
     public required UpdateGate Gate { get; init; }
     public required string Dir { get; init; }
-    public required TrustedKeys Keys { get; init; }
+    /// Version écrite dans un exécutable reçu, ou null.
+    public Func<string, AppVersion?> VersionOf { get; init; } = Package.VersionOf;
     public AppVersion Local { get; init; } = AppVersion.Local;
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     /// Raison qui empêche l'installation intégrée, ou vide.
@@ -240,9 +241,7 @@ public sealed class UpdateService(UpdateContext c) : IDisposable
     // ---- Téléchargement
 
     /// Raison pour laquelle cette version ne peut pas être installée d'ici, ou vide. Elle reste annoncée, avec sa page de téléchargement.
-    public string InstallObstacle(Release r) => c.Keys.Problem != "" ? $"{c.Keys.Problem}. L'installation intégrée est indisponible"
-        : !c.Keys.Any ? "cette version de l'application a été construite sans la clé publique du mainteneur. L'installation intégrée est indisponible"
-        : !r.Installable ? r.Problem : c.Obstacle();
+    public string InstallObstacle(Release r) => !r.Installable ? r.Problem : c.Obstacle();
 
     public Task DownloadAsync()
     {
@@ -263,17 +262,10 @@ public sealed class UpdateService(UpdateContext c) : IDisposable
         {
             if (UpdateTransaction.Open(c.Dir).Tx is { } old && !old.Clean()) throw new IOException("les fichiers d'un téléchargement précédent sont encore utilisés");
             _tx = null;
-            // La preuve d'origine d'abord : sans elle, le paquet n'est pas même demandé.
-            var signature = await c.Client.SmallAsync(r.Signature!, Package.SignatureBytes, stop);
-            var manifest = await c.Client.SmallAsync(r.Manifest!, Package.MaxManifest, stop);
-            if (!ManifestSignature.Verify(manifest, signature, c.Keys)) throw new Refused("la signature du mainteneur n'est pas valable");
-            var (m, why) = PackageManifest.Read(manifest);
-            if (m == null) throw new Refused(why);
-            if (m.Number != r.Version || m.Archive.Name != r.Zip!.Name || m.Archive.Size != r.Zip.Size) throw new Refused("le manifeste ne correspond pas à la version publiée");
-            if (r.Zip.Sha256 is { } digest && digest != m.Archive.Sha256) throw new Refused("l'empreinte donnée par GitHub ne correspond pas au manifeste");
+            var asset = r.Zip!; // présent, avec son empreinte : sinon la version n'est pas installable d'ici
             long exe = new FileInfo(Path.Combine(c.Dir, Package.Exe)) is { Exists: true } f ? f.Length : 0;
-            // ZIP, nouvelle version, sauvegarde et copie de restauration.
-            long need = m.Archive.Size + m.Expanded + 2 * exe + Margin;
+            // ZIP, nouvelle version (à peu près la taille de l'ancienne), sauvegarde et copie de restauration.
+            long need = asset.Size + Math.Max(exe, asset.Size) + 2 * exe + Margin;
             if (c.Free(c.Dir) is not { } free) throw new IOException("l'espace libre est illisible");
             if (free < need) throw new IOException($"il faut {need >> 20} Mio libres sur ce disque, il en reste {free >> 20}");
 
@@ -282,16 +274,16 @@ public sealed class UpdateService(UpdateContext c) : IDisposable
             {
                 long shown = 0;
                 var here = SynchronizationContext.Current;
-                string sha = await c.Client.DownloadAsync(r.Zip, zip, n =>
+                string sha = await c.Client.DownloadAsync(asset, zip, n =>
                 {
-                    if (n - shown < r.Zip.Size / 100 && n != r.Zip.Size) return;
+                    if (n - shown < asset.Size / 100 && n != asset.Size) return;
                     shown = n;
-                    void Show() { Progress = (double)n / r.Zip.Size; if (!stop.IsCancellationRequested) Changed?.Invoke(); }
+                    void Show() { Progress = (double)n / asset.Size; if (!stop.IsCancellationRequested) Changed?.Invoke(); }
                     if (here == null) Show(); else here.Post(_ => Show(), null);
                 }, stop);
-                if (sha != m.Archive.Sha256) throw new Refused("son empreinte ne correspond pas");
+                if (sha != asset.Sha256) throw new Refused("son empreinte n'est pas celle donnée par GitHub");
                 zip.Flush(true);
-                if (await Task.Run(() => tx.Prepare(zip, manifest, signature, c.Keys, stop), stop) is { Length: > 0 } bad) throw new Refused(bad);
+                if (await Task.Run(() => tx.Prepare(zip, sha, c.VersionOf, stop), stop) is { Length: > 0 } bad) throw new Refused(bad);
             }
             stop.ThrowIfCancellationRequested();
             _tx = tx;
@@ -329,7 +321,7 @@ public sealed class UpdateService(UpdateContext c) : IDisposable
     {
         if (_stop != null || _tx is not { Journal.Stage: Stage.Ready } tx) return false;
         if (Waiting is { } wait) { Say(wait + "."); return false; }
-        if ((!c.Keys.Any ? "la clé publique du mainteneur manque" : c.Obstacle()) is { Length: > 0 } why) { Say($"Installation impossible d'ici : {why}.", true); return false; }
+        if (c.Obstacle() is { Length: > 0 } why) { Say($"Installation impossible d'ici : {why}.", true); return false; }
         // Tenu jusqu'à la fin de ce processus : aucun essai ne peut commencer, ici ou ailleurs.
         var hold = c.Gate.EnterUpdate();
         if (hold == null) { Say("Un test ou une autre mise à jour est en cours dans une autre fenêtre. Réessayez ensuite.", true); return false; }
@@ -338,7 +330,7 @@ public sealed class UpdateService(UpdateContext c) : IDisposable
         bool engaged = false, started = false;
         try
         {
-            if (await Task.Run(() => tx.VerifyStaged(c.Keys)) is { Length: > 0 } bad)
+            if (await Task.Run(tx.VerifyStaged) is { Length: > 0 } bad)
             {
                 Say($"Le fichier reçu n'a pas pu être vérifié : {bad}. Votre version actuelle est conservée.", true);
                 if (tx.Clean()) _tx = null;
