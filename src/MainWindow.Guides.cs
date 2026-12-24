@@ -18,13 +18,19 @@ public partial class MainWindow
     Symptom? _symptom;
     string? _symptomDisk;
     DateTime? _was, _then;
-    readonly HashSet<string> _guidesOpen = ["reception"];
+    readonly List<(Expander Box, StackPanel Body, Action<StackPanel> Fill)> _guideParts = [];
 
     void ShowGuides()
     {
         if (_sys == null || _diag == null) return;
         double at = GuidesScroll.VerticalOffset;
-        GuidesPanel.Children.Clear();
+        // Déjà affichés : seul le contenu des guides ouverts change, sans rejouer leur ouverture à chaque choix.
+        if (_guideParts.Count > 0)
+        {
+            foreach (var (x, body, fill) in _guideParts) { body.Children.Clear(); if (x.IsExpanded) fill(body); }
+            GuidesScroll.ScrollToVerticalOffset(at);
+            return;
+        }
         var title = Ui.Text("Guides pas à pas", 0, bold: true);
         title.SetResourceReference(StyleProperty, "Title");
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
@@ -41,12 +47,13 @@ public partial class MainWindow
     void Guide(string id, string title, Action<StackPanel> fill)
     {
         var body = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-        var x = new Expander { Header = title, Content = body, IsExpanded = _guidesOpen.Contains(id) };
+        var x = new Expander { Header = title, Content = body, IsExpanded = id == "reception" };
         AutomationProperties.SetAutomationId(x, "Guide-" + id);
         AutomationProperties.SetName(x, title);
-        x.Expanded += (_, _) => { if (_guidesOpen.Add(id) || body.Children.Count == 0) fill(body); };
-        x.Collapsed += (_, _) => { _guidesOpen.Remove(id); body.Children.Clear(); };
+        x.Expanded += (_, _) => { if (body.Children.Count == 0) fill(body); };
+        x.Collapsed += (_, _) => body.Children.Clear();
         if (x.IsExpanded) fill(body);
+        _guideParts.Add((x, body, fill));
         GuidesPanel.Children.Add(Ui.Card(x));
     }
 
@@ -85,7 +92,9 @@ public partial class MainWindow
         foreach (var (depth, name, text, tests) in ReceptionSheet.Levels(_sys!))
         {
             p.Children.Add(Ui.Text(text, 8));
-            p.Children.Add(Ui.Button("Choisir ces tests", $"Choisir ces tests : {name}", "Reception-" + depth, () => Choose(depth, tests)));
+            var pick = Ui.Button("Choisir ces tests", $"Choisir ces tests : {name}", "Reception-" + depth, () => Choose(depth, tests));
+            pick.Margin = new Thickness(0, 6, 0, 6);
+            p.Children.Add(pick);
         }
         p.Children.Add(Ui.Section("2. Ce que les tests ont vérifié"));
         foreach (var r in s.Rows) p.Children.Add(Ui.Text($"{(r.Mark == "bad" ? "▲" : r.Mark == "ok" ? "✓" : "○")} {r.Element} : {r.Work}. {r.Conclusion}", 6, r.Mark == "bad" ? "Suspect" : "Ink"));

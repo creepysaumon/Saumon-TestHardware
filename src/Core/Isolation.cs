@@ -88,7 +88,7 @@ public static class Isolation
         IsolationPlan Plan(IsolationStep? next, string why, string conclusion) => new(s, title, list, next, why, conclusion, facts);
 
         // 1. Données en danger : aucune charge, la sauvegarde d'abord.
-        if (Summary.Of(d, sys, results) is { Urgent: true } urgent) return Plan(null, "", $"{urgent.First} Aucun essai n'est proposé avant.");
+        if (Summary.Of(d, sys, results) is { Urgent: true } urgent) return Plan(null, "", $"{urgent.First} Aucun essai n'est proposé avant. Une fois la sauvegarde faite, l'onglet « Historique » donne la vérification suivante, composant par composant.");
         if (s == Symptom.SlowDisk)
         {
             if (target == null) return Plan(null, "", "Choisissez d'abord le disque concerné.");
