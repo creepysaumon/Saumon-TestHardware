@@ -1,4 +1,4 @@
-# Validation terrain de la 0.2.4
+# Validation terrain de la 0.2.5
 
 Essais réels que les contrôles automatiques ne remplacent pas. **Aucun n'a été exécuté.** Cochez vous-même, un essai à la fois.
 
@@ -73,7 +73,7 @@ Contrôle de lecture seulement, **pas un essai de mise à jour**. Il n'utilise q
 - [ ] Non conforme ou arrêté, motif :
 
 1. Fermez l'application. Copiez le dossier `%LOCALAPPDATA%\Saumon-TestHardware` dans un dossier neuf, par exemple `D:\Essai-023\donnees`.
-2. Dans PowerShell, ouvrez la 0.2.4 sur cette copie :
+2. Dans PowerShell, ouvrez la 0.2.5 sur cette copie :
 
    ```powershell
    $env:SAUMON_DATA = 'D:\Essai-023\donnees'; & 'D:\Essai-023\Saumon-TestHardware.exe'
