@@ -136,6 +136,9 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     IReadOnlyList<TestDef> _next = [];
     /// Dernière réparation déclarée pour un composant : les essais plus anciens ne bloquent plus rien.
     public Func<string, DateTime?> Since { get; init; } = _ => null;
+    /// Inventaire du PC : seules les pièces présentes sont jointes à chaque résultat.
+    public SystemInfo? Machine { get; init; }
+    MachineContext? Context => Machine is { } m ? MachineContext.Of(m) : null;
 
     /// Plafonds fixés avant le premier test : la limite acceptée par l'utilisateur, et jamais plus que celle du profil (2 Gio pour le parcours carte mère seul).
     /// Sans autorisation, pas de plafond : aucun octet ne peut être réservé.
@@ -204,6 +207,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
             r.Run = _run;
+            r.Machine = Context;
             if (_stepLost != null) r.Notes.Add($"Certaines étapes n'ont pas pu être notées pendant l'essai ({_stepLost})");
             results.Add(r);
             string? traced = Store.SaveEnded(r), unsaved = Store.SaveResults(results);
@@ -266,7 +270,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             if (why != null) return Blocked(res, test, why, before);
             test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
         }
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
         Begin(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();

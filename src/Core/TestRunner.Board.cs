@@ -13,7 +13,7 @@ public sealed partial class TestRunner
     /// Parcours carte mère sollicité : un coordinateur, des processus bornés, un seul processus disque. Jamais de crédit individuel.
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
         Begin(running);
         var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;

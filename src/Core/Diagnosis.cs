@@ -170,6 +170,12 @@ public sealed class Diagnosis
             foreach (var g in r.Errors.Where(Proofs.Real).GroupBy(e => e.Key))
                 if (Get(g.Key) is { } c && Counts(c, r.Start))
                 {
+                    // Pièce changée ou identité incertaine : l'écart reste écrit, sans accuser la pièce d'aujourd'hui.
+                    if (Identity.Of(r, g.Key, sys) is var fit && (fit == Fit.Other || fit == Fit.Unknown))
+                    {
+                        c.Evidence.Add(new(g.Any(Proofs.Verified) ? 1 : 0, $"Test « {r.Name} » du {when} : {Plural(g.Count(), "erreur")}, non attribuée{(g.Count() > 1 ? "s" : "")}. {Identity.Why(g.Key, fit)}. Refaites le test pour savoir ce qu'il en est aujourd'hui", r.Start) { Solidity = "Attribution incertaine" });
+                        continue;
+                    }
                     // Disque figé plus de 3 s : ralentissement, distinct d'une donnée fausse et d'une erreur d'entrée-sortie.
                     var stalls = g.Where(Proofs.Stall).ToList();
                     if (stalls.Count > 0)
@@ -230,7 +236,12 @@ public sealed class Diagnosis
             // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
             // Processeur : une charge soutenue ou un protocole incomplet ne vaut aucune minute, quoi que dise le fichier.
             bool partial = r.Key == "cpu" && r.Cpu is { Complete: false } or { Mode: "all" };
-            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && !partial && Earned(r) > 0) passes.Add(r);
+            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && !partial && Earned(r) > 0)
+            {
+                var fit = Identity.Of(r, r.Key, sys);
+                if (fit == Fit.Same) passes.Add(r);
+                else own.Evidence.Add(new(0, $"Réussite du {when} non comptée. {Identity.Why(r.Key, fit)}", r.Start));
+            }
         }
         foreach (var r in results.Where(r => r.Ram != null && !Proofs.Simulated(r) && Counts(ram, r.Start) && Counts(cpu, r.Start)))
             if (OneReader(r) is var (weight, target, said) && said != "") (target == "cpu" ? cpu : ram).Evidence.Add(new(weight, $"Test « {r.Name} » du {r.Start:dd/MM HH:mm} : {said}", r.Start) { Solidity = "Piste à vérifier" });
@@ -241,6 +252,7 @@ public sealed class Diagnosis
             foreach (var e in (r.Windows ?? []).Select(EventHistory.Normalize))
                 if (!events.Any(h => e.Record != 0 && h.Record != 0 ? h.Record == e.Record && (h.Provider == null || e.Provider == null || h.Provider == e.Provider) && Math.Abs((h.Time - e.Time).TotalSeconds) < 1
                     : h.Key == e.Key && h.Text == e.Text && h.Time >= r.Start && h.Time <= r.Start.AddSeconds(r.Seconds + 5))) events.Add(e);
+        events = Identity.Review(events, results, sys);
         foreach (var g in events.Where(e => Counts(Get(e.Key), e.Time)).GroupBy(e => (e.Key, e.Text)))
         {
             var last = g.Max(e => e.Time);
@@ -339,8 +351,8 @@ public sealed class Diagnosis
         // Erreur PCI Express désignant un périphérique : candidats derrière le même port, d'après l'arbre des périphériques. Aucune propagation.
         if (sys.Devices.Count > 0)
             for (int i = 0; i < platform.Evidence.Count; i++)
-                if (Regex.Match(platform.Evidence[i].Text, @"WHEA 17\), périphérique ([0-9A-F]{4}):([0-9A-F]{4})") is { Success: true } m
-                    && Topology.Candidates(sys.Devices, m.Groups[1].Value, m.Groups[2].Value) is { Count: > 0 } cand)
+                if (Regex.Match(platform.Evidence[i].Text, @"WHEA 17\), périphérique ([0-9A-F]{4}):([0-9A-F]{4})(?:, place \d+:([0-9A-F]{2}):([0-9A-F]{2})\.(\d))?") is { Success: true } m
+                    && Topology.Candidates(sys.Devices, m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Success ? (Convert.ToInt32(m.Groups[3].Value, 16), Convert.ToInt32(m.Groups[4].Value, 16), m.Groups[5].Value[0] - '0') : null) is { Count: > 0 } cand)
                     platform.Evidence[i] = platform.Evidence[i] with { Text = platform.Evidence[i].Text + $". Candidats à vérifier : {string.Join(", ", cand)} ; aucun n'est déclaré défaillant" };
 
         // 3 bis. Observations actives, regroupées en incidents par une seule fonction pure, partagée par la fenêtre et les rapports.
@@ -366,7 +378,7 @@ public sealed class Diagnosis
                     if (wrong > 0) wrong = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, wrong) : g.Key == "ram" && r.Ram is { } m ? Math.Max(m.Faults, wrong)
                         : g.Key.StartsWith("gpu", StringComparison.Ordinal) ? Math.Max(proofs.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == g.Key).Sum(x => x.Faults) ?? 0) : wrong;
                     obs.Add(Seen(wrong > 0 ? "calcul" : "donnees", g.Key, 10, $"Test « {r.Name} » : {string.Join(" et ", new[] { wrong > 0 ? Plural((int)Math.Min(wrong, int.MaxValue), "comparaison fausse", "comparaisons fausses") : "", data > 0 ? Plural((int)data, "donnée relue fausse", "données relues fausses") : "" }.Where(x => x != ""))}")
-                        with { TargetReliable = true, Proof = true, Comparisons = wrong, Falsified = data, FalseData = data > 0, Confirmed = Proofs.Best(proofs), Replay = proofs.Select(Proofs.ReplayLabel).FirstOrDefault(x => x != "") ?? "" });
+                        with { TargetReliable = Identity.Of(r, g.Key, sys) is Fit.Same or Fit.Adjusted, Proof = true, Comparisons = wrong, Falsified = data, FalseData = data > 0, Confirmed = Proofs.Best(proofs), Replay = proofs.Select(Proofs.ReplayLabel).FirstOrDefault(x => x != "") ?? "" });
                 }
                 var rest = g.Where(e => !Proofs.Verified(e) && !Proofs.Halted(e)).ToList();
                 if (rest.Count == 0) continue;
@@ -402,7 +414,7 @@ public sealed class Diagnosis
         foreach (var b in history.BugChecks.Where(b => !period.Archived(b.Time)))
             obs.Add(new Observation { Source = ObservationSource.BlueScreen, Kind = "ecran-bleu", Time = Period.ToUtc(b.Time), BugCheck = b.Code, TargetReliable = false, Weight = 1, Text = $"Écran bleu 0x{b.Code:X}" + (b.Module != null ? $", module cité : {b.Module}" : "") });
         d.Incidents.AddRange(Correlation.Group(obs));
-        d.Coverage = !history.Readable ? "Le journal de Windows était illisible : couverture limitée, des événements peuvent manquer." : !history.ProgramsReadable ? "Les plantages de programmes notés par Windows étaient illisibles : couverture limitée." : "";
+        d.Coverage = history.Gaps != "" ? history.Gaps + (history.ProgramsReadable ? "" : " Les plantages de programmes notés par Windows étaient illisibles.") : !history.Readable ? "Le journal de Windows était illisible : couverture limitée, des événements peuvent manquer." : !history.ProgramsReadable ? "Les plantages de programmes notés par Windows étaient illisibles : couverture limitée." : "";
         d.FalseComparisons = d.Incidents.Sum(i => i.Comparisons);
         d.FalseData = d.Incidents.Sum(i => i.Falsified);
         d.IndependentSessions = d.Incidents.SelectMany(i => i.Members.Select(m => m.Session)).OfType<string>().Distinct().Count();

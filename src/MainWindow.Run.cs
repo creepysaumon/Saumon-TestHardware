@@ -82,7 +82,7 @@ public partial class MainWindow
         RunScope.Visibility = dropped.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SetRunning(true);
         foreach (var d in dropped) AddLog(d);
-        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host };
+        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host, Machine = _sys };
         runner.Started += (t, i) => Dispatcher.BeginInvoke(() => Begin(t, i));
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusInline(r)}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
