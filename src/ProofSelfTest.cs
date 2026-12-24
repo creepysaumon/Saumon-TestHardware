@@ -88,6 +88,33 @@ public static class ProofSelfTest
         string Verdicts(string words) { var d = D(Worded(words)); return string.Join("|", d.Components.Select(c => $"{c.Key}={c.Verdict}")) + d.FalseComparisons; }
         C("propriété : la traduction ou la formulation ne change aucun verdict", new[] { "mismatch", "reproduit 3 fois sur 3", "aucune erreur", "s'est figé", "" }.Select(Verdicts).Distinct().Count() == 1);
 
+        // Coût : 200 résultats de chaque sorte restent un petit fichier, et le suivi de la charge ne garde rien par instant.
+        var json = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+        long Size(TestResult r) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(r, json).Length;
+        var plain = RamSelfTest.Passed(90, now); plain.Ram = null; plain.Credit = null;
+        full.Machine = MachineContext.Of(sys, now);
+        long before = Size(plain), after = Size(full);
+        C($"taille : un essai de mémoire passe de {before / 1024.0:0.0} à {after / 1024.0:0.0} Kio, 200 essais tiennent en {after * 200 / 1048576.0:0.0} Mio", after < 32 << 10);
+        var meter = new LoadMeter();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        long kept = GC.GetTotalMemory(true);
+        for (int i = 0; i < 300_000; i++) meter.See(i % 3 == 0 ? "cpu" : i % 3 == 1 ? "gpu" : "ram", i / 3 + 1, i / 30.0);
+        double micro = watch.Elapsed.TotalMilliseconds * 1000 / 300_000;
+        kept = GC.GetTotalMemory(true) - kept;
+        C($"coût du suivi : {micro:0.00} µs par signe de vie, {Math.Max(0, kept) / 1024} Kio gardés après 300 000 signes", micro < 50 && kept < 256 << 10 && meter.Common(["cpu", "gpu", "ram"]) > 9000);
+
+        // Démonstrations : même moteur que l'application, aucune réussite tirée d'un essai incomplet ou d'une ancienne pièce.
+        ComponentReport Demo(string page, string key)
+        {
+            var c = DemoReports.Cases(DateTime.Now).Single(x => x.Name.StartsWith(page, StringComparison.Ordinal));
+            return Diagnosis.Build(c.Sys, EventHistory.Classify(c.Raw, c.Sys.Disks), c.Results, [], c.At, c.Period).Components.First(x => x.Key == key || x.Key.EndsWith(key, StringComparison.Ordinal));
+        }
+        C("démonstrations 10 et 12 : mémoire et charge incomplètes, rien de validé", Demo("10-", "ram").Verdict == Verdict.Untested && Demo("12-", "power").Verdict == Verdict.Untested);
+        C("démonstration 11 : écart de mémoire établi", Demo("11-", "ram").Verdict == Verdict.Faulty);
+        C("démonstration 13 : le disque neuf n'hérite ni de la réussite ni de l'erreur", Demo("13-", "DEMO-NEUF") is { Verdict: Verdict.Untested, Evidence.Count: 0 });
+        var sheet = DemoReports.Reception(DateTime.Now).Html();
+        C("démonstration 14 : aucun numéro de série, aucune note, aucun « PC sain »", !sheet.Contains("DEMO-") && !sheet.Contains("PC sain") && !System.Text.RegularExpressions.Regex.IsMatch(sheet, @"\d+ ?/ ?(20|100)\b"));
+
         // U01 : même degré de preuve partout.
         foreach (var (name, e, want) in ((string, TestError, string)[])[("retrouvé", Cpu("échec reproduit 3 fois sur 3", "réussi 3 fois"), Correlation.Reproduced), ("unique", Cpu("réussi 3 fois", "réussi 3 fois"), Proofs.Once), ("non rejoué", Cpu("", ""), Proofs.Untried)])
         {

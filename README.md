@@ -8,10 +8,10 @@ Application Windows qui cherche les composants instables d'un PC. Elle croise de
 | Composant | Test |
 |---|---|
 | Processeur | Neuf familles de calculs, cœur par cœur puis ensemble, avec échanges, à-coups et retour au calme |
-| Mémoire vive | Six motifs et leurs inverses, sur 80 % de la mémoire libre (4 Go laissés à Windows) |
+| Mémoire vive | Étapes fixées avant le départ, sur 80 % au plus de la mémoire libre (4 Go laissés à Windows) ; seules les zones relues et comparées comptent |
 | Cartes graphiques | Une carte après l'autre : transferts, mémoire de la carte, calculs vérifiés par le processeur, alternances de charge (OpenCL) |
 | Disques et SSD | État du support sans écriture par défaut ; sur votre choix, fichier temporaire écrit sans cache, relu et comparé, latences et couverture réelle |
-| Alimentation et stabilité sous charge combinée | Processeur, carte graphique et mémoire ensemble |
+| Alimentation et stabilité sous charge combinée | Processeur, carte graphique et mémoire ensemble ; seul le temps vraiment commun compte |
 | Carte mère et interconnexions | Inventaire passif des liaisons ; sur votre choix, chemins sollicités séparément puis ensemble |
 
 Chaque test tourne dans un processus séparé. L'étape en cours est écrite sur le disque : après un écran bleu,
@@ -173,6 +173,26 @@ Un décalage dans la mémoire de la carte ne désigne ni une adresse physique st
 Le test ne modifie jamais les réglages TDR, tensions, fréquences ou ventilateurs. Les mesures en direct (température, puissance,
 fréquence) ne viennent que de `nvidia-smi` pour la carte NVIDIA de même UUID ; sinon elles sont « indisponibles », jamais 0 °C.
 
+## Test de la mémoire vive
+
+Réserver de la mémoire, l'écrire et la vérifier sont trois choses différentes. Le rapport les donne séparément, et seule la troisième compte.
+
+| Profil | Durée | Étapes obligatoires |
+|---|---|---|
+| Rapide | 1 min | Trois motifs et leurs inverses : un premier tri, qui n'atténue aucun soupçon |
+| Standard | 12 min | Six motifs dans les deux sens, relecture par un autre cœur, 64 positions de bit |
+| Approfondi | 90 min | Les mêmes, plus un ordre mêlé, des déplacements de blocs et deux repos de 60 s avant relecture |
+
+- L'application mesure la vitesse, puis fixe la zone qu'elle pourra vérifier en entier. Si le temps manque, l'essai est **non concluant** et aucune minute n'est validée.
+- 90 essais de 1 min ne remplacent pas un essai de 90 min.
+- Un écart est relu deux fois : par le même cœur, puis par un autre. Si l'autre cœur lit la bonne valeur, la piste va vers le premier cœur. Aucune barrette n'est jamais désignée par ce seul test.
+- La mémoire occupée par Windows n'est pas vue. Un test au démarrage du PC (diagnostic de Windows ou MemTest86) complète celui-ci.
+
+## Charge combinée
+
+Le test ne vaut que par le temps où le processeur, la mémoire et **chaque carte choisie** ont vraiment travaillé ensemble. Si une carte démarre tard ou s'arrête, ce temps ne compte pas.
+Il faut 4 min 48 s communes sur un essai de 6 min. En dessous, le résultat est « Charge combinée incomplète ». Une carte absente n'est jamais remplacée par une autre.
+
 ## Disques et SSD
 
 Vos fichiers ne servent jamais de jeu d'essai. Rien n'est écrit sur un disque sans votre choix explicite, disque par disque.
@@ -287,6 +307,28 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 - Un signe de plus de 30 jours sans récidive ne rend plus suspect, seulement à surveiller.
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
 - « J'ai réparé ou remplacé ce composant » fait ignorer tout ce qui précède.
+- **Pièce changée sans le dire** : chaque résultat garde un repère local des pièces présentes. Si le disque, le processeur ou les barrettes ont changé, ni les réussites ni les erreurs de l'ancienne pièce ne passent à la nouvelle. Dans le doute, rien n'est transmis et le rapport le dit.
+
+**Cinq mots à ne pas confondre**
+
+| Mot | Ce qu'il veut dire |
+|---|---|
+| Test terminé | L'essai est allé à son terme. Cela ne dit rien de ce qu'il a vérifié. |
+| Couverture suffisante | Toutes les étapes promises ont été faites sur toute la zone promise. |
+| Écart observé | Une valeur attendue et une valeur obtenue diffèrent, une fois. |
+| Écart reproduit | La même différence a été revue par une seconde observation comparable. |
+| Pièce en cause | Jamais affirmée par un test seul. Il faut un essai croisé ou un échange de pièce. |
+
+## Guides : l'onglet pour décider
+
+- **Vérifier une machine d'occasion** : une fiche de réception, à garder en fichier HTML. Elle sépare ce que l'application a vérifié, ce que vous avez constaté et ce que personne n'a essayé. Ni note, ni certificat.
+- **Isoler l'origine d'un problème** : un seul essai proposé à la fois, à durée égale, avec ce que chaque réponse permettrait de dire. Aucune charge plus forte n'est proposée après un arrêt du PC, un écart établi ou des données en danger.
+- **Comparer avant et après** : deux campagnes côte à côte. Si les durées, le profil ou les pièces diffèrent, l'application le dit au lieu de conclure.
+- **Départager deux barrettes** : l'ordre des échanges à faire PC éteint, et la conclusion permise par vos réponses.
+
+Un essai proposé ne part jamais seul : il ouvre la préparation habituelle, avec les mêmes accords.
+
+Ce qui reste à construire (rendu 3D, prises, écran, son, batterie…) est décrit dans [docs/lots-p2.md](docs/lots-p2.md).
 
 ### Deux onglets : « Maintenant » et « Historique »
 
@@ -384,7 +426,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest ram` les étapes de la mémoire sur de petits tampons, erreurs volontaires comprises ; `--selftest charge` le temps commun de la charge combinée ; `--selftest preuves` ce que chaque erreur prouve et ne prouve pas ; `--selftest identite` les pièces remplacées et le journal de Windows ; `--selftest guides` l'isolement, la comparaison, les barrettes et la fiche de réception ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
 - `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2) et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
@@ -459,10 +501,12 @@ Exemple : essai court sur F:, avec erreur volontaire (exemple de recette : posit
 - Quand le journal de Windows est illisible, un test réussi est affiché « Calculs réussis · incidents Windows non vérifiables ». Cet état est gardé avec le résultat ; pour un résultat d'une version précédente, il est dit non enregistré.
 - La température du processeur n'est pas mesurée (il faudrait un pilote noyau) : chaque test du processeur l'écrit, sans supposer qu'elle était normale. Les mesures en direct de la carte
   graphique ne concernent que NVIDIA.
+- Le test de la carte graphique vérifie des calculs, pas l'affichage 3D, la vidéo ni les prises d'écran.
 - L'usage mémoire de Windows lui-même ne peut pas être testé : MemTest86 complète ce point.
 - Le regroupement des incidents repose sur l'heure, la session, le redémarrage et les identifiants que Windows donne. Il ne désigne jamais une cause : un incident « cause à isoler » se lève par des tests séparés, pas par le texte du rapport.
 - Les résultats et copies d'événements des versions précédentes n'ont pas toujours le démarrage suivant ni la source : leurs liens restent « possibles » et la couverture est dite limitée.
-- Le contenu détaillé de l'événement WHEA 17 (bus, périphérique, fonction) n'est pas décodé : seul l'identifiant VEN:DEV est repris quand il est présent.
+- Les événements matériels de Windows (WHEA) ne sont lus que dans leurs champs déclarés valides. Une barrette ou une carte n'est nommée que si Windows donne sa place ; une prise partagée reste une piste.
+- Disque sans numéro de série échangé contre un modèle identique, avec le démarrage rapide de Windows actif : l'application peut ne pas voir l'échange. Utilisez « J'ai réparé ou remplacé ce composant ».
 - Disques : le cache interne du SSD n'est pas contourné ; les compteurs SMART des disques SATA ne sont lus que par Windows, sans interprétation propre à un fabricant ; derrière un pont USB, un RAID ou un espace de stockage, le support physique peut rester inconnu et le test ciblé est alors refusé.
 - Les compteurs de fiabilité de Windows et le journal NVMe sont souvent réservés à l'administrateur : sans eux, la santé est « inconnue ».
 - Carte mère : aucune mesure de tension, d'étage d'alimentation ou de piste ; les contrôleurs USB, réseau et audio sont seulement observés. Une contention est une hypothèse à vérifier, pas une panne. Windows ne donne pas toujours la capacité du port de la carte mère : elle est alors dite « non fournie » et aucune liaison n'est jugée réduite.
