@@ -16,6 +16,10 @@ public sealed record DevNode(string Id, string? Parent, string Class, string Nam
     public bool Reduced => Speed < MaxSpeed || Width < MaxWidth;
     static string Gen(int code) => code is >= 1 and <= 6 ? $"Gen{code}" : $"code {code}";
     public static string Describe(int speed, int width) => $"PCIe {Gen(speed)} x{width}";
+    /// Bus et adresse PCI (périphérique × 65 536 + fonction) ; première installation sur ce Windows, en temps universel. Null : non fourni.
+    public int? Bus { get; init; }
+    public int? Address { get; init; }
+    public DateTime? Installed { get; init; }
     /// Code de problème donné par Windows (0 : aucun ; 22 : désactivé par l'utilisateur).
     public int Problem { get; init; }
 }
@@ -111,10 +115,12 @@ public static class Topology
     }
 
     /// Erreur PCI Express désignant un périphérique (VEN:DEV) : candidats derrière le même port. Aucune propagation aux autres appareils.
-    public static List<string> Candidates(IReadOnlyList<DevNode> nodes, string ven, string dev)
+    /// place : bus, périphérique et fonction donnés par le matériel. Ils départagent deux appareils identiques.
+    public static List<string> Candidates(IReadOnlyList<DevNode> nodes, string ven, string dev, (int Bus, int Device, int Function)? place = null)
     {
         var byId = nodes.GroupBy(n => n.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var hit = nodes.FirstOrDefault(n => Regex.IsMatch(n.Id, $@"VEN_{ven}&DEV_{dev}", RegexOptions.IgnoreCase) && !n.IsPciBridge)
+        var hit = place is { } p0 ? nodes.FirstOrDefault(n => n.Bus == p0.Bus && n.Address == (p0.Device << 16 | p0.Function)) : null;
+        hit ??= nodes.FirstOrDefault(n => Regex.IsMatch(n.Id, $@"VEN_{ven}&DEV_{dev}", RegexOptions.IgnoreCase) && !n.IsPciBridge)
             ?? nodes.FirstOrDefault(n => Regex.IsMatch(n.Id, $@"VEN_{ven}&DEV_{dev}", RegexOptions.IgnoreCase));
         if (hit == null) return [];
         var port = hit.IsPciBridge ? hit : Chain(byId, hit).FirstOrDefault(a => a.IsPciBridge);
@@ -136,7 +142,7 @@ public static class Topology
 
     [StructLayout(LayoutKind.Sequential)]
     struct DevPropKey(Guid g, uint pid) { public Guid Fmtid = g; public uint Pid = pid; }
-    static readonly Guid Dev = new("a45c254e-df1c-4efd-8020-67d146a850e0"), Pci = new("3ab22e31-8264-4b4e-9af5-a8d2d8e33e62");
+    static readonly Guid Dev = new("a45c254e-df1c-4efd-8020-67d146a850e0"), Pci = new("3ab22e31-8264-4b4e-9af5-a8d2d8e33e62"), Set = new("83da6326-97a6-4088-9453-a1923f573b29");
 
     static byte[]? Prop(uint dn, Guid g, uint pid)
     {
@@ -149,6 +155,13 @@ public static class Topology
     }
     static string Str(byte[]? b) => b == null ? "" : System.Text.Encoding.Unicode.GetString(b).Split('\0')[0];
     static int? U32(byte[]? b) => b is { Length: >= 4 } ? BitConverter.ToInt32(b, 0) : null;
+
+    static DateTime? Date(byte[]? b)
+    {
+        if (b is not { Length: >= 8 }) return null;
+        long t = BitConverter.ToInt64(b, 0);
+        return t > 0 && t < DateTime.MaxValue.ToFileTimeUtc() ? DateTime.FromFileTimeUtc(t) : null;
+    }
 
     /// Arbre complet, borné à 5 000 nœuds. En cas d'échec : liste vide, jamais d'exception.
     public static List<DevNode> Read()
@@ -168,7 +181,7 @@ public static class Topology
                 string name = Str(Prop(dn, Dev, 14)) is { Length: > 0 } f ? f : Str(Prop(dn, Dev, 2));
                 list.Add(new DevNode(me, parent, Str(Prop(dn, Dev, 9)), name, Str(Prop(dn, Dev, 37)),
                     U32(Prop(dn, Pci, 9)), U32(Prop(dn, Pci, 10)), U32(Prop(dn, Pci, 11)), U32(Prop(dn, Pci, 12)))
-                    { Problem = CM_Get_DevNode_Status(out uint status, out uint problem, dn, 0) == 0 && (status & 0x400) != 0 ? (int)problem : 0 });
+                    { Bus = U32(Prop(dn, Dev, 23)), Address = U32(Prop(dn, Dev, 30)), Installed = Date(Prop(dn, Set, 101)), Problem = CM_Get_DevNode_Status(out uint status, out uint problem, dn, 0) == 0 && (status & 0x400) != 0 ? (int)problem : 0 });
                 if (CM_Get_Child(out uint child, dn, 0) != 0) continue;
                 for (uint c = child; ;)
                 {

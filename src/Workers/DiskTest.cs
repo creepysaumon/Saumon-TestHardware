@@ -8,11 +8,11 @@ using Saumon.Core;
 namespace Saumon.Workers;
 
 /// Paramètres validés du test disque, avant toute création de fichier. Toute valeur hors bornes, ambiguë ou incompatible est refusée.
-public sealed record DiskArgs(string Root, string? Folder, long Size, long Budget, string Mode, string Pattern, ulong Seed, int Depth, double Rest, bool Inject, string Support = "", string Volume = "")
+public sealed record DiskArgs(string Root, string? Folder, long Size, long Budget, string Mode, string Pattern, ulong Seed, int Depth, double Rest, bool Inject, string Support = "", string Volume = "", bool Rotating = false)
 {
     /// Même plafond absolu que les profils de l'application.
     public const double MaxGb = 24;
-    static readonly HashSet<string> Known = ["path", "folder", "sizegb", "maxgb", "mode", "pattern", "seed", "depth", "rest", "seconds", "standalone", "inject", "support", "volume"];
+    static readonly HashSet<string> Known = ["path", "folder", "sizegb", "maxgb", "mode", "pattern", "seed", "depth", "rest", "seconds", "standalone", "inject", "support", "volume", "media"];
 
     public static DiskArgs Parse(WorkerContext ctx)
     {
@@ -25,6 +25,8 @@ public sealed record DiskArgs(string Root, string? Folder, long Size, long Budge
         if (max is <= 0 or > MaxGb) throw new ArgumentException($"Budget refusé : maxgb={max} (entre 0 et {MaxGb})");
         string mode = ctx.Arg("mode", "full");
         if (mode is not ("full" or "serve" or "replay")) throw new ArgumentException($"Mode refusé : {mode} (full, serve ou replay)");
+        string media = ctx.Arg("media", "");
+        if (media is not ("" or "hdd")) throw new ArgumentException($"Type de disque refusé : {media} (hdd)");
         bool inject = ctx.Inject;
         if (inject && mode != "full") throw new ArgumentException("L'injection n'existe qu'en mode full");
         string pattern = ctx.Arg("pattern", DiskPattern.V2);
@@ -39,7 +41,7 @@ public sealed record DiskArgs(string Root, string? Folder, long Size, long Budge
         if (rest is < 0 or > 600) throw new ArgumentException($"Repos refusé : {rest} s (entre 0 et 600)");
         // Plafond du profil de cette durée : le même en ligne de commande et dans la fenêtre.
         long cap = DiskProfile.For((int)Math.Min(ctx.Seconds, 3600)).Cap;
-        return new DiskArgs(root, folder, (long)(gb * (1L << 30)), Math.Min(cap, (long)(max * (1L << 30))), mode, pattern, seed, (int)d, rest, inject, ctx.Arg("support", ""), ctx.Arg("volume", ""));
+        return new DiskArgs(root, folder, (long)(gb * (1L << 30)), Math.Min(cap, (long)(max * (1L << 30))), mode, pattern, seed, (int)d, rest, inject, ctx.Arg("support", ""), ctx.Arg("volume", ""), media == "hdd");
     }
 
     /// Réserve d'espace libre à ne jamais entamer : 5 Gio, plus 10 Gio sur le volume de Windows.
@@ -101,7 +103,7 @@ public static class DiskTest
         var o = new DiskOptions
         {
             Target = a.Root, Size = size, Min = MinBytes, Seconds = ctx.Seconds, Seed = a.Seed, Pattern = a.Pattern, Inject = a.Inject, Budget = a.Budget,
-            Reserve = reserve, Depth = a.Depth, Rest = a.Rest, Profile = $"{ctx.Seconds / 60:0.#} min", Fill = site.Fill,
+            Reserve = reserve, Depth = a.Depth, Rest = a.Rest, Profile = $"{ctx.Seconds / 60:0.#} min", Fill = site.Fill, Rotating = a.Rotating,
         };
         if (a.Mode == "serve")
         {

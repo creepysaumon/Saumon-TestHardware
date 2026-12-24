@@ -137,7 +137,8 @@ public static class IncidentSelfTest
         // Écart réel vu avant l'arrêt : il reste visible et prime.
         var div = new TestResult { Id = "gpu", Key = "gpu", Title = "Carte graphique", Status = TestStatus.Crashed, Start = t1, Seconds = 200, Credit = 0, Errors = [new("gpu", "écart") { Gpu = new GpuFault { Kind = "calcul", Count = 3 } }], Windows = tdr.Windows };
         var dv = D([], [div]);
-        Check("écart réel puis arrêt : la preuve reste visible", V(dv, "gpu") == Verdict.Faulty && dv.Incidents[0].Attribution == Correlation.Reproduced && dv.FalseComparisons >= 3);
+        // Révisé en 0.2.4 : trois comparaisons fausses d'un même essai, jamais refait, ne sont pas « reproduites » (était : Reproduced).
+        Check("écart réel puis arrêt : la preuve reste visible, sans être dite reproduite", V(dv, "gpu") == Verdict.Faulty && dv.Incidents[0].HasProof && dv.Incidents[0].Attribution != Correlation.Reproduced && dv.FalseComparisons >= 3);
 
         // Référence du processeur indécidable pendant un test graphique : non concluant, aucun crédit, processeur et mémoire en pistes.
         var sys2 = new SystemInfo { Disks = disks, GpuCards = [new() { Id = "aaaaa1", Name = "Carte A", Available = true }] };

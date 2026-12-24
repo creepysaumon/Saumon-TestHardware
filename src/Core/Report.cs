@@ -27,7 +27,7 @@ public static class Report
     public static string StatusInline(TestResult r) => StatusText(r) is var t ? char.ToLowerInvariant(t[0]) + t[1..] : "";
 
     /// Comptes séparés : incidents, comparaisons fausses vérifiées, sessions de test indépendantes.
-    public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {Diagnosis.Plural((int)Math.Min(d.FalseComparisons, int.MaxValue), "comparaison fausse vérifiée", "comparaisons fausses vérifiées")} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
+    public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {IncidentText.Verified(d.FalseComparisons, d.FalseData)} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
 
     /// demo : rapport de démonstration, sur données fictives, marqué comme tel en tête de page.
     public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null)
@@ -100,6 +100,12 @@ public static class Report
         var gpu = results.Where(r => r.Gpus != null || r.Errors.Any(e => e.Gpu != null)).TakeLast(10).Reverse().ToList();
         if (gpu.Count > 0) b.Append("<h2>Détail des tests des cartes graphiques</h2>");
         foreach (var r in gpu) GpuText.Html(b, r);
+        var ram = results.Where(r => r.Ram != null || r.Errors.Any(e => e.Ram != null)).TakeLast(10).Reverse().ToList();
+        if (ram.Count > 0) b.Append("<h2>Détail des tests de la mémoire vive</h2>");
+        foreach (var r in ram) RamText.Html(b, r);
+        var load = results.Where(r => r.Load != null).TakeLast(10).Reverse().ToList();
+        if (load.Count > 0) b.Append("<h2>Détail des charges combinées</h2>");
+        foreach (var r in load) b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>").Append(string.Concat(LoadText.Lines(r).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
         var disk = results.Where(r => r.Disk != null || r.Errors.Any(e => e.Disk != null)).TakeLast(10).Reverse().ToList();
         if (disk.Count > 0) b.Append("<h2>Détail des supports de stockage</h2>");
         foreach (var r in disk)

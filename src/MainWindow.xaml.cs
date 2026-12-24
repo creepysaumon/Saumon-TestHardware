@@ -242,7 +242,8 @@ public partial class MainWindow : Window
         _now = live;
         ShowPast(results);
         ShowNow(session.Of(results));
-        HistoryTab.IsEnabled = !_guard.Campaign;
+        ShowGuides();
+        HistoryTab.IsEnabled = GuidesTab.IsEnabled = !_guard.Campaign;
         UpdateTotal();
     }
 

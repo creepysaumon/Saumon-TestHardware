@@ -31,6 +31,10 @@ public sealed record DiskInfo(int Number, string Model, string Firmware, long Si
     public string HealthNote { get; init; } = "";
     /// Identifiant Plug and Play du disque, pour la topologie (jamais affiché tel quel).
     public string Pnp { get; init; } = "";
+    /// Première installation de ce disque sur ce Windows (temps universel) ; null : inconnue.
+    public DateTime? FirstSeen { get; init; }
+    /// Identité qui survit à un redémarrage. Sinon la clé n'est qu'un rang donné par Windows, valable jusqu'au suivant.
+    public bool Stable => Serial != "";
 
     public string BusName => Bus switch
     {
@@ -59,6 +63,8 @@ public sealed class SystemInfo
     /// Cartes vues par le processus d'inventaire OpenCL et DXGI ; null tant qu'il n'a pas répondu.
     public List<GpuDevice>? GpuCards { get; set; }
     public string GpuNote { get; set; } = "";
+    /// Démarrage de Windows, en temps universel ; null dans un inventaire simulé, où les numéros de disque ne changent pas.
+    public DateTime? Boot { get; set; }
     public string Windows { get; internal set; } = "";
     public bool IsAdmin { get; private set; }
 
@@ -79,7 +85,7 @@ public sealed class SystemInfo
         // Topologie illisible : l'application s'ouvre quand même, le test processeur dira qu'il ne peut rien conclure.
         List<CoreInfo> cores;
         try { cores = Native.Cores(); } catch (Exception e) when (e is InvalidDataException or System.ComponentModel.Win32Exception) { cores = []; }
-        var s = new SystemInfo { Cores = cores, RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess };
+        var s = new SystemInfo { Cores = cores, RamBytes = Native.Memory().TotalPhys, IsAdmin = Environment.IsPrivilegedProcess, Boot = DateTime.UtcNow.AddMilliseconds(-Environment.TickCount64) };
         s.Devices = Topology.Read();
         using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0"))
         {
@@ -103,7 +109,8 @@ public sealed class SystemInfo
             .Select(g => $"{g.Count()} × {g.Key}"));
         s.Gpus = Query("SELECT Name,DriverVersion,PNPDeviceID FROM Win32_VideoController")
             .Where(o => (o["PNPDeviceID"] as string ?? "").StartsWith("PCI")).Select(o => $"{o["Name"]} (pilote {o["DriverVersion"]})").ToList();
-        s.Disks = ReadDisks();
+        var installed = s.Devices.Where(n => n.Installed != null).GroupBy(n => n.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Installed, StringComparer.OrdinalIgnoreCase);
+        s.Disks = [.. ReadDisks().Select(d => d with { FirstSeen = installed.GetValueOrDefault(d.Pnp) })];
         return s;
     }
 
@@ -182,6 +189,7 @@ public sealed class SystemInfo
             if (bus is 14 or 15 || model.Contains("Virtual", StringComparison.OrdinalIgnoreCase)) continue; // disques virtuels exclus
             string serial = id?.Serial ?? "";
             if (serials.Contains(serial)) { Note(n, "deux disques annoncent le même numéro de série : identité suivie par le numéro Windows, qui peut changer"); serial = ""; }
+            else if (serial != "" && Identity.Filler(serial)) { Note(n, "numéro de série de remplissage, commun à d'autres disques : identité suivie par le numéro Windows, qui peut changer"); serial = ""; }
             else if (serial == "") Note(n, "numéro de série absent : identité suivie par le numéro Windows, qui peut changer");
             var vols = attached.GetValueOrDefault(n) ?? [];
             string letters = string.Concat(vols.Select(v => v.Letter).Order());

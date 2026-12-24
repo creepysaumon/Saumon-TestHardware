@@ -50,6 +50,8 @@ public sealed class FakeScript
     /// Lignes envoyées telles quelles au démarrage.
     public string Raw { get; set; } = "";
     public string StdErr { get; set; } = "";
+    /// Dernier message, envoyé tel quel à la place du bilan vide.
+    public string Final { get; set; } = "";
 }
 
 /// Processus de test factice : vrais arguments, vrai protocole, vrai moteur de test, mais support simulé. Aucun lecteur n'est ouvert.
@@ -101,7 +103,7 @@ public static class FakeWorker
         if (s.CrashOnStop) return unchecked((int)0xC0000005);
         Thread.Sleep((int)(s.StopDelay * 1000));
         if (s.LateError) { Send(new Msg { T = "error", Component = kind, Text = "dernier écart", Fault = new CpuFault() }.ToJson()); Send(new Msg { T = "done", P = 1 }.ToJson()); return 2; }
-        if (!s.Mute) Send(new Msg { T = "done" }.ToJson());
+        if (!s.Mute) Send(s.Final != "" ? s.Final : new Msg { T = "done" }.ToJson());
         return 0;
     }
 

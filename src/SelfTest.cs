@@ -63,10 +63,13 @@ public static class SelfTest
             ("regles", () => Rules(Check)), ("programmes", () => ProgramSelfTest.Run(Check)), ("maintenant", () => SessionSelfTest.Run(Check)), ("periode", () => PeriodSelfTest.Run(Check)), ("incidents", () => IncidentSelfTest.Run(Check)),
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("campagnes", () => DiskSelfTest.RunCampaigns(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("processus", () => ProcessSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))),
+            ("ram", () => RamSelfTest.Run(Check)), ("charge", () => LoadSelfTest.Run(Check)), ("preuves", () => ProofSelfTest.Run(Check)), ("identite", () => IdentitySelfTest.Run(Check)), ("durees", () => TimingSelfTest.Run(Check)), ("guides", () => GuideSelfTest.Run(Check)),
             ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
             ("maj", () => UpdateSelfTest.Run(Check)), ("fenetre-maj", () => WindowSelfTest.RunUpdates(Check)),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];
+        // Moitiés du groupe le plus long, pour les lancer en même temps ; elles ne s'ajoutent pas à la liste.
+        if (only is "gpu-1" or "gpu-2") parts = [(only, () => GpuSelfTest.Run(Check, only[^1] - '0'))];
         if (only != "" && parts.All(p => p.Name != only)) { Out.WriteLine($"Partie inconnue : {only}. Parties : {string.Join(", ", parts.Select(p => p.Name))}."); return 3; }
         foreach (var p in parts) if (only == "" || p.Name == only) p.Run();
         Out.WriteLine(failed == 0 ? "Tout est bon." : $"{failed} échec(s).");
@@ -107,7 +110,8 @@ public static class SelfTest
         Check("Test réussi : aucune erreur", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Ok, Seconds = 60 }) == Verdict.Clean);
         Check("Test interrompu : pas blanchi", V("gpu", [], new TestResult { Id = "gpu", Key = "gpu", Status = TestStatus.Stopped }) == Verdict.Untested);
         // Historique : les tests réussis après un incident le lèvent, une rechute le ramène.
-        TestResult Pass(string key, double minutes, double daysLater = 0.1) => new() { Id = key, Key = key, Status = TestStatus.Ok, Seconds = minutes * 60, Start = now.AddDays(daysLater) };
+        // Mémoire (0.2.4) : une réussite ne compte que par son bilan ; ces essais en portent donc un vrai.
+        TestResult Pass(string key, double minutes, double daysLater = 0.1) => key == "ram" && minutes is 1 or 12 or 90 ? RamSelfTest.Passed(minutes, now.AddDays(daysLater)) : new() { Id = key, Key = key, Status = TestStatus.Ok, Seconds = minutes * 60, Start = now.AddDays(daysLater) };
         TestResult Fail(string key) => new() { Id = key, Key = key, Status = TestStatus.Errors, Start = now, Errors = [new(key, "x")] };
         ComponentReport C(string key, IEnumerable<RawEvent> e, List<TestResult> r, Dictionary<string, DateTime>? rep = null, double atDay = 1) =>
             Diagnosis.Build(Blank(disks), EventHistory.Classify(e, disks), r, rep, now.AddDays(atDay)).Components.FirstOrDefault(c => c.Key == key) ?? new() { Key = key, Title = "" };
@@ -115,7 +119,8 @@ public static class SelfTest
         Check("Test rapide : soupçon maintenu", C("ram", whea, [Pass("ram", 1)]).Verdict == Verdict.Suspect);
         Check("Test standard : soupçon atténué", C("ram", whea, [Pass("ram", 12)]).Verdict == Verdict.Watch);
         Check("Test approfondi : sain", C("ram", whea, [Pass("ram", 90)]) is { Verdict: Verdict.Clean, Proven: true });
-        Check("Tests cumulés : sain", C("ram", whea, [Pass("ram", 45), Pass("ram", 45, 0.2)]).Verdict == Verdict.Clean);
+        // Révisé en 0.2.4 : deux passages au contenu inconnu ne remplacent pas un passage approfondi mené au bout (était : sain).
+        Check("Tests cumulés de la mémoire : atténué, pas levé (était : sain)", C("ram", whea, [Pass("ram", 45), Pass("ram", 45, 0.2)]).Verdict == Verdict.Watch);
         Check("Réussite antérieure à l'incident : sans effet", C("ram", whea, [Pass("ram", 90, -1)]).Verdict == Verdict.Suspect);
         Check("Réussite d'un autre composant : sans effet", C("ram", whea, [Pass("cpu", 90)]).Verdict == Verdict.Suspect);
         Check("Erreur en test puis succès longs : à surveiller", C("ram", [], [Fail("ram"), Pass("ram", 90)]).Verdict == Verdict.Watch);

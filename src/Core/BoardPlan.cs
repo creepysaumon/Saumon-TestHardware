@@ -59,7 +59,7 @@ public static class BoardPlan
     public static (string Kind, string Args)[] Workers(string path, string cpuCores, string? gpuDevice) => path switch
     {
         "cpu" => [("cpu", $"mode=all cores={cpuCores}")],
-        "ram" => [("ram", "maxgb=2")],
+        "ram" => [("ram", "mode=board maxgb=2")],
         // Transferts vérifiés entre l'ordinateur et la carte, alternés avec du calcul : le calcul seul ne solliciterait pas la liaison.
         "gpu" => [("gpu", "mode=link" + (gpuDevice != null ? $" device={gpuDevice}" : ""))],
         _ => [],

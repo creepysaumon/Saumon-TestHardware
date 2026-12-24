@@ -31,7 +31,7 @@ public sealed class Summary
 
     public static Summary Of(Diagnosis d, SystemInfo sys, IReadOnlyList<TestResult> results)
     {
-        var active = results.Where(r => Counts(d, r.Key, r.Start) || r.Errors.Any(e => Counts(d, e.Key, r.Start))).ToList();
+        var active = results.Where(r => !Proofs.Simulated(r)).Where(r => Counts(d, r.Key, r.Start) || r.Errors.Any(e => Counts(d, e.Key, r.Start))).ToList();
         var all = Findings(d, sys, active).OrderBy(f => f.Rank).ThenByDescending(f => f.At).ToList();
         var top = all.FirstOrDefault();
         var also = all.Skip(1).DistinctBy(f => f.Component).Where(f => f.Component != top!.Component && f.Fact != top.Fact).Select(f => f.Fact).ToList();
@@ -52,8 +52,7 @@ public sealed class Summary
 
     static string Name(DiskInfo d) => d.Letters == "" ? $"le disque {d.Model} (sans lettre)" : $"le disque {string.Join(" ", d.Letters.Select(l => l + ":"))} ({d.Model})";
     static string Short(DiskInfo d) => d.Letters == "" ? $"Le disque {d.Model}" : $"Le disque {string.Join(" ", d.Letters.Select(l => l + ":"))}";
-    static bool Same(string? reread) => reread?.StartsWith("identique", StringComparison.Ordinal) == true;
-    static bool Data(TestError e, string key) => e.Key == key && e.Disk is { Kind: DiskFault.Data, Origin: CpuFault.Divergence };
+    static bool Data(TestError e, string key) => e.Key == key && Proofs.Data(e);
 
     static IEnumerable<Finding> Findings(Diagnosis d, SystemInfo sys, List<TestResult> results)
     {
@@ -67,15 +66,15 @@ public sealed class Summary
                 // Une donnée fausse passe avant tout : c'est un fait mesuré, et vos fichiers sont en jeu.
                 if (c.Verdict == Verdict.Faulty && mine.LastOrDefault(r => r.Errors.Any(e => Data(e, c.Key))) is { } bad)
                 {
-                    var f = bad.Errors.First(e => Data(e, c.Key)).Disk!;
+                    var state = Proofs.Best(bad.Errors.Where(e => Data(e, c.Key)));
                     yield return new(0, c.Key, $"Sur {Name(disk)}, la donnée relue diffère de celle écrite dans le fichier de test.",
-                        (Same(f.Reread) ? "Une seconde lecture a confirmé l'écart." : "La seconde lecture n'a pas retrouvé l'écart : il a été vérifié une fois.") + (bad.Disk?.End == DiskSummary.Integrity ? " Les écritures de test ont été arrêtées." : ""),
+                        (state switch { Confirmation.Confirmed or Confirmation.Independent => "Une seconde lecture a confirmé l'écart.", Confirmation.Negative => "La seconde lecture n'a pas retrouvé l'écart : il a été vérifié une fois.", _ => "L'écart a été vérifié une fois ; aucune seconde lecture n'a pu être faite." }) + (bad.Disk?.End == DiskSummary.Integrity ? " Les écritures de test ont été arrêtées." : ""),
                         "Sauvegardez vos fichiers importants avant de solliciter à nouveau ce disque.", bad.Start.AddSeconds(bad.Seconds), c.Key);
                     continue;
                 }
-                if (strong.FirstOrDefault(e => e.Last == null && e.Effective >= 3) is { } state)
+                if (strong.FirstOrDefault(e => e.Last == null && e.Effective >= 3) is { } sign0)
                     yield return new(1, c.Key, $"Un risque est signalé sur {Name(disk)}. Vos fichiers peuvent être en danger.",
-                        $"{Plain(state.Text)}" + (Seen(d, c.Key, "systeme-fichiers") is { } also ? $" Windows a aussi noté un problème d'écriture le {Local(also):dd/MM/yyyy à HH:mm}." : ""), Backup, Disk: c.Key);
+                        $"{Plain(sign0.Text)}" + (Seen(d, c.Key, "systeme-fichiers") is { } also ? $" Windows a aussi noté un problème d'écriture le {Local(also):dd/MM/yyyy à HH:mm}." : ""), Backup, Disk: c.Key);
                 else if (Seen(d, c.Key, "systeme-fichiers") is { } lost)
                     yield return new(1, c.Key, $"Windows signale un problème d'écriture sur {Name(disk)}. La cause reste à vérifier.", $"{Plain(lost.Text)} L'incident relevé ne suffit pas à identifier une pièce défectueuse.", Backup, Local(lost), c.Key);
                 else if (c.Verdict == Verdict.Faulty && mine.LastOrDefault(r => r.Errors.Any(e => e.Key == c.Key)) is { } io)
@@ -190,7 +189,7 @@ public sealed class Summary
     {
         var data = l.SelectMany(r => r.Errors).Where(e => Data(e, e.Key)).ToList();
         var parts = new List<string>();
-        if (data.Count > 0) parts.Add($"{Diagnosis.Plural(data.Count, "donnée relue fausse", "données relues fausses")}, {(data.All(e => Same(e.Disk!.Reread)) ? "retrouvée à la seconde lecture" : "pas toujours retrouvée à la seconde lecture")}");
+        if (data.Count > 0) parts.Add($"{Diagnosis.Plural(data.Count, "donnée relue fausse", "données relues fausses")}, {(data.All(e => Proofs.State(e) >= Confirmation.Confirmed) ? "retrouvée à la seconde lecture" : data.All(e => Proofs.State(e) == Confirmation.NotTried) ? "sans seconde lecture possible" : "pas toujours retrouvée à la seconde lecture")}");
         if (d.FalseComparisons > 0) parts.Add(Diagnosis.Plural((int)Math.Min(d.FalseComparisons, int.MaxValue), "comparaison fausse vérifiée", "comparaisons fausses vérifiées"));
         if (parts.Count > 0) return $"{string.Join(" et ", parts)}. L'écart est réel sur ce chemin de test ; il ne dit pas à lui seul quelle pièce changer.";
         if (l.Any(r => r.Errors.Count > 0)) return "des erreurs ont été relevées par un test. Elles ne disent pas à elles seules quelle pièce changer.";

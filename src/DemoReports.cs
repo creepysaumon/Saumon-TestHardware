@@ -27,7 +27,50 @@ public static class DemoReports
             File.WriteAllText(Path.Combine(dir, c.Name), Report.Html(c.Sys, d, c.Results, c.Label));
             Out.WriteLine($"{c.Name} : {d.Headline}");
         }
+        File.WriteAllText(Path.Combine(dir, "14-fiche-de-reception.html"), Reception(PagesAt).Html("Fiche de réception d'une machine d'occasion."));
+        Out.WriteLine($"14-fiche-de-reception.html : {Reception(PagesAt).Headline}");
         return 0;
+    }
+
+    /// Machine d'occasion fictive : mémoire vérifiée en partie, carte graphique calculée seulement, écriture refusée sur D:, charge combinée coupée, une prise USB sur deux essayée.
+    internal static ReceptionSheet Reception(DateTime at)
+    {
+        var s = Machine();
+        s.Disks[1] = s.Disks[1] with { Nvme = new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 0, 3100) { Returned = 512 } };
+        s.GpuCards = [DemoHost.Card("u1111aaaa", "Carte graphique fictive A")];
+        string card = s.GpuCards[0].Key;
+        TestResult R(string id, string title, double hours, TestStatus status, double credit, int seconds) => new() { Id = id, Key = id, Title = title, Status = status, Start = at.AddHours(-hours), Seconds = seconds, Planned = seconds, Credit = credit, WindowsReadable = true, Machine = MachineContext.Of(s, at.AddHours(-hours)) };
+        var ram = PartialRam(at.AddHours(-5)); ram.Machine = MachineContext.Of(s, at.AddHours(-5));
+        var disk = R(s.Disks[1].Key, "Disque " + s.Disks[1].Title, 3, TestStatus.Skipped, 0, 1);
+        disk.Disk = new DiskSummary { Target = @"D:\", End = DiskSummary.Refused, Missing = ["vous n'avez pas autorisé d'écriture sur ce disque pour cette campagne"] };
+        var load = R("power", "Alimentation et stabilité sous charge combinée", 2, TestStatus.Stopped, 0, 145);
+        load.Load = LateLoad();
+        List<TestResult> results = [ram, R(card, "Carte graphique · Carte graphique fictive A", 4, TestStatus.Ok, 480, 480), disk, load];
+        List<NoteEntry> notes = [new() { At = at.AddHours(-1), Kind = NoteEntry.Check, Subject = "Prises USB avant", Outcome = NoteEntry.Good }, new() { At = at.AddHours(-1), Kind = NoteEntry.Check, Subject = "Batterie", Outcome = NoteEntry.Absent }, new() { At = at.AddDays(-1), Kind = NoteEntry.External, Subject = "MemTest86", Outcome = NoteEntry.Good }];
+        return ReceptionSheet.Of(s, Diagnosis.Build(s, new EventHistory { Since = at.AddDays(-60) }, results, [], at, Period.Empty), results, notes, at);
+    }
+
+    /// 40 Gio réservés, 32 vérifiés à toutes les étapes, 8 en partie.
+    static TestResult PartialRam(DateTime at)
+    {
+        var r = RamSelfTest.Passed(12, at);
+        var m = r.Ram!;
+        (r.Status, r.Credit, r.Seconds) = (TestStatus.Skipped, 0, 720);
+        (m.Complete, m.Credit, m.End) = (false, 0, RamSummary.Deadline);
+        m.Memory = new() { Installed = 64L << 30, Usable = 64L << 30, Available = 50L << 30, Margin = 4L << 30, Floor = 1L << 30, Target = 40L << 30, Allocated = 40L << 30, Locked = 40L << 30 };
+        (m.Committed, m.Filled, m.Compared, m.Distinct, m.Full) = (40L << 30, 400L << 30, 700L << 30, 40L << 30, 32L << 30);
+        m.Missing = ["8 Gio n'ont pas passé toutes les étapes prévues avant la fin du temps"];
+        (m.Session, m.Seed) = ("demo", 42);
+        r.Notes = [];
+        return r;
+    }
+
+    /// Carte graphique partie tard : le travail commun est mesuré par le même compteur que l'application.
+    static LoadSummary LateLoad()
+    {
+        var meter = new LoadMeter();
+        for (int t = 0; t <= 360; t++) { meter.See("cpu", t + 1, t); meter.See("ram", t + 1, t); if (t >= 215) meter.See("gpu", t - 214, t); }
+        return LoadSummary.Of(meter, 360, 360, [("cpu", true), ("gpu", true), ("ram", true)], ["u1111aaaa"], ["u1111aaaa"], "", "");
     }
 
     /// at : heure de lecture simulée ; tout le reste en découle.
@@ -121,6 +164,25 @@ public static class DemoReports
         Page("9-plantages-programmes.html", "Plantages de programmes sans rapport entre eux : quand Windows note ce que les tests n'ont pas encore vu.",
             [App(1, "jeu-fictif.exe", "jeu-fictif.exe", "a10"), App(3, "navigateur-fictif.exe", "ntdll.dll", "b20"), App(5, "tableur-fictif.exe", "unknown", "1"), App(8, "musique-fictive.exe", "ucrtbase.dll", "c30"), App(9, "photo-fictive.exe", "coreclr.dll", "d40"),
              App(2, "meteo-fictive.exe", "meteo.dll", "e50"), App(4, "meteo-fictive.exe", "meteo.dll", "e50"), App(6, "meteo-fictive.exe", "meteo.dll", "e50")], [], Period.Empty, at);
+        // 10 à 13. Couverture partielle, écart vu par un seul cœur, carte partie tard, disque remplacé.
+        var short_ = PartialRam(at.AddHours(-2));
+        Page("10-memoire-test-incomplet.html", "Mémoire vive : zone réservée, mais vérifiée en partie seulement. Aucune durée n'est validée.", [], [short_], Period.Empty, at);
+        var cross = RamSelfTest.Passed(12, at.AddHours(-2));
+        (cross.Status, cross.Credit) = (TestStatus.Errors, 0);
+        (cross.Ram!.Complete, cross.Ram.Credit, cross.Ram.Faults, cross.Ram.FaultBits) = (false, 0, 1, 1);
+        var seen = new RamFault { Id = 1, Engine = cross.Ram.Engine, Profile = "Standard", Seed = 42, Phase = "Relecture croisée", Motif = "aléatoire", Segment = 3, Word = 25_000_000, Expected = "9C3E51F0A7B2D846", Obtained = "9C3E51F0A7B2D806", Xor = "0000000000000040", Bits = 1,
+            Same = Reread.SameWrong, Witness = Reread.Correct, WitnessWhere = "Cœur 6", Located = true, Core = 2, Where = "Cœur 2" };
+        cross.Errors = [new("ram", RamText.Fault(seen), 2) { Ram = seen }];
+        Page("11-memoire-lecture-croisee.html", "Mémoire vive : un cœur relit une valeur fausse, un autre relit la bonne. Aucune barrette n'est désignée.", [], [cross], Period.Empty, at);
+        var late = new TestResult { Id = "power", Key = "power", Title = "Alimentation et stabilité sous charge combinée", Profile = "Standard", Start = at.AddHours(-1), Seconds = 360, Planned = 360, Load = LateLoad() };
+        TestRunner.Conclude(new("power", "power", late.Title, "", 360, [("cpu", ""), ("gpu", ""), ("ram", "")]), late, [TestRunner.Outcome.Finished, TestRunner.Outcome.Finished, TestRunner.Outcome.Finished], false, new() { Since = at }, at);
+        Page("12-carte-graphique-partie-tard.html", "Charge combinée : la carte graphique a démarré tard. La durée commune, seule, compte.", [], [late], Period.Empty, at);
+        var oldDisk = new SystemInfo { Boot = Period.ToUtc(at.AddDays(-20)), Disks = [sys.Disks[0], sys.Disks[1] with { Serial = "DEMO-ANCIEN" }] };
+        var newSys = Machine();
+        newSys.Boot = Period.ToUtc(at.AddDays(-3));
+        newSys.Disks[1] = sys.Disks[1] with { Serial = "DEMO-NEUF", Model = "NVMe fictif de remplacement", FirstSeen = Period.ToUtc(at.AddDays(-3)) };
+        var gone = new TestResult { Id = "disk:DEMO-ANCIEN", Key = "disk:DEMO-ANCIEN", Title = "Disque NVMe fictif B (D:)", Profile = "Standard", Status = TestStatus.Ok, Start = at.AddDays(-12), Seconds = 180, Planned = 180, Credit = 180, Machine = MachineContext.Of(oldDisk, at.AddDays(-12)) };
+        all.Add(new("13-disque-remplace.html", "Disque remplacé : ni la réussite ni l'erreur de l'ancien ne passent au nouveau.", newSys, [Ev(at.AddDays(-12.02), "disk", 7, 2, @"\Device\Harddisk1\DR1")], [gone], Period.Empty, at));
         return all;
     }
 

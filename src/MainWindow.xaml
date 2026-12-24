@@ -251,6 +251,14 @@
                         </Grid>
                     </ScrollViewer>
                 </TabItem>
+                <TabItem x:Name="GuidesTab" Header="Guides" IsEnabled="False">
+                    <ScrollViewer x:Name="GuidesScroll" VerticalScrollBarVisibility="Auto" Margin="0,14,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition MaxWidth="{StaticResource ReadWidth}"/></Grid.ColumnDefinitions>
+                            <StackPanel x:Name="GuidesPanel" Margin="0,0,12,0"/>
+                        </Grid>
+                    </ScrollViewer>
+                </TabItem>
             </TabControl>
         </Grid>
 

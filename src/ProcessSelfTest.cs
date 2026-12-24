@@ -12,7 +12,7 @@ namespace Saumon;
 public static class ProcessSelfTest
 {
     /// Lance un scénario factice à la place de chaque processus de test. Aucun moteur réel ne peut démarrer d'ici.
-    sealed class ScriptHost(string dir, Func<string, FakeScript> script) : RunnerHost
+    internal sealed class ScriptHost(string dir, Func<string, FakeScript> script) : RunnerHost
     {
         int _n;
         public string? Missing;

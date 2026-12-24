@@ -168,7 +168,7 @@ static partial class BoardSelfTest
         using (var quiet = new MemoryStream())
         using (var ctx = new WorkerContext(["seconds=20"], quiet))
         {
-            unsafe { MemoryTest.Each(ctx, Native.Cores(), [0, 0, 0], (_, _, _) => { }); }
+            for (int i = 0; i < 3; i++) new RamHost(ctx).Worked();
             C("mémoire : chaque segment terminé est signalé au parcours", ctx.Beats == 3);
         }
 

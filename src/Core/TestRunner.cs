@@ -20,8 +20,16 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
     public string? BoardGpu { get; init; }
     public string BoardDiskWhy { get; init; } = "";
     public string BoardGpuWhy { get; init; } = "";
+    /// Charge combinée : cartes attendues (repères), fixées avant le lancement, et raison de l'absence de carte. LoadWhy vide avec aucune carte : inventaire inconnu.
+    public string[] LoadGpus { get; init; } = [];
+    public string LoadWhy { get; init; } = "";
+    /// PC sans carte exploitable : le processeur et la mémoire suffisent. Faux quand une carte demandée manque.
+    public bool LoadWithoutGpu { get; init; }
     /// Dossier accessible choisi par l'utilisateur sur le même disque, quand la racine est refusée ; vide : racine du volume.
     public string Folder { get; init; } = "";
+
+    /// Choix explicite : aucun SSD dans le parcours carte mère.
+    public const string NoBoardDisk = "aucun";
 
     /// Durées proposées pour la carte graphique, en plus de « Selon le profil » (1, 8 ou 30 min selon la profondeur choisie).
     public static readonly int[] GpuDurations = [60, 480, 1800, 3600];
@@ -30,8 +38,9 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
     /// gpuCard : repère d'une carte, ou null pour toutes. Chaque carte est un test séparé, lancé après la précédente.
     /// diskLevels : niveau choisi par disque (« État du support » par défaut, sans écriture) ; diskSeconds : profil SSD choisi (1, 3, 12, 30 ou 60 min).
     /// boardSeconds : parcours « Carte mère et interconnexions » (0 : analyse passive seule ; 120, 480, 1 800 ou 3 600 s).
+    /// boardDiskKey : SSD du parcours carte mère. null : le premier SSD coché pour un fichier d'essai ; « aucun » : jamais de SSD ; sinon cette clé précise, et aucune autre.
     public static List<TestDef> Plan(SystemInfo sys, Depth depth, int? cpuSeconds = null, int? gpuSeconds = null, string? gpuCard = null,
-        IReadOnlyDictionary<string, DiskLevel>? diskLevels = null, int? diskSeconds = null, int boardSeconds = 0)
+        IReadOnlyDictionary<string, DiskLevel>? diskLevels = null, int? diskSeconds = null, int boardSeconds = 0, string? boardDiskKey = null)
     {
         int S(int quick, int standard, int deep) => 60 * (depth switch { Depth.Quick => quick, Depth.Standard => standard, _ => deep });
         int cpu = cpuSeconds ?? S(2, 12, 60);
@@ -57,20 +66,48 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
             if ((diskLevels?.GetValueOrDefault(d.Key) ?? DiskLevel.State) == DiskLevel.State || !d.Testable)
                 list.Add(new(d.Key, d.Key, $"Disque {d.Title} · état du support", d.Testable ? "Santé déclarée et journal de Windows, sans écriture ni fichier d'essai" : $"État seulement : {d.Untestable}", 5, []) { Profile = "état" });
             else
-                list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Fichier temporaire écrit, relu et comparé ({dp.Label})", dp.Seconds, [("disk", dp.Args(d.TestPath, dp.Cap))]) { Profile = dp.Name });
+                list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Fichier temporaire écrit, relu et comparé ({dp.Label})", dp.Seconds, [("disk", dp.Args(d.TestPath, dp.Cap) + DiskProfile.Spin(d))]) { Profile = dp.Name });
         }
-        list.Add(new("power", "power", "Alimentation et stabilité sous charge combinée", "Processeur, mémoire et carte graphique ensemble. Ne localise pas un défaut de carte mère", S(1, 6, 30),
-            [("cpu", "mode=all"), ("gpu", "mode=burn"), ("ram", "maxgb=8")]));
+        list.Add(Power(sys, S(1, 6, 30), gpuCard));
         // Le SSD n'est exercé que sur un disque dont l'utilisateur a choisi le test sur fichier temporaire ; la carte, seulement si OpenCL la voit.
-        var boardDisk = sys.Disks.FirstOrDefault(d => d.Testable && diskLevels?.GetValueOrDefault(d.Key) == DiskLevel.File && d.Media != "HDD");
+        var boardDisk = boardDiskKey == NoBoardDisk ? null : boardDiskKey != null ? sys.Disks.FirstOrDefault(d => d.Key == boardDiskKey && d.Testable && d.Media != "HDD")
+            : sys.Disks.FirstOrDefault(d => d.Testable && diskLevels?.GetValueOrDefault(d.Key) == DiskLevel.File && d.Media != "HDD");
         var boardGpu = sys.GpuCards?.FirstOrDefault(c => c.Available && (gpuCard == null || c.Id == gpuCard));
-        list.Add(new("board", "platform", "Carte mère et interconnexions", boardSeconds == 0 ? "Inventaire des contrôleurs et des liaisons, sans charge" : "Chemins sollicités séparément puis ensemble, puis contrôle final" + (boardDisk != null ? ". Un fichier temporaire est d'abord préparé à part (3 min au plus)" : ""), boardSeconds == 0 ? 10 : boardSeconds, [])
+        list.Add(new("board", "platform", "Carte mère et interconnexions", boardSeconds == 0 ? "Inventaire des contrôleurs et des liaisons, sans charge" : "Chemins sollicités séparément puis ensemble, puis contrôle final" + (boardGpu != null ? $". Carte utilisée : {boardGpu.Name}" : "") + (boardDisk != null ? $". SSD utilisé : {boardDisk.Title}, où un fichier temporaire est d'abord préparé à part (3 min au plus)" : ". Aucun SSD utilisé"), boardSeconds == 0 ? 10 : boardSeconds, [])
         {
             Profile = boardSeconds == 0 ? "analyse passive" : Diagnosis.Duration(boardSeconds), BoardDisk = boardDisk?.Key, BoardGpu = boardGpu?.Id,
-            BoardDiskWhy = boardDisk != null ? "" : sys.Disks.Any(d => d.Testable && d.Media != "HDD") ? "écriture non autorisée : choisissez le test sur fichier temporaire d'un SSD" : "aucun SSD testable",
-            BoardGpuWhy = boardGpu != null ? "" : "aucune carte graphique vue par OpenCL",
+            BoardDiskWhy = boardDisk != null ? "" : boardDiskKey == NoBoardDisk ? "SSD écarté de ce parcours, à votre demande" : boardDiskKey != null ? "le SSD choisi pour ce parcours n'est plus disponible, aucun autre n'est utilisé à sa place" : sys.Disks.Any(d => d.Testable && d.Media != "HDD") ? "écriture non autorisée : choisissez le test sur fichier temporaire d'un SSD" : "aucun SSD testable",
+            BoardGpuWhy = boardGpu != null ? "" : gpuCard != null ? "la carte graphique choisie n'est pas disponible, aucune autre n'est utilisée à sa place" : "aucune carte graphique vue par OpenCL",
         });
         return list;
+    }
+
+    /// Charge combinée : exactement la carte choisie, ou toutes à tour de rôle si aucune ne l'est. Une carte absente est dite, jamais remplacée par une autre.
+    static TestDef Power(SystemInfo sys, int seconds, string? gpuCard)
+    {
+        const string title = "Alimentation et stabilité sous charge combinée", limit = ". Ne localise pas un défaut de carte mère";
+        (string, string) cpu = ("cpu", "mode=all"), ram = ("ram", "mode=load maxgb=8");
+        TestDef Of(string with, (string, string)[] workers) => new("power", "power", title, with + limit, seconds, workers);
+        // Inventaire pas encore reçu : la carte précise n'est pas connue, le bilan dira lesquelles ont travaillé.
+        if (sys.GpuCards == null && gpuCard == null) return Of("Processeur, mémoire et carte graphique ensemble", [cpu, ("gpu", "mode=burn"), ram]);
+        var all = (sys.GpuCards ?? []).Where(c => c.Available).ToList();
+        var cards = all.Where(c => gpuCard == null || c.Id == gpuCard).ToList();
+        if (cards.Count == 0)
+            return Of("Processeur et mémoire ensemble, sans carte graphique", [cpu, ram]) with
+            { LoadWhy = gpuCard != null ? "la carte graphique choisie n'est pas disponible, aucune autre n'a été utilisée à sa place" : "aucune carte graphique exploitable sur ce PC", LoadWithoutGpu = gpuCard == null };
+        string which = cards.Count == 1 ? $"Processeur, mémoire et {CardTitle(cards[0], all)} ensemble" : $"Processeur et mémoire avec {cards.Count} cartes graphiques, une carte après l'autre";
+        return Of(which, [cpu, ("gpu", cards.Count == 1 ? $"mode=burn device={cards[0].Id}" : "mode=burn device=all"), ram]) with { LoadGpus = [.. cards.Select(c => c.Id)] };
+    }
+
+    /// Essais à deux, pour départager : ils ne valent jamais la charge combinée complète.
+    public const string CpuGpu = "pair-cpu-gpu", RamGpu = "pair-ram-gpu", CpuRam = "pair-cpu-ram";
+    public static TestDef? Paired(SystemInfo sys, string id, GpuDevice? card)
+    {
+        (string, string) cpu = ("cpu", "mode=all"), ram = ("ram", "mode=load maxgb=8");
+        if (id == CpuRam) return new(id, "power", "Processeur et mémoire ensemble", "Processeur et mémoire vive, sans carte graphique", Isolation.Seconds, [cpu, ram]) { LoadWithoutGpu = true };
+        if (card == null || id is not (CpuGpu or RamGpu)) return null;
+        (string, string) gpu = ("gpu", $"mode=burn device={card.Id}");
+        return new(id, "power", id == CpuGpu ? "Processeur et carte graphique ensemble" : "Mémoire vive et carte graphique ensemble", $"{(id == CpuGpu ? "Processeur" : "Mémoire vive")} et {card.Name}", Isolation.Seconds, id == CpuGpu ? [cpu, gpu] : [gpu, ram]) { LoadGpus = [card.Id] };
     }
 
     /// Deux cartes du même modèle se distinguent par leur rang dans la liste et leur repère local, jamais par leur seul nom.
@@ -99,6 +136,9 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Délai sans travail terminé au-delà duquel un test de carte graphique est déclaré figé, même si son minuteur tourne encore.
     public static double StallSeconds { get; set; } = 90;
 
+    /// Délai laissé avant le tout premier travail : compiler les calculs d'une carte ou préparer un fichier prend du temps, mais pas indéfiniment.
+    public static double StartSeconds { get; set; } = 300;
+
     /// Arrêt de sécurité : la campagne s'arrête proprement, sans enchaîner de charge plus lourde. Texte prêt à afficher.
     public event Action<string>? Halted;
 
@@ -107,6 +147,9 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     IReadOnlyList<TestDef> _next = [];
     /// Dernière réparation déclarée pour un composant : les essais plus anciens ne bloquent plus rien.
     public Func<string, DateTime?> Since { get; init; } = _ => null;
+    /// Inventaire du PC : seules les pièces présentes sont jointes à chaque résultat.
+    public SystemInfo? Machine { get; init; }
+    MachineContext? Context => Machine is { } m ? MachineContext.Of(m) : null;
 
     /// Plafonds fixés avant le premier test : la limite acceptée par l'utilisateur, et jamais plus que celle du profil (2 Gio pour le parcours carte mère seul).
     /// Sans autorisation, pas de plafond : aucun octet ne peut être réservé.
@@ -156,6 +199,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
             Started?.Invoke(tests[i], i);
             TestResult r;
+            var whole = Stopwatch.StartNew();
             string? broken = null;
             _stepLost = null;
             try { r = await RunOne(tests[i], stop, results); }
@@ -175,6 +219,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
             r.Run = _run;
+            r.Took = Math.Round(whole.Elapsed.TotalSeconds, 1);
+            r.Machine = Context;
             if (_stepLost != null) r.Notes.Add($"Certaines étapes n'ont pas pu être notées pendant l'essai ({_stepLost})");
             results.Add(r);
             string? traced = Store.SaveEnded(r), unsaved = Store.SaveResults(results);
@@ -203,10 +249,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Une dépendance cassée (référence du processeur inutilisable) ne rend que son étape non concluante : la campagne continue.
     public static string? SafetyStop(TestResult r, IReadOnlyList<TestDef> next)
     {
-        bool injected = r.Errors.Count > 0 && r.Errors.All(e => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection || e.Disk?.Origin == CpuFault.Injection);
+        // Erreur volontaire ou référence douteuse : ni un danger, ni une preuve contre le composant.
+        bool simulated = Proofs.Simulated(r);
+        var real = simulated ? [] : r.Errors.Where(Proofs.Real).ToList();
         string? cause = r.Status == TestStatus.Crashed ? "le processus de test s'est arrêté anormalement"
-            : !injected && r.Errors.Any(e => e.Fault != null || e.Gpu != null) ? "un écart de calcul a été vérifié"
-            : !injected && r.Status == TestStatus.Errors && r.Errors.Any(e => e.Kind != "stall") ? "des erreurs ont été trouvées"
+            : real.Any(Proofs.Calculation) ? "un écart de calcul a été vérifié"
+            : r.Status == TestStatus.Errors && real.Any(e => !Proofs.Stall(e)) ? "des erreurs ont été trouvées"
             : r.Board?.Exits.Any(e => e.Kind == BoardCampaign.Crashed) == true ? "un processus de test s'est arrêté brutalement"
             : r.Windows?.FirstOrDefault(e => e.Weight >= 2) is { } w ? $"Windows a signalé un incident pendant le test ({w.Text})"
             : null;
@@ -233,19 +281,26 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             (var why, before, var ok) = await Task.Run(() => Clearance(disk, test, history));
             if (why == null) (granted, why) = Grant(disk, test);
             if (why != null) return Blocked(res, test, why, before);
-            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
+            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume) + DiskProfile.Spin(disk))] };
         }
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
         Begin(running);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();
         var sensors = Target(test) is { } target ? Task.Run(() => Sample(target, sampling.Token)) : Task.FromResult<GpuSensors?>(null);
         var temps = disk != null && before?.TemperatureC != null ? Task.Run(() => DiskTemps(disk, sampling.Token)) : Task.FromResult<int?>(null);
-        var codes = await Task.WhenAll(test.Workers.Select(w => RunWorker(test, w.Kind, w.Args, res, running, stop)));
+        // Charge combinée : le travail simultané est mesuré ici, et un incident grave arrête aussi les autres processus, chacun avec le temps de rendre la main.
+        bool combined = test.Key == "power";
+        var meter = combined ? new LoadMeter() : null;
+        using var halt = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        string halted = "";
+        void Grave(string why) { lock (halt) { if (!combined || halted != "" || stop.IsCancellationRequested || sw.Elapsed.TotalSeconds >= test.Seconds - 2) return; halted = why; } _log.Add("arrêt coordonné", why: why); halt.Cancel(); }
+        var codes = await Task.WhenAll(test.Workers.Select(w => RunWorker(test, w.Kind, w.Args, res, running, combined ? halt.Token : stop, meter, sw, Grave, () => halted)));
         sampling.Cancel();
         res.Sensors = await sensors;
         res.Seconds = sw.Elapsed.TotalSeconds;
         res.LastStep = running.Step;
+        if (meter != null) res.Load = Combined(test, res, codes, meter, halted);
         if (disk != null)
         {
             // Une écriture d'issue inconnue reste décomptée du budget.
@@ -264,6 +319,21 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         var seen = await Task.Run(() => Host.Events(res.Start, disks));
         Conclude(test, res, codes, stop.IsCancellationRequested, seen, DateTime.Now);
         return res;
+    }
+
+    /// Bilan de la charge combinée : chaque processus doit avoir rendu le bilan du bon mode et de la bonne carte, puis le recouvrement mesuré décide.
+    public static LoadSummary Combined(TestDef test, TestResult res, IReadOnlyList<Outcome> codes, LoadMeter meter, string halted)
+    {
+        bool Whole(string kind) => kind switch
+        {
+            "cpu" => res.Cpu is { Complete: true, Mode: "all" },
+            "ram" => res.Ram is { Complete: true, Mode: "load" },
+            _ => res.Gpus is { Count: > 0 } g && g.All(x => x is { Complete: true, Mode: "burn" }),
+        };
+        var parts = test.Workers.Select((w, i) => (w.Kind, codes[i] == Outcome.Finished && Whole(w.Kind))).ToList();
+        var s = LoadSummary.Of(meter, test.Seconds, res.Seconds, parts, test.LoadGpus, [.. (res.Gpus ?? []).Where(g => g.RoundTrips + g.Families.Sum(f => f.Blocks) > 0).Select(g => g.Target.Id).Distinct()], test.LoadWithoutGpu ? "" : test.LoadWhy, halted);
+        s.Simulated = res.Cpu?.Simulated == true || res.Ram?.Simulated == true || res.Gpus?.Any(g => g.Simulated) == true;
+        return s;
     }
 
     /// Bilans finaux reçus du dernier processus disque : un seul est recevable.
@@ -371,7 +441,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
     /// Carte visée par un test de carte graphique, ou null.
     public static string? Target(TestDef test) =>
-        test.Workers.Where(w => w.Kind == "gpu").SelectMany(w => w.Args.Split(' ')).FirstOrDefault(a => a.StartsWith("device=", StringComparison.Ordinal))?[7..];
+        test.Workers.Where(w => w.Kind == "gpu").SelectMany(w => w.Args.Split(' ')).FirstOrDefault(a => a.StartsWith("device=", StringComparison.Ordinal))?[7..] is { } id && id != "all" ? id : null;
 
     /// Relevés de la carte testée toutes les 5 s, si une source fiable la désigne (NVIDIA, même UUID). Sinon : indisponible.
     static async Task<GpuSensors?> Sample(string target, CancellationToken stop)
@@ -413,12 +483,14 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         bool flagged = events.Any(e => e.Key == test.Key || test.Workers.Any(w => w.Kind == e.Key));
 
         // Écart relevé avec une référence de l'hôte douteuse : gardé, mais l'essai du disque n'est pas concluant, ni réussi ni en erreur.
-        bool doubt = res.Errors.Count > 0 && res.Errors.All(e => e.Disk?.Origin == DiskFault.Reference);
+        bool doubt = res.Errors.Count > 0 && res.Errors.All(Proofs.Doubtful);
+        bool partial = test.Key == "power" && res.Load is not { Complete: true };
         res.Status = codes.Contains(Outcome.Crashed) ? TestStatus.Crashed
             : res.Errors.Count > 0 && !doubt ? TestStatus.Errors
             : stopped ? TestStatus.Stopped
-            : codes.Contains(Outcome.Skipped) || flagged || doubt ? TestStatus.Skipped
+            : codes.Contains(Outcome.Skipped) || flagged || doubt || partial ? TestStatus.Skipped
             : TestStatus.Ok;
+        if (doubt && res.Errors.All(e => e.Ram != null)) res.Notes.Add("Test non validé : la référence de contrôle s'est contredite, rien n'est attribué à la mémoire vive");
         if (flagged && res.Status == TestStatus.Skipped) res.Notes.Add(gpuTest ? "Test non validé : incident du système graphique pendant le test, sans écart numérique démontré"
             : "Test non validé : Windows a relevé un incident matériel pendant qu'il tournait");
         // Durée nominale, sans les retards de lancement ou de fermeture. Les tests processeur et graphique annoncent eux-mêmes ce qu'ils ont couvert.
@@ -427,18 +499,25 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             : gpuTest ? (res.Gpus is [{ Complete: true, Mode: "full" } one] && one.Problems(Target(test), 0).Count == 0 ? one.Credit : 0)
             // Disque : seuls les essais autonomes, complets et attribuables au volume demandé valent une durée ; la seule durée écoulée ne prouve rien.
             : test.Workers is [("disk", _)] ? (res.Disk is { Complete: true, Mode: "full", Simulated: false } ds && DiskPath(test.Workers[0].Args) is { } p && ds.Problems(p, 0).Count == 0 ? test.Seconds : 0)
-            : res.Seconds >= test.Seconds - 2 ? test.Seconds : res.Seconds;
+            // Mémoire : la durée ne vaut que si toutes les étapes ont été vérifiées sur la zone prévue. Charge combinée : seulement avec un recouvrement mesuré suffisant.
+            : test.Id == "ram" ? (res.Ram is { Complete: true, Mode: "full" } rs && rs.Problems("full", test.Seconds, 0).Count == 0 ? rs.Credit : 0)
+            // Essai à deux : il compare, il ne remplace pas la charge combinée complète.
+            : test.Id == "power" ? (res.Load is { Simulated: false } ? test.Seconds : 0)
+            : 0;
+        if (test.Key == "power" && test.Id != "power") res.Notes.Add("Essai de comparaison : il ne compte pas comme une charge combinée complète");
+        if (res.Load is { } ls) res.Notes.Insert(0, LoadText.Conclusion(ls, res.Errors.Count == 0 && events.Count == 0));
     }
 
     /// Recoupe le code de sortie d'un processus de test avec ce qu'il a réellement transmis.
     /// dones : messages finaux reçus ; gpuTarget : carte demandée ; gpuMode : full, burn ou replay.
     public static Outcome Assess(string kind, string key, int code, bool killed, bool stopped, bool ended, int errors, string step, TestResult res,
-        int dones = 1, string? gpuTarget = null, string gpuMode = "full", bool stalled = false, string crashLog = "", string? diskTarget = null)
+        int dones = 1, string? gpuTarget = null, string gpuMode = "full", bool stalled = false, string crashLog = "", string? diskTarget = null, string ramMode = "full", double? seconds = null, bool started = true)
     {
         Outcome Odd(string why) { res.Notes.Add($"Anomalie de protocole, test non validé : {why}. Cela seul ne prouve aucune panne"); return Outcome.Skipped; }
         if (killed)
         {
-            res.Errors.Add(new TestError(key, stalled ? $"Le pilote graphique ne répond plus pendant « {step} » : aucun travail terminé depuis {StallSeconds:0} s, test arrêté" : $"Le test s'est figé pendant « {step} »"));
+            var (freeze, text) = Frozen(kind, step, started, stalled);
+            res.Errors.Add(new TestError(key, text) { Kind = freeze });
             return Outcome.Crashed;
         }
         if (dones > 1) return Odd("message final reçu plusieurs fois");
@@ -458,6 +537,13 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             if (res.Disk is not { } ds) return Odd("le bilan du test disque manque");
             if (diskTarget != null && ds.Problems(diskTarget, res.Errors.Count(e => e.Disk is { Kind: DiskFault.Data })) is { Count: > 0 } dp) return Odd(dp[0]);
             if (code == 0 && !stopped && !ds.Complete) return Odd("le bilan du test disque reste incomplet");
+        }
+        // Mémoire : même exigence, bilan unique du mode demandé. Les écarts déjà reçus restent, quel que soit le sort du bilan.
+        if (kind == "ram" && code is 0 or 2)
+        {
+            if (res.Ram is not { } rs) return Odd("le bilan de la mémoire vive manque");
+            if (rs.Problems(ramMode, seconds ?? rs.Planned, res.Errors.Count(e => e.Ram != null)) is { Count: > 0 } rp) return Odd(rp[0]);
+            if (code == 0 && !stopped && !rs.Complete) return Odd("le bilan de la mémoire vive reste incomplet");
         }
         switch (code)
         {
@@ -480,7 +566,19 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         }
     }
 
-    async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunningTest running, CancellationToken stop)
+    public const string NeverStarted = "never-started", Stuck = "frozen", TooLong = "too-long";
+
+    /// Trois blocages différents, jamais confondus : rien n'a commencé, le travail s'est arrêté, ou la durée est largement dépassée. Aucun n'accuse un pilote sans raison.
+    public static (string Kind, string Text) Frozen(string kind, string step, bool started, bool stalled)
+    {
+        string what = kind switch { "gpu" => "La carte graphique ou son pilote", "disk" => "Le disque ou sa liaison", "ram" => "Le test de la mémoire vive", _ => "Le test du processeur" };
+        string at = step == "" ? "" : $" pendant « {step} »";
+        return !started ? (NeverStarted, $"{what} n'a terminé aucun travail{at} : blocage au démarrage, test arrêté. Cause inconnue, rien n'a été vérifié")
+            : stalled ? (Stuck, $"{what} ne répond plus{at} : aucun travail terminé depuis {StallSeconds:0} s, test arrêté")
+            : (TooLong, $"Le test a largement dépassé sa durée{at} : il a été arrêté");
+    }
+
+    async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunningTest running, CancellationToken stop, LoadMeter? meter = null, Stopwatch? clock = null, Action<string>? grave = null, Func<string>? cause = null)
     {
         Process p;
         try { p = Launch(Host, Arguments(test, kind, args), keepErrors: true); }
@@ -503,7 +601,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         bool killed = false, stalled = false, forced = false;
         // Demande d'arrêt de l'utilisateur sans réponse : le processus est fermé, sans rien reprocher au composant.
         using var late = new Timer(_ => { if (Alive()) { forced = true; _log.Add("arrêt forcé", kind, pid, why: $"pas de réponse à la demande d'arrêt en {StopSeconds:0} s"); End(); } });
-        using var reg = stop.Register(() => { _log.Add("arrêt demandé", kind, pid, why: "demande de l'utilisateur"); late.Change(TimeSpan.FromSeconds(StopSeconds), Timeout.InfiniteTimeSpan); try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
+        using var reg = stop.Register(() => { if (!Alive()) return; _log.Add("arrêt demandé", kind, pid, why: cause?.Invoke() is { Length: > 0 } c ? $"arrêt coordonné : {c}" : "demande de l'utilisateur"); late.Change(TimeSpan.FromSeconds(StopSeconds), Timeout.InfiniteTimeSpan); try { p.StandardInput.WriteLine("stop"); p.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } });
         // Ces deux fonctions servent sur des fils de minuterie : un processus déjà rendu ne doit pas y lever d'exception, elle fermerait l'application.
         bool Alive() { try { return !p.HasExited; } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; } }
         void End() { try { p.Kill(); } catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { } }
@@ -514,7 +612,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         long lastBeat = 0;
         var beatSeen = Stopwatch.StartNew();
         // Processeur et mémoire ont leurs propres échéances et des repos voulus : ce garde-fou ne les concerne pas.
-        using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && lastBeat > 0 && beatSeen.Elapsed.TotalSeconds > StallSeconds && Alive()) { stalled = true; Kill("aucun travail terminé"); } }, null, 5000, 5000);
+        using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && (lastBeat > 0 || beatSeen.Elapsed.TotalSeconds > StartSeconds) && beatSeen.Elapsed.TotalSeconds > StallSeconds && Alive()) { stalled = true; Kill("aucun travail terminé"); } }, null, 5000, 5000);
 
         string key = kind == "disk" ? test.Key : kind;
         string step = "";
@@ -526,7 +624,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             lock (res)
                 switch (m.T)
                 {
-                    case "progress" when m.Beat != lastBeat: lastBeat = m.Beat; beatSeen.Restart(); break;
+                    case "progress" when m.Beat != lastBeat: lastBeat = m.Beat; beatSeen.Restart(); if (meter != null) lock (meter) meter.See(kind, m.Beat, clock!.Elapsed.TotalSeconds); break;
                     case "step":
                         if (kind == "disk" && step != "" && step != m.Text) running.Done = [.. running.Done.TakeLast(19), step];
                         step = m.Text; running.Step = m.Text; Mark(running); break;
@@ -534,10 +632,14 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
                         errors++;
                         // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.
                         string where = kind == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : key;
-                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault });
+                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault, Ram = m.RamFault });
+                        if (Proofs.Verified(res.Errors[^1])) grave?.Invoke($"écart vérifié pendant le travail de {LoadSummary.NameOf(kind)}");
                         break;
                     case "replay" when m.DiskFault is { } df:
                         foreach (var e in res.Errors) if (e.Disk?.Id == df.Id && e.Key == key) e.Disk = df; // relecture indépendante : complète la première observation sans la remplacer
+                        break;
+                    case "replay" when m.RamFault is { } rf:
+                        for (int i = 0; i < res.Errors.Count; i++) if (res.Errors[i].Ram is { } old && old.Id == rf.Id && old.Session == rf.Session) res.Errors[i] = res.Errors[i] with { Text = m.Text, Core = rf.Core, Ram = rf };
                         break;
                     case "replay" when m.Fault is { } f:
                         foreach (var e in res.Errors) if (e.Fault?.Id == f.Id && e.Fault.Session == f.Session) e.Fault = f;
@@ -549,6 +651,11 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
                         dones++;
                         if (m.Gpus != null) (res.Gpus ??= []).AddRange(m.Gpus);
                         if (m.Disk != null) res.Disk = m.Disk;
+                        if (m.Ram != null)
+                        {
+                            res.Ram = m.Ram;
+                            res.Notes.RemoveAll(n => n.StartsWith("Test de la mémoire incomplet", StringComparison.Ordinal)); // le bilan le dit déjà, en détail
+                        }
                         if (m.Cpu == null) break;
                         res.Cpu = m.Cpu;
                         res.Notes.RemoveAll(n => n.StartsWith("Test processeur incomplet", StringComparison.Ordinal)); // le résumé le dit déjà, en détail
@@ -569,7 +676,11 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
         string gpuMode = args.Contains("mode=burn") ? "burn" : args.Contains("mode=link") ? "link" : "full";
         if (kind == "disk") _diskFinals = dones;
-        lock (res) return Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog, kind == "disk" ? DiskPath(args) : null);
+        string ramMode = args.Contains("mode=load") ? "load" : args.Contains("mode=board") ? "board" : "full";
+        Outcome outcome;
+        lock (res) outcome = Assess(kind, key, p.ExitCode, killed, stop.IsCancellationRequested, ended, errors, step, res, dones, kind == "gpu" ? Target(test) : null, gpuMode, stalled, crashLog, kind == "disk" ? DiskPath(args) : null, ramMode, test.Seconds, lastBeat > 0);
+        if (outcome != Outcome.Finished) grave?.Invoke(outcome == Outcome.Crashed ? $"{LoadSummary.NameOf(kind)} s'est arrêté anormalement" : $"{LoadSummary.NameOf(kind)} n'a pas pu continuer");
+        return outcome;
     }
 
     /// Arguments d'un processus de test : les mêmes que ceux à taper en ligne de commande.

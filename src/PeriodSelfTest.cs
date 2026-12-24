@@ -45,7 +45,8 @@ public static class PeriodSelfTest
             Diagnosis.Build(new SystemInfo { Disks = d ?? disks }, EventHistory.Classify(e, d ?? disks), r ?? [], rep, Now, p);
         ComponentReport C(Diagnosis d, string key) => d.Components.FirstOrDefault(c => c.Key == key) ?? new() { Key = key, Title = "" };
         string Sig(Diagnosis d) => d.Headline + "#" + string.Join("|", d.Components.OrderBy(c => c.Key).Select(c => $"{c.Key}:{c.Verdict}:{string.Join(";", c.Evidence.Select(e => $"{e.Effective}/{e.Text}"))}"));
-        TestResult Pass(string key, double minutes, DateTime start) => new() { Id = key, Key = key, Title = key, Status = TestStatus.Ok, Seconds = minutes * 60, Credit = minutes * 60, Start = start };
+        // Mémoire (0.2.4) : l'essai porte son bilan complet, sans lequel il ne vaut plus comme preuve approfondie.
+        TestResult Pass(string key, double minutes, DateTime start) => key == "ram" && minutes == 90 ? RamSelfTest.Passed(90, start) : new() { Id = key, Key = key, Title = key, Status = TestStatus.Ok, Seconds = minutes * 60, Credit = minutes * 60, Start = start };
 
         // Historique fait seulement d'alertes de Windows, aucun test local.
         var winOnly = D([Whea(T0.AddDays(-2)), Ev(T0.AddDays(-1), "Display", 4101, 3)], P(Entry(R)));

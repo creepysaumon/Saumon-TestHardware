@@ -23,8 +23,8 @@ public static class PlanText
     /// Lecture d'un état, sans charge ni fichier d'essai.
     public static bool Passive(TestDef t) => t.Workers.Length == 0 && !WriteApproval.IsActiveBoard(t);
     public static bool Writes(TestDef t) => WriteApproval.IsSsd(t) || WriteApproval.IsActiveBoard(t) && t.BoardDisk != null;
-    /// Préparation du fichier du parcours carte mère : avant le test, hors de sa durée, comptée une seule fois.
-    public static double Preparation(IEnumerable<TestDef> tests) => tests.Any(t => WriteApproval.IsActiveBoard(t) && t.BoardDisk != null) ? BoardCampaign.PrepareMax : 0;
+    /// Parcours carte mère qui prépare d'abord un fichier, avant ses phases.
+    public static bool Prepares(TestDef t) => WriteApproval.IsActiveBoard(t) && t.BoardDisk != null;
 
     public static (string Intent, string Limit) Profile(Depth d) => d switch
     {
@@ -51,12 +51,14 @@ public sealed record PlannedWrite(DiskInfo Disk, long Cap, string Folder)
     public string Text => PlanText.Tie($"{Disk.Title}, disque n° {Disk.Number} : au plus {DiskSummary.Size(Cap)} dans {(Folder == "" ? Disk.TestPath : Folder)}");
 }
 
+/// Seconds : durée estimée de bout en bout, préparation comprise (voir Timing).
 /// Récapitulatif du prochain lancement, ou de la campagne en cours : des valeurs lues une seule fois sur le plan, et les textes construits dessus.
 public sealed record PlanSummary(int Tests, int Reads, double Seconds, double Preparation, IReadOnlyList<PlannedWrite> Writes, bool Power, bool Board, bool Accepted)
 {
     /// accepted : campagne en cours. Seules comptent alors les écritures autorisées, avec le nombre d'octets accepté.
-    public static PlanSummary Of(IReadOnlyList<TestDef> tests, IReadOnlyList<DiskInfo> disks, CampaignPlan? accepted = null)
+    public static PlanSummary Of(IReadOnlyList<TestDef> tests, IReadOnlyList<DiskInfo> disks, CampaignPlan? accepted = null, Timing? timing = null)
     {
+        timing ??= Timing.Default;
         var writes = new List<PlannedWrite>();
         foreach (var d in disks.DistinctBy(d => d.Key))
         {
@@ -67,14 +69,14 @@ public sealed record PlanSummary(int Tests, int Reads, double Seconds, double Pr
             else if (accepted.Consents.TryGetValue(d.Key, out var c)) writes.Add(new(d, c.Cap, c.Folder));
         }
         int reads = tests.Count(PlanText.Passive);
-        return new(tests.Count - reads, reads, tests.Sum(t => t.Seconds), PlanText.Preparation(tests), writes, tests.Any(t => t.Id == "power"), tests.Any(WriteApproval.IsActiveBoard), accepted != null);
+        return new(tests.Count - reads, reads, timing.Total(tests), tests.Sum(timing.Preparation), writes, tests.Any(t => t.Id == "power"), tests.Any(WriteApproval.IsActiveBoard), accepted != null);
     }
 
     public bool Empty => Tests + Reads == 0;
-    public string Time => Seconds > 0 ? PlanText.Tie(PlanText.Length(Seconds)) : "inconnue";
+    public string Time => Seconds > 0 ? PlanText.Tie(Timing.About(Seconds)) : "inconnue";
     public string Counts => PlanText.Tie(string.Join(" et ", new[] { Tests > 0 ? Diagnosis.Plural(Tests, "test") : "", Reads > 0 ? Diagnosis.Plural(Reads, "consultation") : "" }.Where(s => s != "")));
-    /// Préparation du fichier du parcours carte mère : en plus de la durée estimée. Vide si rien n'est à préparer.
-    public string Extra => Preparation > 0 ? PlanText.Tie($"+ jusqu'à {PlanText.Length(Preparation)} pour préparer le fichier de la carte mère") : "";
+    /// Préparation du fichier du parcours carte mère : comprise dans la durée estimée, avec sa limite. Vide si rien n'est à préparer.
+    public string Extra => Preparation > 0 ? PlanText.Tie($"dont environ {Timing.About(Preparation)} pour préparer le fichier de la carte mère ({PlanText.Length(BoardCampaign.PrepareMax)} au plus)") : "";
     public string Load => Power || Board ? "Charge combinée · " + string.Join(" ; ", new[] { Power ? "processeur, mémoire et carte graphique" : "", Board ? "chemins de la carte mère" : "" }.Where(s => s != "")) : "";
 
     /// Toujours dit, dans un sens comme dans l'autre : cible, plafond et accord demandé.
@@ -90,7 +92,7 @@ public sealed record PlanSummary(int Tests, int Reads, double Seconds, double Pr
     }
 
     /// Tout le récapitulatif en une phrase, pour un lecteur d'écran.
-    public string Spoken => Empty ? "Aucun test sélectionné" : string.Join(". ", new[] { $"{(Accepted ? "Durée prévue" : "Durée totale estimée")} : {(Seconds > 0 ? "environ " : "")}{Time}", Extra.TrimStart('+', ' '), Counts, Written, Load }.Where(s => s != "")) + ".";
+    public string Spoken => Empty ? "Aucun test sélectionné" : string.Join(". ", new[] { $"{(Accepted ? "Durée prévue" : "Durée totale estimée")} : {(Seconds > 0 ? "environ " : "")}{Time}", Extra, Counts, Written, Load }.Where(s => s != "")) + ".";
 }
 
 /// Test précis proposé par un conseil : la cible, l'opération et la durée affichées sont celles qui seront lancées.
@@ -101,10 +103,11 @@ public sealed record Targeted(string Id, IReadOnlyList<TestDef> Tests, string La
     public string Unavailable { get; init; } = "";
 
     /// null : rien à lancer pour cette cible sur cette machine.
-    public static Targeted? For(SystemInfo sys, string id, Func<string, string?>? folder = null)
+    public static Targeted? For(SystemInfo sys, string id, Func<string, string?>? folder = null, string? gpuCard = null)
     {
         if (sys.Disks.FirstOrDefault(d => d.Key == id) is { } d) return Disk(sys, d, folder?.Invoke(d.Key) ?? "");
-        var tests = TestDef.Plan(sys, Depth.Deep).Where(t => t.Id == id || id == "gpu" && t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
+        // Charge combinée : la carte choisie à gauche reste la carte testée, ici aussi.
+        var tests = TestDef.Plan(sys, Depth.Deep, gpuCard: id == "power" ? gpuCard : null).Where(t => t.Id == id || id == "gpu" && t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
         if (tests.Count == 0) return null;
         int each = tests[0].Seconds;
         string time = tests.Count > 1 ? $"{tests.Count} × {PlanText.Length(each)}" : PlanText.Length(each);

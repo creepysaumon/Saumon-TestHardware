@@ -149,6 +149,18 @@ public static class WindowShots
                 Wait(() => w.RunStep.Text != "", 15);
                 Wait(() => false, 1.5);
             });
+            Shot("20-guides-reception", "10", w => { w.GuidesTab.IsSelected = true; Wait(() => false, 0.8); });
+            Shot("21-guides-isoler", "8", w =>
+            {
+                w.GuidesTab.IsSelected = true;
+                Wait(() => false, 0.1);
+                var parts = Ui.Find<System.Windows.Controls.Expander>(w.GuidesPanel).ToList();
+                parts[0].IsExpanded = false;
+                parts[1].IsExpanded = true;
+                Wait(() => false, 0.8);
+                Ui.Find<System.Windows.Controls.ComboBox>(w.GuidesPanel).First(b => System.Windows.Automation.AutomationProperties.GetAutomationId(b) == "Symptome").SelectedIndex = 1;
+                Wait(() => false, 0.1);
+            });
             Reference(dir, root);
             Extra(Shot);
             foreach (var z in sizes) Updates(dir, root, z);

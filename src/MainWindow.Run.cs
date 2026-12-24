@@ -82,7 +82,7 @@ public partial class MainWindow
         RunScope.Visibility = dropped.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SetRunning(true);
         foreach (var d in dropped) AddLog(d);
-        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host };
+        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host, Machine = _sys };
         runner.Started += (t, i) => Dispatcher.BeginInvoke(() => Begin(t, i));
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusInline(r)}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
@@ -115,7 +115,7 @@ public partial class MainWindow
         StopButton.IsEnabled = on;
         StopButton.Content = "Arrêter";
         Options.IsEnabled = PrepareTab.IsEnabled = !on;
-        HistoryTab.IsEnabled = !on;
+        HistoryTab.IsEnabled = GuidesTab.IsEnabled = !on;
         NowTab.IsSelected = true;
         _current = null;
         _stopping = false;
@@ -130,7 +130,7 @@ public partial class MainWindow
             _clock.Start();
             StopButton.Focus();
         }
-        else { _clock.Stop(); _launched = null; UpdateTotal(); DiagnosisView.ScrollToTop(); Headline.Focus(); }
+        else { _clock.Stop(); _launched = null; RefreshPlan(); DiagnosisView.ScrollToTop(); Headline.Focus(); }
     }
 
     void Begin(TestDef t, int index)
@@ -154,11 +154,11 @@ public partial class MainWindow
         if (_run == null) return;
         static string Since(Stopwatch s) => $"{(int)s.Elapsed.TotalMinutes}:{s.Elapsed.Seconds:00}";
         string rank = $"Test {_index + 1} sur {_campaign.Count}";
-        double left = _current == null ? 0 : _current.Seconds - _testClock.Elapsed.TotalSeconds;
+        double left = _current == null ? 0 : _timing.Run(_current) - _testClock.Elapsed.TotalSeconds;
         bool timed = _current != null && !_stopping && !_preparing && left > 0;
         RunProgress.Visibility = timed ? Visibility.Visible : Visibility.Hidden;
-        if (timed) RunProgress.Value = 1 - left / _current!.Seconds;
-        double after = _campaign.Skip(_index + 1).Sum(t => t.Seconds) + PlanText.Preparation(_campaign.Skip(_index + 1));
+        if (timed) RunProgress.Value = 1 - left / _timing.Run(_current!);
+        double after = _timing.Total(_campaign.Skip(_index + 1));
         RunTime.Text = _stopping ? $"Arrêt demandé il y a {Since(_stopClock)}. L'application attend la fin propre des processus de test et la suppression de ses fichiers temporaires." + (_closeWhenDone ? " La fenêtre se fermera ensuite." : "")
             : _current == null ? "Préparation de la campagne…"
             : _preparing ? $"{rank} · préparation du fichier temporaire depuis {Since(_testClock)} ({PlanText.Length(BoardCampaign.PrepareMax)} au plus), avant le début du test"
@@ -167,7 +167,7 @@ public partial class MainWindow
         if (!_stopping && _current != null && !PlanText.Passive(_current) && _signClock.Elapsed.TotalSeconds > 30) RunTime.Text += $"\nAucune nouvelle du processus de test depuis {Since(_signClock)}. L'application l'arrêtera s'il est figé ; vous pouvez aussi arrêter.";
     }
 
-    static string Remaining(double s) => s >= 90 ? $"{PlanText.Length(s)} restantes" : $"{Math.Max(5, Math.Ceiling(s / 5) * 5):0} s restantes";
+    static string Remaining(double s) => s >= 90 ? $"{Timing.About(s)} restantes" : $"{Math.Max(5, Math.Ceiling(s / 5) * 5):0} s restantes";
 
     void OnMessage(TestDef t, Msg m)
     {

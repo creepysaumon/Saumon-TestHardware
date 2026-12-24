@@ -21,6 +21,8 @@ public sealed record TestError(string Key, string Text, int Core = -1)
     public string? Kind { get; set; }
     /// Preuve détaillée d'un écart du test disque (0.1.4) ; absente des anciens fichiers.
     public DiskFault? Disk { get; set; }
+    /// Preuve détaillée d'un écart de mémoire vive (0.2.4) ; absente des anciens fichiers.
+    public RamFault? Ram { get; set; }
 }
 
 /// Mesures relevées pendant un test graphique, pour la carte réellement testée. Null : indisponible, jamais zéro par substitution.
@@ -43,6 +45,8 @@ public sealed class TestResult
     // Champs ajoutés en 0.1.1 : absents des anciens fichiers, où ils restent à null.
     public string? Profile { get; set; }
     public double? Planned { get; set; }
+    /// Secondes du lancement au résultat, mise en route et fin comprises : sert à annoncer des durées justes, jamais à la santé.
+    public double? Took { get; set; }
     /// Secondes acquises pour l'état de santé : la durée nominale d'un protocole complet, zéro sinon.
     public double? Credit { get; set; }
     public CpuSummary? Cpu { get; set; }
@@ -65,6 +69,13 @@ public sealed class TestResult
     public DiskSummary? Disk { get; set; }
     /// Bilan du parcours « Carte mère et interconnexions ».
     public BoardSummary? Board { get; set; }
+    // Champs ajoutés en 0.2.4. Absents : test d'une version précédente, couverture inconnue.
+    /// Bilan structuré du test de la mémoire vive : réservé, écrit, comparé, vérifié pour toutes les étapes.
+    public RamSummary? Ram { get; set; }
+    /// Charge combinée : temps où tous les composants prévus travaillaient vraiment ensemble.
+    public LoadSummary? Load { get; set; }
+    /// Pièces présentes pendant ce test : un remplacement ne transmet ni réussite, ni faute.
+    public MachineContext? Machine { get; set; }
     /// Lancement de la campagne dont ce test fait partie.
     public DateTime? Campaign { get; set; }
 
@@ -87,6 +98,7 @@ public sealed class RunningTest
     public DateTime? Campaign { get; set; }
     /// Étapes réellement finies avant celle en cours ; vide dans les fichiers d'une version précédente.
     public List<string> Done { get; set; } = [];
+    public MachineContext? Machine { get; set; }
     /// Essai terminé, résultat pas encore rangé dans l'historique : à la réouverture, c'est lui qui est repris, pas un arrêt brutal.
     public TestResult? Result { get; set; }
 }
@@ -130,6 +142,11 @@ public static class Store
     public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
     public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
     /// Date de la dernière réparation déclarée, par composant.
+    /// Notes écrites par l'utilisateur, à part des mesures.
+    static string NotesFile => Path.Combine(Dir, "carnet.json");
+    public static List<NoteEntry> LoadNotes() => Load<List<NoteEntry>>(NotesFile) ?? [];
+    public static string? SaveNotes(List<NoteEntry> n) => WriteThrough(NotesFile, n);
+
     public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
     public static string? SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
 
@@ -253,7 +270,7 @@ public static class Store
         var res = new TestResult
         {
             Run = t.Run == "" ? null : t.Run, Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
-            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign,
+            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign, Machine = t.Machine,
             Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
                 : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
         };

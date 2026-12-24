@@ -32,6 +32,9 @@ public sealed record DiskProfile(string Name, int Seconds, long Cap, int Depth, 
     public string Args(string root, long budget, string folder = "", string support = "", string volume = "") =>
         $"path={root} sizegb={Gb(Cap)} maxgb={Gb(budget)}" + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "") + Where(folder, support, volume);
 
+    /// Disque à plateaux : le processus reste sur des parcours en ligne, sans rafales d'accès dispersés.
+    public static string Spin(DiskInfo d) => d.Media == "HDD" ? " media=hdd" : "";
+
     /// Gio avec assez de décimales pour un bloc de 8 Mio exact (1/128) : la limite transmise est celle qui a été acceptée, sans arrondi.
     public static string Gb(long bytes) => (bytes / (double)(1L << 30)).ToString("0.#######", CultureInfo.InvariantCulture);
 
@@ -81,7 +84,7 @@ public static class DiskSafety
         DateTime? bad = null;
         foreach (var r in history.Where(r => since == null || r.Start > since).OrderBy(r => r.Start))
         {
-            if (r.Errors.Any(e => e.Key == key && e.Disk is { Kind: DiskFault.Data, Origin: CpuFault.Divergence }) && r.Disk?.Simulated != true && r.Board?.Simulated != true) bad = r.Start;
+            if (r.Errors.Any(e => e.Key == key && Proofs.Data(e)) && !Proofs.Simulated(r)) bad = r.Start;
             else if (r.Key == key && r.Status == TestStatus.Ok && r.Disk is { Complete: true, Mode: "full", Simulated: false }) bad = null;
         }
         return bad is { } t ? $"l'essai du {t:dd/MM/yyyy à HH:mm} a relu des données fausses sur ce disque : sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null;

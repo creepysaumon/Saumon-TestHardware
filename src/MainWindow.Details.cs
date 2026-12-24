@@ -44,6 +44,34 @@ public partial class MainWindow
         return p;
     }
 
+    /// Toutes les preuves d'un même essai : celles d'un composant n'en cachent aucune autre.
+    static UIElement? Details(params StackPanel?[] all)
+    {
+        var l = all.OfType<StackPanel>().ToList();
+        if (l.Count < 2) return l.FirstOrDefault();
+        var p = new StackPanel();
+        foreach (var x in l) p.Children.Add(x);
+        return p;
+    }
+
+    /// Écarts de mémoire et zone vraiment vérifiée, étape par étape. Aucun bouton de rejeu : une nouvelle allocation ne viserait pas les mêmes cellules.
+    static StackPanel? RamDetail(TestResult r)
+    {
+        var faults = r.Errors.Where(e => e.Ram != null).Select(e => e.Ram!).ToList();
+        if (faults.Count == 0 && r.Ram == null) return null;
+        var p = new StackPanel();
+        foreach (var f in faults.Take(3))
+            foreach (var (l, i) in RamText.Incident(f).Select((l, i) => (l, i))) p.Children.Add(Ui.Text(l, i == 0 ? 12 : 2));
+        if (faults.Count > 3) p.Children.Add(Ui.Text($"{faults.Count - 3} autres écarts sont détaillés dans le rapport.", 4));
+        if (r.Ram is not { Slots.Count: > 0 } s) return p;
+        var d = new StackPanel();
+        foreach (var x in s.Slots) d.Children.Add(Ui.Text($"{x.Label} : {DiskSummary.Size(x.Done * s.SegmentBytes)} sur {DiskSummary.Size(x.Planned * s.SegmentBytes)}" + (x.Faults > 0 ? $", {x.Faults} écarts" : ""), 2));
+        d.Children.Add(Ui.Text("Mémoire comparée par cœur", 12));
+        foreach (var x in s.Readers) d.Children.Add(Ui.Text($"{x.Label} : {DiskSummary.Size(x.Segments * s.SegmentBytes)}{(x.Verified ? "" : ", placement non vérifié")}" + (x.Faults > 0 ? $", {x.Faults} écarts" : ""), 2));
+        p.Children.Add(new Expander { Header = "Détail par étape et par cœur", Content = d, Margin = new Thickness(0, 10, 0, 0) });
+        return p;
+    }
+
     /// Écarts d'une carte graphique : preuve lisible, puis rejeu de 20 s et commande à copier. Puis détail des phases et familles.
     StackPanel? GpuDetail(TestResult r)
     {
@@ -56,7 +84,7 @@ public partial class MainWindow
             foreach (var (l, i) in GpuText.Incident(f).Select((l, i) => (l, i))) p.Children.Add(Text(l, i == 0 ? 12 : 2));
             if (f.Replay.Length == 0) { p.Children.Add(Text("Données insuffisantes pour rejouer ce cas.", 2)); continue; }
             var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
-            var replay = new Button { Content = f.Kind == "mémoire" ? "Refaire ce motif (20 s)" : f.Kind is "transfert" or "copie" ? "Refaire ce transfert (20 s)" : "Refaire ce calcul (20 s)", Margin = new Thickness(0, 0, 8, 4) };
+            var replay = new Button { Content = $"{Proofs.GpuReplay(f)} (20 s)", Margin = new Thickness(0, 0, 8, 4) };
             replay.Click += async (_, _) => await ReplayGpu(f, replay);
             var copy = new Button { Content = "Copier la commande", Margin = new Thickness(0, 0, 8, 4) };
             copy.Click += (_, _) => { try { Clipboard.SetText(f.Command); copy.Content = "Commande copiée"; } catch (System.Runtime.InteropServices.COMException) { copy.Content = "Presse-papiers occupé, réessayez"; } };
@@ -82,7 +110,7 @@ public partial class MainWindow
     /// Écart de données d'un disque : détail et « Refaire ce motif » sur un fichier neuf, avec un nouveau consentement.
     StackPanel? DiskDetail(TestResult r)
     {
-        var faults = r.Errors.Where(e => e.Disk is { Kind: DiskFault.Data } && e.Disk.Origin == CpuFault.Divergence).Select(e => e.Disk!).ToList();
+        var faults = r.Errors.Where(Proofs.Data).Select(e => e.Disk!).ToList();
         var disk = _sys?.Disks.FirstOrDefault(d => d.Key == r.Key);
         if (disk != null && r.Disk?.End == DiskSummary.Denied && disk.Testable) return FolderChoice(disk);
         if (faults.Count == 0 || disk == null) return null;

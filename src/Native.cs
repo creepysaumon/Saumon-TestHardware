@@ -55,6 +55,10 @@ public static unsafe partial class Native
     [LibraryImport("kernel32", SetLastError = true)] private static partial int GlobalMemoryStatusEx(MEMORYSTATUSEX* m);
     [LibraryImport("kernel32", SetLastError = true)] public static partial void* VirtualAlloc(void* addr, nuint size, uint type, uint protect);
     [LibraryImport("kernel32", SetLastError = true)] public static partial int VirtualLock(void* addr, nuint size);
+    [LibraryImport("kernel32", SetLastError = true)] public static partial int VirtualFree(void* addr, nuint size, uint type);
+    [LibraryImport("kernel32", SetLastError = true)] private static partial int GetPhysicallyInstalledSystemMemory(ulong* kb);
+    /// Mémoire installée déclarée par la carte mère, en octets ; null si elle ne le dit pas.
+    public static long? InstalledMemory() { ulong kb; return GetPhysicallyInstalledSystemMemory(&kb) != 0 && kb is > 0 and < 1UL << 40 ? (long)kb << 10 : null; }
     [LibraryImport("kernel32", SetLastError = true)] public static partial int SetProcessWorkingSetSize(nint proc, nint min, nint max);
     [LibraryImport("kernel32", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     private static partial SafeFileHandle CreateFile(string name, uint access, uint share, nint sec, uint disp, uint flags, nint template);

@@ -399,12 +399,14 @@ public sealed class BoardCampaign(IBoardLauncher launcher, IBoardClock clock)
     /// Raison d'arrêter les phases dépendantes, ou null. Une injection volontaire ou un simple ralentissement n'arrêtent rien.
     static string? Severe(Msg m)
     {
-        if (m.Fault?.Origin == CpuFault.Injection || m.Gpu?.Origin == CpuFault.Injection || m.DiskFault?.Origin == CpuFault.Injection) return null;
-        if (m.DiskFault?.Origin == DiskFault.Reference) return "référence de calcul de l'hôte invalide : résultats dépendants suspendus";
+        var e = new TestError("", "") { Fault = m.Fault, Gpu = m.Gpu, Disk = m.DiskFault, Ram = m.RamFault };
+        if (Proofs.Injected(e)) return null;
+        if (Proofs.Doubtful(e)) return "référence de calcul de l'hôte invalide : résultats dépendants suspendus";
         if (m.DiskFault is { Kind: DiskFault.Data }) return "donnée relue fausse sur le SSD : intégrité perdue";
         if (m.DiskFault is { Kind: DiskFault.Removed }) return "le support de stockage a disparu";
         if (m.Fault != null) return "écart de calcul vérifié sur le processeur";
         if (m.Gpu != null) return "écart de calcul vérifié sur la carte graphique";
+        if (m.RamFault != null) return "écart vérifié dans la mémoire vive";
         return null;
     }
 

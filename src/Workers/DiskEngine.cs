@@ -70,6 +70,8 @@ public sealed class DiskOptions
     public string Profile { get; set; } = "";
     /// Profondeur de file maximale (1 ou 4). 4 seulement si l'accès concurrent existe vraiment.
     public int Depth { get; set; } = 1;
+    /// Disque à plateaux : relectures en ligne, dans un sens puis dans l'autre, et peu d'accès dispersés.
+    public bool Rotating { get; set; }
     /// Repos avant la relecture différée, en secondes (0 : pas de relecture différée).
     public double Rest { get; set; }
     /// Contrôle du générateur de l'hôte avant de juger un écart ; remplaçable par la recette.
@@ -111,6 +113,9 @@ public static unsafe class DiskEngine
             h.Add(ms, bytes);
         }
 
+        // Parcours carte mère : une mesure à part pour chaque reprise de lecture, sur le même fichier.
+        var rounds = new SortedDictionary<int, Hist>();
+        int round = 0;
         byte* w = null, r = null, r2 = null;
         try
         {
@@ -171,7 +176,7 @@ public static unsafe class DiskEngine
 
             const string Sequential = "lecture séquentielle";
             // Mode serve : attente du coordinateur avant toute lecture, hors chronométrage (une pause n'est ni un retard ni un blocage).
-            void Gate() { while (o.Paused?.Invoke() == true && !Expired()) clock.Wait(clock.Elapsed + 0.2); }
+            void Gate() { bool waited = false; while (o.Paused?.Invoke() == true && !Expired()) { waited = true; clock.Wait(clock.Elapsed + 0.2); } if (waited) round++; }
 
             // Lecture complète d'une plage : une lecture courte est complétée tant que le système l'accepte, sinon signalée.
             int ReadFull(byte* buf, long at, int len)
@@ -201,6 +206,7 @@ public static unsafe class DiskEngine
                     ms = (clock.Elapsed - t0) * 1000;
                 }
                 Record(op, len, depth, ms, got);
+                if (o.Paused != null && op == Sequential) { if (!rounds.TryGetValue(round, out var h)) rounds[round] = h = new Hist(); h.Add(ms, got); }
                 Timed(ms, "une lecture");
                 s.ReadTotal += got;
                 sink.Tick();
@@ -381,9 +387,9 @@ public static unsafe class DiskEngine
             bool delayed = false;
             for (int pass = 1; !Expired(); pass++)
             {
-                string kind = pass == 1 ? "relecture" : pass == 2 ? "relecture inversée" : "relecture permutée";
+                string kind = pass == 1 || o.Rotating && pass % 2 == 1 ? "relecture" : pass == 2 || o.Rotating ? "relecture inversée" : "relecture permutée";
                 sink.Step($"{o.Target} {kind}, passe {pass}");
-                long[] order = Order(blocks, pass, o.Seed);
+                long[] order = Order(blocks, o.Rotating ? 2 - pass % 2 : pass, o.Seed);
                 long good = 0;
                 foreach (long b in order)
                 {
@@ -399,7 +405,8 @@ public static unsafe class DiskEngine
 
                 sink.Step($"{o.Target} lectures aléatoires et franchissements de frontières");
                 double until = Math.Min(o.Seconds, clock.Elapsed + Math.Max(2, o.Seconds * 0.08));
-                while (!Expired() && clock.Elapsed < until)
+                int scattered = 0;
+                while (!Expired() && clock.Elapsed < until && !(o.Rotating && ++scattered > 32))
                 {
                     int len = sizes[rnd.Next(sizes.Length)];
                     long span = s.Written - len;
@@ -418,7 +425,7 @@ public static unsafe class DiskEngine
                     }
                 }
                 if (Expired()) break;
-                if (o.Depth >= 4 && io is IDiskQueue q && !QueueDepth(q, 4)) break;
+                if (o.Depth >= 4 && !o.Rotating && io is IDiskQueue q && !QueueDepth(q, 4)) break;
                 // Relecture différée après un repos : les données doivent tenir dans le temps, sans activité de l'application.
                 if (o.Rest > 0 && !delayed && pass >= 2 && clock.Elapsed + o.Rest + 1 < o.Seconds)
                 {
@@ -428,7 +435,9 @@ public static unsafe class DiskEngine
                     if (!Verify(0, Block, "relecture différée") || !Verify((blocks - 1) * Block, Block, "relecture différée")) break;
                 }
             }
-            if (o.Depth >= 4 && io is not IDiskQueue) s.Limits.Add("profondeur de file 4 non mesurée : la voie d'accès concurrente n'est pas disponible");
+            if (o.Rotating) s.Limits.Add("disque à plateaux : parcours en ligne et peu d'accès dispersés ; la surface en dehors du fichier d'essai n'est pas testée");
+            if (rounds.Count > 0) s.Rounds = [.. rounds.Values.Select(h => h.Stat(Sequential, Block, 1))];
+            if (o.Depth >= 4 && !o.Rotating && io is not IDiskQueue) s.Limits.Add("profondeur de file 4 non mesurée : la voie d'accès concurrente n'est pas disponible");
             if (o.Rest > 0 && !delayed) s.Limits.Add("relecture différée non faite : durée insuffisante");
             return Close(s, hist, s.End != "" ? s.End : clock.Stop ? DiskSummary.Stopped : DiskSummary.Done);
 

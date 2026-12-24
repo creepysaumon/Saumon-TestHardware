@@ -13,7 +13,7 @@ public sealed partial class TestRunner
     /// Parcours carte mère sollicité : un coordinateur, des processus bornés, un seul processus disque. Jamais de crédit individuel.
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
-        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds };
+        var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
         Begin(running);
         var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
@@ -85,6 +85,9 @@ public sealed partial class TestRunner
     public static void BoardDiskCheck(BoardSummary b, DiskSummary? d, string root)
     {
         if (d != null) b.Limits.Add($"SSD : jeu de données de {DiskSummary.Size(d.Written)}, {d.Coverage}");
+        // Une reprise de lecture par phase où le SSD a travaillé, dans l'ordre. Un compte différent : aucune mesure n'est attribuée.
+        var read = b.Phases.Where(p => p.DiskRate != null).OrderBy(p => p.From).ToList();
+        if (d?.Rounds is { } rounds && rounds.Count == read.Count) for (int i = 0; i < read.Count; i++) read[i].DiskLatency = rounds[i];
         if (!b.Phases.Any(p => p.Paths.Contains("disk") && p.Actual > 0)) return;
         var why = d == null ? ["le bilan final du SSD n'a pas été reçu"] : d.Problems(root, 0);
         if (d != null && why.Count == 0 && (d.Written == 0 || d.Written < d.Planned || d.Verified < d.Written || d.Passes < 1)) why.Add("les données préparées n'ont pas toutes été relues au moins une fois");
@@ -106,7 +109,7 @@ public sealed partial class TestRunner
         foreach (var (path, m) in errors)
         {
             string where = path == "disk" ? diskKey ?? "platform" : path == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : path;
-            res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault });
+            res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault, Ram = m.RamFault });
         }
         // Tous les signes de Windows comptent ici, même corrigés : ils empêchent le meilleur constat, sans désigner de composant.
         var events = seen.Events.Where(e => e.Weight >= 1 && e.Time >= res.Start && e.Time <= end).ToList();
@@ -123,10 +126,9 @@ public sealed partial class TestRunner
                 b.Hypotheses.Add($"« {g.Key} » est revenu {g.Count()} fois pendant le parcours{where} : cette piste est renforcée, sans désigner de composant. À vérifier en refaisant le même parcours après avoir contrôlé les emplacements et le BIOS");
         }
         if (!seen.Readable) b.Limits.Add("journal de Windows illisible : ses erreurs matérielles éventuelles pendant le parcours n'ont pas pu être vues");
-        bool Injected(TestError e) => e.Fault?.Origin == CpuFault.Injection || e.Gpu?.Origin == CpuFault.Injection || e.Disk?.Origin == CpuFault.Injection;
-        bool real = res.Errors.Any(e => !Injected(e) && e.Disk?.Origin != DiskFault.Reference && e.Kind != "stall");
+        bool real = res.Errors.Any(e => Proofs.Real(e) && !Proofs.Stall(e));
         List<string> signs = [.. events.Where(e => e.Weight < 2).Select(e => e.Text).Distinct(), .. b.Lost];
-        if (res.Errors.Any(e => e.Kind == "stall" && !Injected(e))) signs.Add("le SSD s'est figé plus de 3 s");
+        if (res.Errors.Any(e => Proofs.Stall(e) && !Proofs.Injected(e))) signs.Add("le SSD s'est figé plus de 3 s");
         if (b.Halt == "" && !b.Stopped)
         {
             if (events.Where(e => e.Weight >= 2).Select(e => e.Text).Distinct().ToList() is { Count: > 0 } strong)
@@ -217,6 +219,8 @@ public sealed partial class TestRunner
                         break;
                     case "step" when m.Text.EndsWith("jeu de données prêt", StringComparison.Ordinal): _ready = true; break;
                     case "error" when _errors.Count < 200: _errors.Add(m); break;
+                    // Lecteur de mémoire déplacé pendant la lecture : la même preuve revient sans désigner de cœur.
+                    case "replay" when m.RamFault is { } f && _errors.FindIndex(e => e.RamFault?.Id == f.Id) is >= 0 and var i: (_errors[i].RamFault, _errors[i].Core, _errors[i].Text) = (f, f.Core, m.Text); break;
                     case "skip": _refusal = m.Text; _reported = true; break;
                     case "done": _reported = true; break;
                 }

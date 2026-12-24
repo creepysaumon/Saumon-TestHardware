@@ -20,6 +20,7 @@ public partial class MainWindow
     readonly Dictionary<string, DiskLevel> _diskLevels = []; // niveau par disque ; absent : « État du support », sans écriture
     int? _diskSeconds;  // durée commune des tests SSD sur fichier temporaire ; null suit le profil
     int _boardSeconds;  // parcours carte mère : 0 = analyse passive
+    string? _boardSsd;  // SSD de ce parcours : null suit les disques cochés pour un test sur fichier, « aucun » n'écrit rien, sinon une clé précise
     string? _gpuCard;   // repère de la carte choisie ; null pour toutes
     readonly Dictionary<string, string> _diskFolders = []; // dossier accessible choisi quand la racine d'un disque est refusée, gardé pendant la session
 
@@ -28,11 +29,18 @@ public partial class MainWindow
     readonly List<ComboBox> _profileTimes = [];
     TextBlock? _gpuNote;
     StackPanel? _diskTime;
+    StackPanel? _boardDisk;
     ComboBox? _gpuWhich;
 
+    /// Durées annoncées, réglées sur les tests déjà faits sur ce PC. Figées pendant une campagne.
+    Timing _timing = Timing.Default;
+
     Depth SelectedDepth => Quick.IsChecked == true ? Depth.Quick : Deep.IsChecked == true ? Depth.Deep : Depth.Standard;
-    List<TestDef> PlanAt(Depth d) => TestDef.Plan(_sys!, d, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds)
+    List<TestDef> PlanAt(Depth d) => TestDef.Plan(_sys!, d, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds, BoardSsd)
         .Select(t => _diskFolders.TryGetValue(t.BoardDisk ?? t.Key, out var f) ? t with { Folder = f } : t).ToList();
+    /// Un SSD décoché n'est jamais sollicité par un autre parcours : il faut alors le choisir ici, nommément.
+    string? BoardSsd => _boardSsd ?? (BoardSsds.FirstOrDefault(d => _diskLevels.GetValueOrDefault(d.Key) == DiskLevel.File && !_unchecked.Contains(d.Key))?.Key ?? (BoardSsds.Any(d => _diskLevels.GetValueOrDefault(d.Key) == DiskLevel.File) ? TestDef.NoBoardDisk : null));
+    IEnumerable<DiskInfo> BoardSsds => _sys!.Disks.Where(d => d.Testable && d.Media != "HDD");
     List<TestDef> Chosen(List<TestDef> plan) => plan.Where(t => !_unchecked.Contains(t.Id)).ToList();
     List<TestDef> Selected => Chosen(_plan);
 
@@ -44,8 +52,8 @@ public partial class MainWindow
         foreach (var (radio, depth) in new[] { (Quick, Depth.Quick), (Standard, Depth.Standard), (Deep, Depth.Deep) })
         {
             var (intent, limit) = PlanText.Profile(depth);
-            double s = _sys == null ? 0 : Chosen(PlanAt(depth)).Sum(t => t.Seconds);
-            string time = s > 0 ? $"Environ {PlanText.Tie(PlanText.Length(s))}. " : "";
+            double s = _sys == null ? 0 : _timing.Total(Chosen(PlanAt(depth)));
+            string time = s > 0 ? $"Environ {PlanText.Tie(Timing.About(s))}. " : "";
             if (radio.Content is not StackPanel p)
             {
                 radio.Content = p = new StackPanel();
@@ -63,7 +71,7 @@ public partial class MainWindow
         TestList.Children.Clear();
         _rows.Clear();
         _profileTimes.Clear();
-        _gpuNote = null; _diskTime = null; _gpuWhich = null;
+        _gpuNote = null; _diskTime = null; _boardDisk = null; _gpuWhich = null;
         var all = TestDef.Plan(_sys!, Depth.Standard);
         bool cards = false, disks = false;
         foreach (var t in all)
@@ -85,8 +93,8 @@ public partial class MainWindow
             text.Children.Add(note);
             var box = new CheckBox { Content = text, IsChecked = !_unchecked.Contains(t.Id), Margin = new Thickness(0, 2, 0, 4), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetAutomationId(box, "Test-" + Short(t.Id));
-            box.Checked += (_, _) => { _unchecked.Remove(t.Id); UpdateTotal(); };
-            box.Unchecked += (_, _) => { _unchecked.Add(t.Id); UpdateTotal(); };
+            box.Checked += (_, _) => { _unchecked.Remove(t.Id); RefreshPlan(); };
+            box.Unchecked += (_, _) => { _unchecked.Add(t.Id); RefreshPlan(); };
             var group = new StackPanel();
             group.Children.Add(box);
             if (t.Id == "cpu") group.Children.Add(CpuDuration());
@@ -105,6 +113,7 @@ public partial class MainWindow
     void RefreshPlan()
     {
         _plan = PlanAt(SelectedDepth);
+        if (_launched == null) _timing = new(_results);
         foreach (var (id, row) in _rows)
         {
             var t = _plan.FirstOrDefault(t => t.Id == id);
@@ -112,13 +121,14 @@ public partial class MainWindow
             if (t == null) continue;
             var disk = _sys!.Disks.FirstOrDefault(d => d.Key == id);
             row.Title.Text = disk != null ? "Disque " + disk.Title : t.Title;
-            row.Time.Text = PlanText.Length(t.Seconds);
-            row.Text.Text = t.Description;
+            row.Time.Text = PlanText.Tie(_timing.Row(t));
+            row.Text.Text = PlanText.Tie(string.Join(". ", new[] { t.Description, _timing.Shortened(t) }.Where(x => x != "")));
             // Simple consultation : la liste juste dessous dit déjà « rien d'écrit », et l'explication est en tête des disques.
             row.Text.Visibility = disk is { Testable: true } && PlanText.Passive(t) ? Visibility.Collapsed : Visibility.Visible;
-            AutomationProperties.SetName(row.Box, $"{t.Title}, {PlanText.Length(t.Seconds)}");
+            AutomationProperties.SetName(row.Box, $"{t.Title}, {_timing.Row(t).Replace("<", "moins de")}");
         }
         if (_diskTime != null) _diskTime.Visibility = _plan.Any(WriteApproval.IsSsd) ? Visibility.Visible : Visibility.Collapsed;
+        if (_boardDisk != null) _boardDisk.Visibility = _boardSeconds > 0 ? Visibility.Visible : Visibility.Collapsed;
         var gpus = _plan.Where(t => t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
         if (_gpuNote != null) _gpuNote.Text = PlanText.Tie(gpus.Count == 0 ? "" : gpus.Count == 1 ? $"{PlanText.Length(gpus[0].Seconds)} pour cette carte."
             : $"{gpus.Count} cartes × {PlanText.Length(gpus[0].Seconds)} par carte = {PlanText.Length(gpus.Sum(t => t.Seconds))} en tout. Chaque carte a son propre résultat.");
@@ -192,7 +202,23 @@ public partial class MainWindow
     }
 
     /// Carte mère et interconnexions : analyse passive par défaut, ou chemins sollicités pendant 2, 8, 30 ou 60 min.
-    ComboBox BoardChoices() => Times("Durée du parcours carte mère et interconnexions", "Duree-carte-mere", BoardPlan.Durations.Select(s => $"Chemins sollicités · {PlanText.Length(s)}").Prepend("Analyse passive (sans charge)"),
+    StackPanel BoardChoices()
+    {
+        var p = new StackPanel();
+        p.Children.Add(BoardDuration());
+        var ssds = BoardSsds.ToList();
+        if (ssds.Count == 0) return p;
+        _boardDisk = new StackPanel { Margin = new Thickness(28, 0, 0, 10) };
+        _boardDisk.Children.Add(Ui.Note("SSD sollicité par ce parcours (un fichier temporaire y serait écrit, après votre accord)"));
+        var box = Times("SSD sollicité par le parcours carte mère", "SSD-carte-mere", ["Seulement un SSD coché plus haut pour un test sur fichier", "Aucun SSD (rien d'écrit)", .. ssds.Select(d => d.Title)],
+            _boardSsd == null ? 0 : _boardSsd == TestDef.NoBoardDisk ? 1 : ssds.FindIndex(d => d.Key == _boardSsd) + 2, i => _boardSsd = i <= 0 ? null : i == 1 ? TestDef.NoBoardDisk : ssds[i - 2].Key);
+        (box.Margin, box.HorizontalAlignment, box.MaxWidth) = (new Thickness(0, 0, 0, 0), HorizontalAlignment.Stretch, 420);
+        _boardDisk.Children.Add(box);
+        p.Children.Add(_boardDisk);
+        return p;
+    }
+
+    ComboBox BoardDuration() => Times("Durée du parcours carte mère et interconnexions", "Duree-carte-mere", BoardPlan.Durations.Select(s => $"Chemins sollicités · {PlanText.Length(s)}").Prepend("Analyse passive (sans charge)"),
         _boardSeconds == 0 ? 0 : Array.IndexOf(BoardPlan.Durations, _boardSeconds) + 1, i => _boardSeconds = i <= 0 ? 0 : BoardPlan.Durations[i - 1]);
 
     /// Carte graphique : quelle carte (ou toutes, l'une après l'autre) et quelle durée par carte. Les cartes que Windows voit sans OpenCL restent listées avec leur raison.
@@ -232,7 +258,7 @@ public partial class MainWindow
     /// Récapitulatif au-dessus du bouton : ce que le prochain clic va faire, ou la campagne en cours. Toutes les valeurs viennent de PlanSummary.
     void ShowRecap()
     {
-        var p = _launched is { } c ? PlanSummary.Of(c.Tests, _sys!.Disks, c) : PlanSummary.Of(_prep?.Tests ?? Selected, _sys!.Disks);
+        var p = _launched is { } c ? PlanSummary.Of(c.Tests, _sys!.Disks, c, _timing) : PlanSummary.Of(_prep?.Tests ?? Selected, _sys!.Disks, timing: _timing);
         string state = _launched != null ? Compact ? "" : "En cours. Vous pouvez arrêter à tout moment."
             : _prep != null ? "Test ciblé en préparation. Votre sélection revient avec « Retour »."
             : !_guard.Idle && _guard.Why != "" ? $"{_guard.Why} : le lancement sera possible juste après."
@@ -302,16 +328,18 @@ public partial class MainWindow
     Action? _prepReturn;
 
     /// Montre la cible, l'opération, la durée et les conséquences exactes. La sélection de gauche n'est pas touchée et rien n'est autorisé.
-    void OpenPrep(string id, FrameworkElement? from)
+    void OpenPrep(string id, FrameworkElement? from) => OpenPrep(() => Targeted.For(_sys!, id, k => _diskFolders.GetValueOrDefault(k), _gpuCard), from);
+
+    void OpenPrep(Func<Targeted?> make, FrameworkElement? from)
     {
         if (!_guard.Idle) { Say($"Ce test attendra : {_guard.Why.ToLowerInvariant()}."); return; }
-        if (Targeted.For(_sys!, id, k => _diskFolders.GetValueOrDefault(k)) is not { } t) { Say("Ce test n'est pas possible sur ce PC pour l'instant : le composant visé n'est pas testable."); return; }
+        if (make() is not { } t) { Say("Ce test n'est pas possible sur ce PC pour l'instant : le composant visé n'est pas testable."); return; }
         var tab = Tabs.SelectedItem as TabItem;
-        double now = DiagnosisView.VerticalOffset, past = PastScroll.VerticalOffset;
+        double now = DiagnosisView.VerticalOffset, past = PastScroll.VerticalOffset, guide = GuidesScroll.VerticalOffset;
         _prepReturn = () =>
         {
             if (tab != null) tab.IsSelected = true;
-            Dispatcher.BeginInvoke(() => { DiagnosisView.ScrollToVerticalOffset(now); PastScroll.ScrollToVerticalOffset(past); from?.Focus(); }, System.Windows.Threading.DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(() => { DiagnosisView.ScrollToVerticalOffset(now); PastScroll.ScrollToVerticalOffset(past); GuidesScroll.ScrollToVerticalOffset(guide); from?.Focus(); }, System.Windows.Threading.DispatcherPriority.Loaded);
         };
         CloseUpdateView(back: false);
         _prep = t;
@@ -321,7 +349,7 @@ public partial class MainWindow
         PrepFacts.Children.Clear();
         foreach (var f in t.Facts) PrepFacts.Children.Add(Ui.Text("• " + f, 6));
         PrepStart.Content = t.Unavailable == "" ? "Lancer ce test" : "Consulter l'état sans rien écrire";
-        Options.IsEnabled = HistoryTab.IsEnabled = false;
+        Options.IsEnabled = HistoryTab.IsEnabled = GuidesTab.IsEnabled = false;
         DiagnosisView.Visibility = Visibility.Collapsed;
         PrepView.Visibility = Visibility.Visible;
         NowTab.IsSelected = true;
@@ -333,7 +361,7 @@ public partial class MainWindow
     {
         if (_prep == null) return;
         _prep = null;
-        Options.IsEnabled = HistoryTab.IsEnabled = true;
+        Options.IsEnabled = HistoryTab.IsEnabled = GuidesTab.IsEnabled = true;
         PrepView.Visibility = Visibility.Collapsed;
         DiagnosisView.Visibility = Visibility.Visible;
         UpdateTotal();

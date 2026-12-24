@@ -46,6 +46,9 @@ public static class DiskText
     public static IEnumerable<string> State(DiskInfo d, Native.NvmeHealth? now)
     {
         foreach (var l in Identity(d)) yield return l;
+        if (d.Media == "HDD") yield return "Disque à plateaux : un essai sur fichier ne couvre qu'une petite partie de sa surface.";
+        else if (d.Bus == 7) yield return "Disque USB : un ralentissement ou une disparition peut venir du câble, de la prise ou du boîtier. La capacité réelle d'une clé n'est pas vérifiée.";
+        else if (d.Bus is 14 or 15) yield return "Disque virtuel : ce résultat ne décrit pas directement une pièce.";
         if (d.Health is { } h) yield return $"État déclaré par Windows : {(h switch { 0 => "sain", 1 => "avertissement", _ => "mauvais" })}.";
         if (now != null) foreach (var l in Health(now, d.Media == "HDD")) yield return l;
         if (d.Counters is { } c)

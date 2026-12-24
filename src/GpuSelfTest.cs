@@ -35,7 +35,7 @@ static class GpuSelfTest
     }
 
     static Outcome Go(SimCard card, SimClock clock, double seconds, bool burn = false, GpuOptions? o = null, GpuReference? r = null, GpuReplay? replay = null, double? stopAt = null,
-        bool link = false, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+        bool link = false, Action<GpuEngine>? inspect = null, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
     {
         var watch = Stopwatch.StartNew();
         var ms = new MemoryStream();
@@ -48,6 +48,7 @@ static class GpuSelfTest
             var engine = new GpuEngine(ctx, clock, card, GpuPlan.Build(seconds, burn, link), o ?? Opt(), r);
             s = replay != null ? engine.Replay(replay) : engine.Run();
             errors = ctx.Errors; omitted = ctx.Omitted; live = card.Live;
+            inspect?.Invoke(engine);
         }
         if (Environment.GetEnvironmentVariable("SAUMON_SIM_TIMES") != null) Console.Error.WriteLine($"ligne {line} : {watch.Elapsed.TotalSeconds:0.00} s réelles pour {seconds} s simulées");
         card.Dispose();
@@ -70,16 +71,19 @@ static class GpuSelfTest
         return res;
     }
 
-    public static void Run(Action<string, bool> check)
+    /// part : 0 tout, 1 les scénarios de bout en bout, 2 le reste. Les deux moitiés sont indépendantes et peuvent tourner ensemble.
+    public static void Run(Action<string, bool> check, int part = 0)
     {
         var total = Stopwatch.StartNew();
         void Check(string name, bool ok) => check("GPU · " + name, ok);
 
+        if (part != 2) Scenarios(Check);
+        if (part == 1) return;
         Plans(Check);
         Vectors(Check);
         Inventory(Check);
         Cli(Check);
-        Scenarios(Check);
+        Reference(Check);
         Protocol(Check);
         History(Check);
         Check($"Recette simulée en moins de 120 s ({total.Elapsed.TotalSeconds:0.0} s)", total.Elapsed.TotalSeconds < 120);
@@ -122,7 +126,9 @@ static class GpuSelfTest
         Check("Profil 30 min proposé dans l'application", TestDef.GpuDurations.SequenceEqual([60, 480, 1800, 3600]));
         Check("Toutes les cartes : une par une, chacune sa carte et son profil", def.Where(t => t.Key.StartsWith("gpu:")).Select(t => TestRunner.Target(t)).SequenceEqual(cards.Select(c => c.Id)));
         Check("Une seule carte choisie : seule elle est testée", TestDef.Plan(sys, Depth.Quick, gpuCard: cards[1].Id).Where(t => t.Key.StartsWith("gpu:")).Select(t => t.Key).SequenceEqual([cards[1].Key]));
-        Check("Alimentation : la carte graphique reste en mode burn", def.First(t => t.Id == "power").Workers.Contains(("gpu", "mode=burn")));
+        // Révisé en 0.2.4 : la ou les cartes sont nommées (était : « mode=burn » seul, donc la première carte trouvée par le processus).
+        Check("Alimentation : la carte graphique reste en mode burn, toutes les cartes ou la seule carte choisie", def.First(t => t.Id == "power").Workers.Contains(("gpu", "mode=burn device=all"))
+            && TestDef.Plan(sys, Depth.Standard, gpuCard: cards[1].Id).First(t => t.Id == "power") is var one && one.Workers.Contains(("gpu", $"mode=burn device={cards[1].Id}")) && one.LoadGpus.SequenceEqual([cards[1].Id]));
     }
 
     // ---------------------------------------------------------------- Vecteurs fixes
@@ -349,7 +355,7 @@ static class GpuSelfTest
         (card, clock) = Make(8);
         var flaky = Go(card, clock, 12, r: new FlakyRef(1));
         Check("Processeur qui se trompe une fois sur la référence : majorité retrouvée, aucune erreur imputée à la carte",
-            flaky.S is { Faults: 0, End: GpuSummary.Done } && flaky.S.CpuDisagreements >= 1 && flaky.S.Limits.Any(l => l.Contains("deux résultats différents")) && flaky.Code == 0);
+            flaky.S is { Faults: 0, End: GpuSummary.Done } && flaky.S.CpuDisagreements >= 1 && flaky.S.Limits.Any(l => l.Contains("La référence CPU a varié") && l.Contains("4 fois en 5 calculs")) && flaky.Code == 0);
         var flakyDiag = Diagnosis.Build(new SystemInfo { GpuCards = [flaky.S.Target] }, EventHistory.Classify([], []), [Result(flaky)]);
         Check("… compté contre le processeur dans le diagnostic, pas contre la carte",
             flakyDiag.Components.First(c => c.Key == "cpu").Evidence.Any(e => e.Text.Contains("deux résultats différents")) && !flakyDiag.Components.First(c => c.Key == flaky.S.Target.Key).Evidence.Any(e => e.Weight >= 5));
@@ -423,15 +429,15 @@ static class GpuSelfTest
         var press = Go(card, clock, 12);
         Check("Pression mémoire en cours de passe : moitié relâchée, la suite continue", press.S.Limits.Any(l => l.Contains("Pression mémoire")) && press.S.Faults == 0 && press.LiveAfter == SimCard.BaseObjects);
 
-        // Cent cycles d'acquisition et de libération.
-        bool clean = true;
-        for (int i = 0; i < 100; i++)
+        // Cent cycles d'acquisition et de libération, chacun avec sa carte et son horloge simulées : quatre à la fois.
+        int clean = 0;
+        Parallel.For(0, 100, new ParallelOptions { MaxDegreeOfParallelism = 4 }, _ =>
         {
-            (card, clock) = Make(1);
-            var cyc = Go(card, clock, 1);
-            clean &= cyc.LiveAfter == SimCard.BaseObjects && cyc.Card.Live == 0;
-        }
-        Check("100 cycles d'acquisition et de libération : aucune ressource oubliée", clean);
+            var (own, time) = Make(1);
+            var cyc = Go(own, time, 1);
+            if (cyc.LiveAfter == SimCard.BaseObjects && cyc.Card.Live == 0) Interlocked.Increment(ref clean);
+        });
+        Check("100 cycles d'acquisition et de libération : aucune ressource oubliée", clean == 100);
 
         // Test de l'alimentation : charge seule, ni grande réservation, ni crédit de santé.
         (card, clock) = Make(8);
@@ -523,6 +529,273 @@ static class GpuSelfTest
         var d2 = Diagnosis.Build(sys, EventHistory.Classify([], []), [faulty, replay], null, now);
         Check("Rejeu sans écart : l'écart d'origine reste", d2.Components.First(c => c.Key == a.Info.Key).Verdict == Verdict.Faulty);
         _ = earlier;
+    }
+
+    // ---------------------------------------------------------------- Référence du processeur contestée
+
+    /// Processeur scripté sur un seul calcul : l'élément Item des entiers (graine des vecteurs connus) et la voie Lane de la charge soutenue (première manche).
+    /// Chaque appel à ce calcul renvoie la valeur suivante de la suite, donnée en XOR de la valeur juste (0 : la valeur juste, celle de la carte simulée).
+    /// Au-delà de la suite, chaque appel renvoie une valeur fausse inédite : un arbitrage qui consommerait trop d'appels se verrait.
+    sealed class ScriptRef((ulong A, ulong M)[]? ints = null, uint[]? works = null) : GpuReference
+    {
+        public const uint Item = 300, Lane = 7;
+        readonly (ulong A, ulong M)[] _int = ints ?? [];
+        readonly uint[] _work = works ?? [];
+        readonly object _gate = new();
+        int _intCalls, _workCalls;
+        (uint Iters, uint Seed)? _key;
+        public int IntCalls => Volatile.Read(ref _intCalls);
+        public int WorkCalls => Volatile.Read(ref _workCalls);
+        public (uint Iters, uint Seed)? WorkKey { get { lock (_gate) return _key; } }
+        /// Appelé avec le numéro de l'appel (1 pour le premier).
+        public Action<int>? OnInt { get; set; }
+        public Action<int>? OnWork { get; set; }
+
+        /// Suite de lettres : la lettre right est la valeur juste, chaque autre lettre une valeur fausse qui lui est propre.
+        public static (ulong, ulong)[] Pairs(string seq, char right = 'A') => seq.Select(c => c == right ? (0UL, 0UL) : ((ulong)(c - 'A' + 1) << 40, (ulong)(c - 'A' + 1))).ToArray();
+        public static uint[] Words(string seq, char right = 'A') => seq.Select(c => c == right ? 0u : (uint)(c - 'A' + 1) << 20).ToArray();
+
+        public override (ulong Acc, ulong Mix) Int(uint seed, uint item, uint rounds)
+        {
+            var v = base.Int(seed, item, rounds);
+            if (_int.Length == 0 || item != Item || seed != GpuVectors.IntSeed || rounds != GpuVectors.IntRounds) return v;
+            int n = Interlocked.Increment(ref _intCalls);
+            OnInt?.Invoke(n);
+            var (a, m) = n <= _int.Length ? _int[n - 1] : (0xBAD0000UL + (ulong)n, 0xBAD0000UL + (ulong)n);
+            return (v.Acc ^ a, v.Mix ^ m);
+        }
+
+        public override uint Work(uint lane, uint iters, uint seed)
+        {
+            uint v = base.Work(lane, iters, seed);
+            if (_work.Length == 0 || lane != Lane || seed is 0 or 0xC0FFEE) return v;
+            lock (_gate) { _key ??= (iters, seed); if (_key != (iters, seed)) return v; }
+            int n = Interlocked.Increment(ref _workCalls);
+            OnWork?.Invoke(n);
+            return v ^ (n <= _work.Length ? _work[n - 1] : 0xBAD000u + (uint)n);
+        }
+    }
+
+    /// Processeur qui se trompe une fois par manche : le premier calcul de la voie 7 est faux pour chaque nouvelle graine, les suivants sont justes.
+    sealed class RoundRef : GpuReference
+    {
+        readonly HashSet<(uint, uint)> _seen = [];
+        public override uint Work(uint lane, uint iters, uint seed)
+        {
+            uint v = base.Work(lane, iters, seed);
+            if (lane != 7 || seed is 0 or 0xC0FFEE) return v;
+            lock (_seen) return _seen.Add((iters, seed)) ? v ^ 0x40u : v;
+        }
+    }
+
+    static string H64(ulong v) => $"0x{v:X16}";
+    static bool Cached(GpuEngine e, string field, object key) =>
+        typeof(GpuEngine).GetField(field, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(e) is System.Collections.IDictionary d && d.Contains(key);
+
+    /// Référence du processeur qui se contredit : arbitrage à 4 voix sur 7, preuve tirée des valeurs comparées, verdict et rapport.
+    static void Reference(Action<string, bool> Check)
+    {
+        var intKey = (GpuVectors.IntSeed, 4096, GpuVectors.IntRounds);
+        string Seen(Outcome o, int calls) => $"vu : {calls} calcul(s), {o.S.CpuDisagreements} désaccord(s), fin « {o.S.End} », {o.S.Faults} écart(s), code {o.Code}";
+
+        // Règle seule, sans carte : suites de la recette, puis toutes les suites de 7 valeurs prises dans {A, B, C} dont les deux premières diffèrent.
+        static (CpuVote.Outcome<int> O, int Used) Vote(string seq)
+        {
+            int used = 2;
+            var o = CpuVote.Decide(seq[0], seq[1], () => seq[used++], () => false);
+            return (new(o.Decision, o.Value, o.Score, o.Evaluations), used);
+        }
+        foreach (var (seq, win, evals) in new (string, char?, int)[] { ("AA", 'A', 2), ("ABAAA", 'A', 5), ("ABCABBB", 'B', 7), ("ABABABA", 'A', 7), ("ABCABCC", null, 6), ("ABCDEFG", null, 5) })
+        {
+            var (o, used) = Vote(seq);
+            Check($"Arbitrage seul, {string.Join(' ', seq.ToCharArray())} : {(win is { } w ? $"{w}" : "aucune majorité")}, {evals} calculs (vu : {o.Decision}, {(char)o.Value}, {o.Score} voix, {o.Evaluations} calculs, {used} valeurs lues)",
+                o.Evaluations == evals && used == evals && (win is { } x ? o.Decided && o.Value == x && o.Decision == (seq == "AA" ? CpuVote.Decision.Agreed : CpuVote.Decision.Majority) : o.Decision == CpuVote.Decision.Impossible && !o.Decided));
+        }
+        int all = 0, same = 0;
+        var abc = "ABC";
+        for (int code = 0; code < 2187; code++)
+        {
+            var s = new char[7];
+            for (int k = 0, c = code; k < 7; k++, c /= 3) s[k] = abc[c % 3];
+            if (s[0] == s[1]) continue;
+            all++;
+            var seq = new string(s);
+            var (o, used) = Vote(seq);
+            char? simple = null; // décompte simple sur la suite complète
+            foreach (char c in abc) if (seq.Count(x => x == c) >= 4) simple = c;
+            int stop = 2; // calculs utiles : jusqu'à la 4e voix d'une valeur, ou jusqu'à ce qu'aucune ne puisse plus l'atteindre
+            while (stop < 7 && !abc.Any(c => seq[..stop].Count(x => x == c) >= 4) && abc.Max(c => seq[..stop].Count(x => x == c)) + 7 - stop >= 4) stop++;
+            if ((simple is { } v ? o.Decision == CpuVote.Decision.Majority && o.Value == v && o.Score == 4 : o.Decision == CpuVote.Decision.Impossible && o.Score < 4) && o.Evaluations == stop && used == stop) same++;
+        }
+        Check($"Arbitrage seul, suites de 7 valeurs dans {{A, B, C}} dont les deux premières diffèrent : décision identique au décompte simple, sans calcul inutile ({same} sur {all})", all == 1458 && same == all);
+        {
+            int used = 2;
+            var stopped = CpuVote.Decide(1u, 2u, () => { used++; return 3u; }, () => used >= 3);
+            Check($"Arbitrage seul : l'arrêt est vérifié avant chaque recalcul ({stopped.Decision}, {stopped.Evaluations} calculs)", stopped is { Decision: CpuVote.Decision.Stopped, Decided: false, Evaluations: 3 } && used == 3);
+            Func<UInt128> again = () => throw new InvalidOperationException();
+            Func<bool> halted = () => throw new InvalidOperationException();
+            CpuVote.Decide(new UInt128(3, 4), new UInt128(3, 4), again, halted); // compilation à la volée hors de la mesure
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var agreed = CpuVote.Decide(new UInt128(1, 2), new UInt128(1, 2), again, halted);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check($"Arbitrage seul : deux résultats d'accord, aucun recalcul, aucune allocation ({bytes} octets)", agreed is { Decision: CpuVote.Decision.Agreed, Evaluations: 2 } && bytes == 0);
+        }
+
+        // Suites de la recette, sur les deux chemins : paires de mots de 64 bits (entiers) et mots de 32 bits (charge soutenue).
+        (string Seq, char? Winner, int Evals)[] table = [("AA", 'A', 2), ("ABAAA", 'A', 5), ("ABCABBB", 'B', 7), ("ABABABA", 'A', 7), ("ABCABCC", null, 6), ("ABCDEFG", null, 5)];
+        foreach (var (seq, win, evals) in table)
+            foreach (bool pairs in new[] { true, false })
+            {
+                var r = pairs ? new ScriptRef(ints: ScriptRef.Pairs(seq, win ?? 'A')) : new ScriptRef(works: ScriptRef.Words(seq, win ?? 'A'));
+                var (card, clock) = Make(1);
+                var o = Go(card, clock, 1, r: r);
+                int calls = pairs ? r.IntCalls : r.WorkCalls;
+                bool cpuNote = o.S.Limits.Concat(o.S.Missing).Any(l => l.Contains("processeur", StringComparison.OrdinalIgnoreCase) && l.Contains("référence", StringComparison.OrdinalIgnoreCase));
+                bool ok = seq == "AA" ? o.S is { Faults: 0, CpuDisagreements: 0 } && o.S.End != GpuSummary.BadReference && !cpuNote
+                    : win != null ? o.S is { Faults: 0, CpuDisagreements: 1 } && o.S.End != GpuSummary.BadReference && o.S.Limits.Any(l => l.Contains($"4 fois en {evals} calculs"))
+                    : o.S is { Faults: 0, CpuDisagreements: 1, End: GpuSummary.BadReference, Credit: 0, Complete: false } && o.Code == 3 && o.S.Missing.Any(m => m.Contains("n'est pas mise en cause") && m.Contains($"en {evals} calculs"));
+                Check($"Référence CPU {string.Join(' ', seq.ToCharArray())}, {(pairs ? "paire d'entiers UInt128" : "voie de charge uint")} : {(win is { } w ? $"{w} retenue" : "aucune majorité")} après {evals} calculs ({Seen(o, calls)})", ok && calls == evals);
+            }
+
+        // Paires : la paire juste n'est jamais produite. Un vote par moitié la reconstituerait (accumulateur d'accord deux fois, mot mixte quatre fois).
+        {
+            var r = new ScriptRef(ints: [(0, 2), (0, 3), (2UL << 40, 0), (3UL << 40, 0), (4UL << 40, 0), (5UL << 40, 0), (6UL << 40, 6)]);
+            var (card, clock) = Make(1);
+            var o = Go(card, clock, 1, r: r);
+            Check($"Paires d'entiers : aucune paire reconstituée moitié par moitié, aucune majorité ({Seen(o, r.IntCalls)})",
+                o.S is { Faults: 0, End: GpuSummary.BadReference, CpuDisagreements: 1 } && r.IntCalls == 5 && o.Code == 3);
+        }
+
+        // Arrêt demandé pendant les recalculs : un arrêt, pas une référence invalide, et rien en cache.
+        foreach (bool pairs in new[] { true, false })
+        {
+            var r = pairs ? new ScriptRef(ints: ScriptRef.Pairs("ABCDEFG")) : new ScriptRef(works: ScriptRef.Words("ABCDEFG"));
+            var (card, clock) = Make(1);
+            if (pairs) r.OnInt = n => { if (n == 3) clock.Ctx!.Stop = true; }; else r.OnWork = n => { if (n == 3) clock.Ctx!.Stop = true; };
+            bool cached = true;
+            var o = Go(card, clock, 1, r: r, inspect: e => cached = pairs ? Cached(e, "_intCache", intKey) : r.WorkKey is { } k && Cached(e, "_workCache", k));
+            int calls = pairs ? r.IntCalls : r.WorkCalls;
+            Check($"Arrêt pendant les recalculs ({(pairs ? "entiers" : "charge")}) : arrêt respecté, aucun défaut, aucune référence partielle en cache ({Seen(o, calls)}, en cache : {cached})",
+                o.S is { Faults: 0, End: GpuSummary.Stopped, Complete: false, Credit: 0, CpuDisagreements: 1 } && calls == 3 && !cached && o.Code == 3
+                && !o.S.Missing.Any(m => m.Contains("n'est pas mise en cause")));
+        }
+
+        // Désaccord résolu, puis désaccord insoluble : les deux restent visibles.
+        {
+            var r = new ScriptRef(ints: ScriptRef.Pairs("ABAAA"), works: ScriptRef.Words("ABCDEFG"));
+            var (card, clock) = Make(1);
+            var o = Go(card, clock, 1, r: r);
+            var lines = GpuText.Lines(Result(o)).ToList();
+            Check($"Désaccord résolu puis insoluble : les deux dans le bilan et le rapport ({Seen(o, r.IntCalls + r.WorkCalls)})",
+                o.S is { Faults: 0, End: GpuSummary.BadReference, CpuDisagreements: 2 } && o.Code == 3 && r.IntCalls == 5 && r.WorkCalls == 5
+                && lines.Any(l => l.Contains("entiers") && l.Contains("4 fois en 5 calculs")) && lines.Any(l => l.Contains("charge soutenue, voie 7") && l.Contains("n'est pas mise en cause")));
+        }
+
+        // Preuve d'un écart sur les entiers : le processeur donne deux fois la bonne valeur, puis changerait au troisième appel (il renverrait ce que lit la carte).
+        foreach (var (name, ma, mm) in new[] { ("premier mot seul", 1UL << 40, 0UL), ("second mot seul", 0UL, 1UL << 3), ("les deux mots", 1UL << 40, (1UL << 3) | (1UL << 17)) })
+        {
+            var r = new ScriptRef(ints: [(0, 0), (0, 0), (ma, mm), (ma, mm), (ma, mm)]);
+            var (card, clock) = Make(1);
+            card.IntFault = (i, v) => i == 2 * ScriptRef.Item ? v ^ ma : i == 2 * ScriptRef.Item + 1 ? v ^ mm : v;
+            var o = Go(card, clock, 1, r: r);
+            var (acc, mix) = new GpuReference().Int(GpuVectors.IntSeed, ScriptRef.Item, GpuVectors.IntRounds);
+            ulong want = ma != 0 ? acc : mix, mask = ma != 0 ? ma : mm; // règle documentée : l'accumulateur s'il diffère, sinon le mot mixte
+            var mine = o.Msgs.Where(m => m.Gpu is { Seed: GpuVectors.IntSeed } g && g.Kernel.StartsWith("int-v1")).ToList();
+            Check($"Preuve entière, {name} : valeurs comparées, aucun 3e calcul du processeur ({r.IntCalls} calculs ; {string.Join(" ; ", mine.Select(m => $"élément {m.Gpu!.Block}, attendu {m.Gpu.Expected}, lu {m.Gpu.Obtained}, XOR {m.Gpu.Xor}, {m.Gpu.Bits} bit(s)"))})",
+                r.IntCalls == 2 && mine.Count >= 1 && mine.All(m => m.Gpu is { Block: ScriptRef.Item, Count: 1 } g && g.Expected == H64(want) && g.Obtained == H64(want ^ mask) && g.Xor == H64(mask)
+                    && g.Bits == System.Numerics.BitOperations.PopCount(mask) && g.Bits > 0 && g.Replay.Contains($"seed={GpuVectors.IntSeed}"))
+                && (ma == 0 || mm == 0 ? mine.All(m => !m.Text.Contains("diffère aussi")) : mine.All(m => m.Text.Contains("diffère aussi"))));
+        }
+
+        // Référence arbitrée après désaccord : la preuve reprend la valeur retenue, telle quelle, et survit à la sauvegarde.
+        {
+            const ulong ma = 1UL << 40, mm = 3;
+            var r = new ScriptRef(ints: [(0, 0), (7UL << 40, 7), (0, 0), (0, 0), (0, 0), (ma, 0), (ma, 0)]);
+            var (card, clock) = Make(1);
+            card.IntFault = (i, v) => i == 2 * ScriptRef.Item ? v ^ ma : i == 2 * (ScriptRef.Item + 2) + 1 ? v ^ mm : v;
+            var o = Go(card, clock, 1, r: r);
+            var first = o.Msgs.FirstOrDefault(m => m.Gpu is { Seed: GpuVectors.IntSeed } g && g.Kernel.StartsWith("int-v1"));
+            var res = Result(o);
+            var back = Store.Decode(Store.Encode([res]))[0];
+            var saved = back.Errors.FirstOrDefault(e => e.Gpu is { Seed: GpuVectors.IntSeed } g && g.Kernel.StartsWith("int-v1"))?.Gpu;
+            var acc = new GpuReference().Int(GpuVectors.IntSeed, ScriptRef.Item, GpuVectors.IntRounds).Acc;
+            Check($"Référence arbitrée (A B A A A) reprise telle quelle par la preuve : XOR, bits, compteur du lot, sauvegarde ({r.IntCalls} calculs ; {first?.Text})",
+                r.IntCalls == 5 && o.S.CpuDisagreements == 1 && first?.Gpu is { Block: ScriptRef.Item, Bits: 1, Count: 2 } g && g.Expected == H64(acc) && g.Obtained == H64(acc ^ ma) && g.Xor == H64(ma)
+                && first.Text.Contains("2 résultat(s) entier(s) faux") && o.S.FaultBits >= 3
+                && saved != null && System.Text.Json.JsonSerializer.Serialize(saved) == System.Text.Json.JsonSerializer.Serialize(g)
+                && back.Gpus![0].Limits.SequenceEqual(o.S.Limits) && back.Gpus[0].Limits.Any(l => l.Contains("4 fois en 5 calculs")));
+        }
+
+        // Référence impossible à établir, sans autre écart : non concluant, carte non mise en cause, ni dans le diagnostic ni dans le rapport.
+        {
+            var r = new ScriptRef(works: ScriptRef.Words("ABCDEFG"));
+            var (card, clock) = Make(1);
+            var o = Go(card, clock, 1, r: r);
+            var res = Result(o);
+            var sys = new SystemInfo { GpuCards = [o.S.Target] };
+            var d = Diagnosis.Build(sys, EventHistory.Classify([], []), [res]);
+            var gpu = d.Components.First(c => c.Key == o.S.Target.Key);
+            string html = Report.Html(sys, d, [res]);
+            Check($"Référence impossible sans autre écart : code 3, aucun crédit, aucune preuve contre la carte ({Seen(o, r.WorkCalls)}, statut {res.Status})",
+                o.S is { Faults: 0, Credit: 0, Complete: false, End: GpuSummary.BadReference } && o.Code == 3 && res.Status == TestStatus.Skipped && res.Credit == 0 && res.Errors.Count == 0);
+            Check("… diagnostic : la carte n'est pas accusée, le processeur est signalé",
+                gpu.Verdict != Verdict.Faulty && !gpu.Evidence.Any(e => e.Weight >= 5) && d.Components.First(c => c.Key == "cpu").Evidence.Any(e => e.Text.Contains("résultats différents")));
+            Check("… rapport HTML : raison de l'abandon, aucune preuve d'erreur ni commande de rejeu", html.Contains("en 5 calculs") && html.Contains("n&#39;est pas mise en cause") && !html.Contains("Pour refaire ce") && !html.Contains("comparaisons fausses"));
+        }
+
+        // Écart vérifié avant l'échec de la référence : la preuve et le code 2 restent, la suite est signalée incomplète.
+        {
+            var r = new ScriptRef(works: ScriptRef.Words("ABCDEFG"));
+            var (card, clock) = Make(1);
+            card.IntFault = (i, v) => i == 400 ? v ^ 1UL << 33 : v;
+            var o = Go(card, clock, 1, r: r);
+            var res = Result(o);
+            var sys = new SystemInfo { GpuCards = [o.S.Target] };
+            var d = Diagnosis.Build(sys, EventHistory.Classify([], []), [res]);
+            string html = Report.Html(sys, d, [res]);
+            if (Environment.GetEnvironmentVariable("SAUMON_GPU_EXAMPLE") is { Length: > 0 } path) File.WriteAllText(path, html);
+            Check($"Écart vérifié puis référence impossible : preuve gardée, code 2, aucun crédit ({Seen(o, r.WorkCalls)}, statut {res.Status})",
+                o.S is { Faults: 1, Credit: 0, Complete: false, End: GpuSummary.BadReference } && o.Code == 2 && res.Status == TestStatus.Errors && res.Credit == 0
+                && o.Faults.Single() is { Block: 200, Bits: 1 } && d.Components.First(c => c.Key == o.S.Target.Key).Verdict == Verdict.Faulty);
+            Check("… conclusion et rapport : la suite du test est signalée incomplète", GpuText.Conclusion(res).Contains("incomplet") && html.Contains("Pour refaire ce calcul") && html.Contains("n&#39;est pas mise en cause"));
+        }
+
+        // Profil complet de 60 s : un désaccord résolu ne retire pas le crédit.
+        {
+            var r = new ScriptRef(works: ScriptRef.Words("ABAAA"));
+            var (card, clock) = Make(8);
+            bool cached = false;
+            var o = Go(card, clock, 60, r: r, inspect: e => cached = r.WorkKey is { } k && Cached(e, "_workCache", k));
+            var res = Result(o);
+            Check($"Profil rapide complet de 60 s avec un désaccord résolu : crédit de 60 s, avertissement gardé ({Seen(o, r.WorkCalls)}, crédit {res.Credit})",
+                o.S is { Complete: true, Credit: 60, Faults: 0, CpuDisagreements: 1 } && o.Code == 0 && res.Status == TestStatus.Ok && res.Credit == 60 && r.WorkCalls == 5 && cached
+                && o.S.Limits.Any(l => l.Contains("4 fois en 5 calculs") && l.Contains("Le test se poursuit avec cette valeur")));
+        }
+
+        // Désaccords résolus nombreux (2 à 3 par minute sur le PC de développement) : cinq détaillés, puis un total ; tous comptés.
+        {
+            var (card, clock) = Make(8);
+            var o = Go(card, clock, 12, r: new RoundRef());
+            int detailed = o.S.Limits.Count(l => l.StartsWith("La référence CPU a varié"));
+            Check($"Désaccords résolus à chaque manche : 5 détaillés, les autres totalisés, aucun écart ({o.S.CpuDisagreements} désaccords, {detailed} détaillés)",
+                o.S is { Faults: 0, CpuDisagreements: > 5 } && detailed == 5 && o.S.Limits.Any(l => l.StartsWith($"{o.S.CpuDisagreements - 5} autre(s) référence(s) CPU")) && o.Code != 2);
+        }
+
+        // Chemin rapide : deux résultats d'accord, aucune allocation par élément.
+        {
+            var (card, clock) = Make(1);
+            using var ctx = new WorkerContext(["seconds=1"], Stream.Null);
+            clock.Ctx = ctx;
+            var engine = new GpuEngine(ctx, clock, card, GpuPlan.Build(1, false), Opt());
+            var build = typeof(GpuEngine).GetMethod("IntRef", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            object[] warm = [1u, 4096, 64u], measured = [2u, 4096, 64u];
+            build.Invoke(engine, warm);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            build.Invoke(engine, measured);
+            long used = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check($"Chemin rapide : aucune allocation par élément ({GpuText.Number(used)} octets pour 4 096 éléments, dont {GpuText.Number(16 * 4096)} pour le tableau)", used < 16 * 4096 + 4096);
+            card.Dispose();
+        }
     }
 
     // ---------------------------------------------------------------- Protocole, capteurs, journal Windows
