@@ -89,7 +89,7 @@ public partial class MainWindow
         foreach (var a in s.Alerts) p.Children.Add(Ui.Text("▲ " + a, 6, "Suspect"));
         p.Children.Add(Ui.Section("1. Choisir le temps à y passer"));
         p.Children.Add(Ui.Note("Chaque pièce est testée seule. Aucun fichier n'est écrit sur les disques. La charge de tout le PC à la fois vient ensuite, si les essais séparés passent."));
-        foreach (var (depth, name, text, tests) in ReceptionSheet.Levels(_sys!))
+        foreach (var (depth, name, text, tests) in ReceptionSheet.Levels(_sys!, _timing))
         {
             p.Children.Add(Ui.Text(text, 8));
             var pick = Ui.Button("Choisir ces tests", $"Choisir ces tests : {name}", "Reception-" + depth, () => Choose(depth, tests));

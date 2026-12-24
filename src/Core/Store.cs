@@ -45,6 +45,8 @@ public sealed class TestResult
     // Champs ajoutés en 0.1.1 : absents des anciens fichiers, où ils restent à null.
     public string? Profile { get; set; }
     public double? Planned { get; set; }
+    /// Secondes du lancement au résultat, mise en route et fin comprises : sert à annoncer des durées justes, jamais à la santé.
+    public double? Took { get; set; }
     /// Secondes acquises pour l'état de santé : la durée nominale d'un protocole complet, zéro sinon.
     public double? Credit { get; set; }
     public CpuSummary? Cpu { get; set; }

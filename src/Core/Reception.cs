@@ -73,11 +73,11 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
     };
 
     /// Temps réel de chaque niveau sur ce PC : essais séparés d'abord, sans aucune écriture.
-    public static List<(Depth Depth, string Name, string Text, List<TestDef> Tests)> Levels(SystemInfo sys) =>
+    public static List<(Depth Depth, string Name, string Text, List<TestDef> Tests)> Levels(SystemInfo sys, Timing? timing = null) =>
         [.. new[] { (Depth.Quick, "Premier tri"), (Depth.Standard, "Vérification standard"), (Depth.Deep, "Campagne approfondie") }.Select(x =>
         {
             var tests = TestDef.Plan(sys, x.Item1).Where(t => t.Id is not ("power" or "board")).ToList();
-            var s = PlanSummary.Of(tests, sys.Disks);
+            var s = PlanSummary.Of(tests, sys.Disks, timing: timing);
             return (x.Item1, x.Item2, $"{x.Item2} · environ {s.Time}, {s.Counts}. {PlanText.Profile(x.Item1).Limit}", tests);
         })];
 

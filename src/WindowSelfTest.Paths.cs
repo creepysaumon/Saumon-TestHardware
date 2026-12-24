@@ -172,7 +172,7 @@ public static partial class WindowSelfTest
         Click(w.AllButton);
         string total = Recap(w);
         Pick(w, "Duree-carte-mere").SelectedIndex = 1;
-        C("parcours carte mère : préparation du fichier annoncée à part, une seule fois", !total.Contains("préparer le fichier") && Recap(w).Split("préparer le fichier").Length == 2 && Recap(w).Contains("+ jusqu'à 3 min"));
+        C("parcours carte mère : préparation du fichier comprise, dite une seule fois avec sa limite", !total.Contains("préparer le fichier") && Recap(w).Split("préparer le fichier").Length == 2 && Recap(w).Contains("dont environ") && Recap(w).Contains("3 min au plus"));
         w.RunDetails.IsExpanded = true;
         C("96 cœurs : tous présents, dans une zone qui défile", w.CoreGrid.Children.Count == 96 && w.CoreGrid.Children.OfType<Border>().All(b => Name(b.Child).Contains("en attente")));
         Close(w);
@@ -248,7 +248,7 @@ public static partial class WindowSelfTest
         Pump();
         C("« Revenir au direct » : retour à la dernière ligne", !w.LiveButton.IsVisible);
         // Durée prévue dépassée : jamais une conclusion.
-        typeof(MainWindow).GetField("_current", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(w, new TestDef("cpu", "cpu", "Processeur", "", 0, [("cpu", "")]));
+        typeof(MainWindow).GetField("_current", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(w, new TestDef("cpu", "cpu", "Processeur", "", -60, [("cpu", "")]));
         typeof(MainWindow).GetMethod("UpdateClock", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(w, null);
         C("durée prévue atteinte : fin en cours, résultat annoncé comme inconnu, plus de barre d'avancement", w.RunTime.Text.Contains("durée prévue atteinte") && w.RunTime.Text.Contains("pas encore connu") && !w.RunProgress.IsVisible);
         Click(w.StopButton);

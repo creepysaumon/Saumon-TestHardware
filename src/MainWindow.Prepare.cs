@@ -32,6 +32,9 @@ public partial class MainWindow
     StackPanel? _boardDisk;
     ComboBox? _gpuWhich;
 
+    /// Durées annoncées, réglées sur les tests déjà faits sur ce PC. Figées pendant une campagne.
+    Timing _timing = Timing.Default;
+
     Depth SelectedDepth => Quick.IsChecked == true ? Depth.Quick : Deep.IsChecked == true ? Depth.Deep : Depth.Standard;
     List<TestDef> PlanAt(Depth d) => TestDef.Plan(_sys!, d, _cpuSeconds, _gpuSeconds, _gpuCard, _diskLevels, _diskSeconds, _boardSeconds, BoardSsd)
         .Select(t => _diskFolders.TryGetValue(t.BoardDisk ?? t.Key, out var f) ? t with { Folder = f } : t).ToList();
@@ -49,8 +52,8 @@ public partial class MainWindow
         foreach (var (radio, depth) in new[] { (Quick, Depth.Quick), (Standard, Depth.Standard), (Deep, Depth.Deep) })
         {
             var (intent, limit) = PlanText.Profile(depth);
-            double s = _sys == null ? 0 : Chosen(PlanAt(depth)).Sum(t => t.Seconds);
-            string time = s > 0 ? $"Environ {PlanText.Tie(PlanText.Length(s))}. " : "";
+            double s = _sys == null ? 0 : _timing.Total(Chosen(PlanAt(depth)));
+            string time = s > 0 ? $"Environ {PlanText.Tie(Timing.About(s))}. " : "";
             if (radio.Content is not StackPanel p)
             {
                 radio.Content = p = new StackPanel();
@@ -110,6 +113,7 @@ public partial class MainWindow
     void RefreshPlan()
     {
         _plan = PlanAt(SelectedDepth);
+        if (_launched == null) _timing = new(_results);
         foreach (var (id, row) in _rows)
         {
             var t = _plan.FirstOrDefault(t => t.Id == id);
@@ -117,11 +121,11 @@ public partial class MainWindow
             if (t == null) continue;
             var disk = _sys!.Disks.FirstOrDefault(d => d.Key == id);
             row.Title.Text = disk != null ? "Disque " + disk.Title : t.Title;
-            row.Time.Text = PlanText.Length(t.Seconds);
-            row.Text.Text = t.Description;
+            row.Time.Text = PlanText.Tie(_timing.Row(t));
+            row.Text.Text = PlanText.Tie(string.Join(". ", new[] { t.Description, _timing.Shortened(t) }.Where(x => x != "")));
             // Simple consultation : la liste juste dessous dit déjà « rien d'écrit », et l'explication est en tête des disques.
             row.Text.Visibility = disk is { Testable: true } && PlanText.Passive(t) ? Visibility.Collapsed : Visibility.Visible;
-            AutomationProperties.SetName(row.Box, $"{t.Title}, {PlanText.Length(t.Seconds)}");
+            AutomationProperties.SetName(row.Box, $"{t.Title}, {_timing.Row(t).Replace("<", "moins de")}");
         }
         if (_diskTime != null) _diskTime.Visibility = _plan.Any(WriteApproval.IsSsd) ? Visibility.Visible : Visibility.Collapsed;
         if (_boardDisk != null) _boardDisk.Visibility = _boardSeconds > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -254,7 +258,7 @@ public partial class MainWindow
     /// Récapitulatif au-dessus du bouton : ce que le prochain clic va faire, ou la campagne en cours. Toutes les valeurs viennent de PlanSummary.
     void ShowRecap()
     {
-        var p = _launched is { } c ? PlanSummary.Of(c.Tests, _sys!.Disks, c) : PlanSummary.Of(_prep?.Tests ?? Selected, _sys!.Disks);
+        var p = _launched is { } c ? PlanSummary.Of(c.Tests, _sys!.Disks, c, _timing) : PlanSummary.Of(_prep?.Tests ?? Selected, _sys!.Disks, timing: _timing);
         string state = _launched != null ? Compact ? "" : "En cours. Vous pouvez arrêter à tout moment."
             : _prep != null ? "Test ciblé en préparation. Votre sélection revient avec « Retour »."
             : !_guard.Idle && _guard.Why != "" ? $"{_guard.Why} : le lancement sera possible juste après."

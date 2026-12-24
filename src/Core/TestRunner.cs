@@ -199,6 +199,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
             Started?.Invoke(tests[i], i);
             TestResult r;
+            var whole = Stopwatch.StartNew();
             string? broken = null;
             _stepLost = null;
             try { r = await RunOne(tests[i], stop, results); }
@@ -218,6 +219,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
             r.Run = _run;
+            r.Took = Math.Round(whole.Elapsed.TotalSeconds, 1);
             r.Machine = Context;
             if (_stepLost != null) r.Notes.Add($"Certaines étapes n'ont pas pu être notées pendant l'essai ({_stepLost})");
             results.Add(r);

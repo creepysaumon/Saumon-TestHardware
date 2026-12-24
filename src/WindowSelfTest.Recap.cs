@@ -72,13 +72,13 @@ public static partial class WindowSelfTest
         C($"référence : {p.Time}, {p.Counts}", p is { Tests: 5, Reads: 3, Writes.Count: 0, Time: "46\u00A0min", Counts: "5 tests et 3 consultations", Written: "Aucun fichier de test écrit", Load: "Charge combinée · processeur, mémoire et carte graphique", Extra: "" });
         C("rien de choisi : aucune durée, aucun nombre", Of(_ => false) is { Empty: true, Spoken: "Aucun test sélectionné" });
         C("une consultation : 5 s, jamais « 0 min », au singulier", Of(t => t.Key == sys.Disks[1].Key) is { Time: "5\u00A0s", Counts: "1 consultation", Load: "" });
-        C("plusieurs consultations : 15 s", Of(Disk) is { Time: "15\u00A0s", Counts: "3 consultations" });
+        C("plusieurs consultations : 5 s en tout, pas 5 s chacune", Of(Disk) is { Time: "5\u00A0s", Counts: "3 consultations" });
         C("un seul test : pas de charge combinée annoncée", Of(t => t.Id == "cpu") is { Time: "12\u00A0min", Counts: "1 test", Load: "" });
         C("plus d'une heure : heures et minutes, chaque nombre avec son unité", Of(t => t.Id != "board", cpu: 3600).Time == "1\u00A0h\u00A034\u00A0min" && Of(t => t.Id != "board", Depth.Deep).Time == "4\u00A0h" && PlanText.Length(3900) == "1 h 05 min");
         var one = Of(t => t.Id != "board", write: 1);
         C($"écriture sur un disque : « {one.Written} »", PlanText.Tie("Écriture de test sur KINGSTON SNVS2000G (D:), au plus 8 Gio, après votre accord") == one.Written && one is { Tests: 6, Reads: 2 });
         var two = Of(_ => true, board: 120, write: [0, 1]);
-        C($"deux disques et la carte mère : « {two.Written} », préparation « jusqu'à » à part", two.Written.Contains("2 disques (C:, D:)") && two.Written.Contains("16\u00A0Gio en tout") && two.Writes.Count == 2 && two.Extra.Contains("jusqu'à 3\u00A0min") && two.Load.Contains("carte graphique ; chemins de la carte mère"));
+        C($"deux disques et la carte mère : « {two.Written} », préparation comprise, avec sa limite", two.Written.Contains("2 disques (C:, D:)") && two.Written.Contains("16\u00A0Gio en tout") && two.Writes.Count == 2 && two.Extra.Contains("dont environ 30\u00A0s") && two.Extra.Contains("3\u00A0min au plus") && two.Load.Contains("carte graphique ; chemins de la carte mère"));
         C("parcours carte mère seul : le disque de préparation est annoncé, avec son propre plafond", Of(t => t.Id == "board", board: 120, write: 1) is { Writes: [{ Cap: 2L << 30 }] });
     }
 
@@ -140,7 +140,7 @@ public static partial class WindowSelfTest
         Box(w, "Test-disque-2").IsChecked = true;
         C("une consultation : 5 s, au singulier", T() == "5 s" && w.TotalTime.Visibility == Visibility.Visible && Texts(w.TotalCount) == "1 consultation" && Label(w.StartButton) == "Lancer la lecture" && w.StartButton.IsEnabled);
         Box(w, "Test-disque-1").IsChecked = true;
-        C("deux consultations : 10 s, au pluriel", T() == "10 s" && Texts(w.TotalCount) == "2 consultations");
+        C("deux consultations : 5 s, au pluriel", T() == "5 s" && Texts(w.TotalCount) == "2 consultations");
         Box(w, "Test-cpu").IsChecked = true;
         C("un test ajouté : 12 min, « 1 test et 2 consultations »", T() == "12 min" && Texts(w.TotalCount) == "1 test et 2 consultations" && Label(w.StartButton) == "Lancer les tests");
         Click(w.AllButton); Box(w, "Test-board").IsChecked = false;
