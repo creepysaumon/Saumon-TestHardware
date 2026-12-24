@@ -57,15 +57,22 @@ static class Saved
         catch (Exception x) when (x is JsonException or FormatException or InvalidOperationException or NotSupportedException or ArgumentException) { return (null, true); }
     }
 
-    /// Un résultat de l'historique. Sans nature, sans pièce ou sans date, il ne peut être rattaché à rien.
+    /// Un résultat de l'historique. Sans nature ou sans pièce, il ne peut être rattaché à rien.
     public static (TestResult? Item, bool Lossy) Result(JsonElement e, JsonSerializerOptions opt)
     {
         if (e.ValueKind != JsonValueKind.Object || e.Deserialize<TestResult>(opt) is not { } r) return (null, true);
         Mend(r);
-        if (r.Id == "" || r.Key == "" || r.Start == default) return (null, true);
+        if (r.Id == "" || r.Key == "") return (null, true);
         // Durée ou crédit impossibles : rien n'en est déduit.
         if (r.Seconds is < 0 or > 1e7) r.Seconds = 0;
         if (r.Credit is < 0 or > 1e7) r.Credit = 0;
+        // Sans date, il reste visible avec ses erreurs, mais rien ne dit s'il est postérieur à un incident : aucune durée acquise.
+        if (r.Start == default)
+        {
+            r.Credit = 0;
+            const string undated = "La date de cet essai est absente du fichier : sa durée ne compte pas";
+            if (!r.Notes.Contains(undated)) r.Notes.Add(undated);
+        }
         // État absent ou inconnu : le numéro 0 veut dire « réussi », il ne sert donc jamais de valeur par défaut.
         if (e.TryGetProperty(nameof(TestResult.Status), out _) && Enum.IsDefined(r.Status)) return (r, false);
         (r.Status, r.Credit) = (TestStatus.Skipped, 0);

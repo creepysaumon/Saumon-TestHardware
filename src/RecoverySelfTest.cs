@@ -213,8 +213,9 @@ public static class RecoverySelfTest
         C("collections internes nulles : lues comme vides, écrans et exports sans plantage", hollow is [{ Errors.Count: 0, Notes.Count: 0, Windows.Count: 0 }] && Safe(hollow));
         var nulls = Read($"[{One(",\"Status\":1,\"Errors\":[null,{\"Key\":null,\"Text\":null},{\"Key\":\"cpu\",\"Text\":\"écart\"}]")}]");
         C("erreurs nulles au milieu d'erreurs réelles : les réelles restent", nulls is [{ Errors.Count: 2 }] && nulls[0].Errors[^1].Text == "écart" && Safe(nulls));
-        var undated = Read("""[{"Id":"cpu","Key":"cpu","Status":0,"Credit":600}]""");
-        C("essai sans date : écarté, pas compté comme récent ni comme réussi", undated.Count == 0 && Store.ResultsState == FileState.Partial);
+        var undated = Read("""[{"Id":"cpu","Key":"cpu","Status":0,"Seconds":600,"Credit":600},{"Id":"ram","Key":"ram","Status":1,"Errors":[{"Key":"ram","Text":"écart sans date"}]}]""");
+        C("essais sans date : gardés avec leurs erreurs, mais aucune durée acquise", undated is [{ Credit: 0 }, { Errors.Count: 1 }] && Diagnosis.Earned(undated[0]) == 0 && undated[0].Notes.Any(n => n.Contains("date")) && Safe(undated) && Store.ResultsWarning == "");
+        C("essais sans date : enregistrés puis relus à l'identique, la remarque n'est pas répétée", Store.SaveResults(undated) == null && Store.LoadResults() is [{ Notes.Count: 1 }, { Notes.Count: 1 }] && Store.ResultsState == FileState.Ok);
         C("anciens fichiers légitimes : lus sans avertissement", Read($"[{One(",\"Status\":0")}]") is [{ Status: TestStatus.Ok }] && Store.ResultsState == FileState.Ok && Store.ResultsWarning == "");
         _ = Read("[null,null]");
         C("nombre d'éléments pour la mise à jour : tout est compté, même l'inutilisable ; illisible : -1", Store.CountResults() == 2 && Read("[{").Count == 0 && Store.CountResults() == -1);
