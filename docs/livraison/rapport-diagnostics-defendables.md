@@ -117,3 +117,18 @@ Avant de publier, dans cet ordre, sur un PC stable et sauvegardé :
 |---|---|---|
 | P0, P1, machine d'occasion | 1 664 réussis | Essais réels de la section 6 |
 | P2 | Aucun code | P2.2a (écran), puis P2.2b (clavier, souris, manette) |
+
+## Complément : durées annoncées
+
+Ajouté après ce rapport, à la demande de l'utilisateur (`0dbe0e6`).
+
+| Avant | Maintenant |
+|---|---|
+| Parcours carte mère de 2 min annoncé 2 min, même sans SSD ; deux parcours réels ont duré 78 et 82 s | 1 min 20 s, avec la raison |
+| 5 s par consultation de disque, alors qu'elle est presque immédiate | Moins de 5 s |
+| Préparation du fichier annoncée à part, à sa limite de 3 min | Comprise dans le total, 30 s puis temps observé ; la limite reste écrite |
+| Mise en route et lecture finale ignorées | Comprises, puis ajustées sur les cinq derniers tests réussis |
+
+**Contrôles** : 23 lancements sur 23 au code 0, 1 683 réussis, sur deux fabrications identiques (SHA-256 `0b789a5b…f005d95`). Ils remplacent les chiffres de la section 3.
+
+**Limite** : la mise en route du processeur, de la mémoire, des cartes graphiques et des disques, et les 30 s de préparation, sont des valeurs de départ. Elles deviennent mesurées après un premier test réussi.
