@@ -176,6 +176,11 @@ public sealed class RamSummary
             if (need.Count == 0 || Committed == 0) p.Add("profil annoncé complet sans étape obligatoire");
             else if (need.Any(s => !s.Complete)) p.Add("profil annoncé complet avec une étape obligatoire inachevée");
             else if (Full < Committed) p.Add("profil annoncé complet sans toute la zone prévue");
+            // Le bilan ne décide pas seul de ce qui était prévu : le plan est recalculé d'après la durée demandée.
+            var plan = Workers.RamPlan.Build(Mode, seconds, Seed).Mandatory;
+            if (!need.Select(s => s.Motif).SequenceEqual(plan.SelectMany(m => Enumerable.Repeat(m.Name, m.Slots)))) p.Add("profil annoncé complet sans toutes les étapes de ce profil");
+            if (plan.Any(m => m.Kind == Workers.RamStepKind.Walk) && WalkPositions < 64) p.Add("profil annoncé complet sans toutes les positions de bits");
+            if (plan.Any(m => m.Kind == Workers.RamStepKind.Retain) && Retained <= 0) p.Add("profil annoncé complet sans l'étape de repos");
             if (Elapsed < Planned - Math.Max(2, Planned * 0.03)) p.Add("profil annoncé complet avant son échéance");
         }
         if (Credit > 0 && (!Complete || Faults > 0 || ReferenceFaults > 0 || Technical || Simulated || Mode != "full")) p.Add("durée acquise sans protocole complet");

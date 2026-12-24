@@ -70,6 +70,24 @@ public static class ProofSelfTest
         var ramOnly = D(R("ram", TestStatus.Errors, new TestError("ram", "écart") { Ram = new() })).Incidents.Single();
         C("écart de mémoire : aucun bouton de rejeu promis", !string.Join(" ", IncidentText.Checks(ramOnly)).Contains("bouton"));
 
+        // Propriétés : retirer une preuve de couverture n'améliore jamais rien ; changer les mots ne change aucun verdict.
+        var full = RamSelfTest.Passed(90, now);
+        Action<RamSummary>[] cuts = [s => s.Slots.Clear(), s => s.Slots.RemoveAt(0), s => s.Slots[^1] = s.Slots[^1] with { Done = 0 }, s => s.Distinct = 0, s => s.Full = 0, s => s.Compared = 0, s => s.Readers.Clear(), s => s.Engine = "", s => s.Format = "ram-99", s => s.Memory.Allocated = 0, s => s.Retained = 0, s => s.WalkPositions = 0];
+        double Gained(Action<RamSummary>? cut)
+        {
+            var r = RamSelfTest.Passed(90, now);
+            cut?.Invoke(r.Ram!);
+            var t = new TestDef("ram", "ram", "", "", 5400, [("ram", "")]);
+            (r.Status, r.Credit) = (TestStatus.Ok, null);
+            TestRunner.Conclude(t, r, [TestRunner.Assess("ram", "ram", 0, false, false, true, 0, "", r, seconds: 5400)], false, new(), now.AddSeconds(5400));
+            return r.Credit ?? 0;
+        }
+        double whole = Gained(null);
+        C("propriété : retirer une preuve de couverture ne donne jamais plus de durée", whole > 0 && cuts.All(c => Gained(c) <= whole) && cuts.Where(c => c != cuts[6]).All(c => Gained(c) == 0));
+        TestResult Worded(string words) { var r = R("cpu", TestStatus.Errors, new TestError("cpu", words, 1) { Fault = new() { Core = 1 } }); r.Title = words; r.Notes = [words]; r.LastStep = words; return r; }
+        string Verdicts(string words) { var d = D(Worded(words)); return string.Join("|", d.Components.Select(c => $"{c.Key}={c.Verdict}")) + d.FalseComparisons; }
+        C("propriété : la traduction ou la formulation ne change aucun verdict", new[] { "mismatch", "reproduit 3 fois sur 3", "aucune erreur", "s'est figé", "" }.Select(Verdicts).Distinct().Count() == 1);
+
         // U01 : même degré de preuve partout.
         foreach (var (name, e, want) in ((string, TestError, string)[])[("retrouvé", Cpu("échec reproduit 3 fois sur 3", "réussi 3 fois"), Correlation.Reproduced), ("unique", Cpu("réussi 3 fois", "réussi 3 fois"), Proofs.Once), ("non rejoué", Cpu("", ""), Proofs.Untried)])
         {

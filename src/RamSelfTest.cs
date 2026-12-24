@@ -233,7 +233,7 @@ public static unsafe class RamSelfTest
         foreach (var (name, alter) in ((string, Action<RamSummary>)[])[
             ("tronqué", s => s.Slots = []), ("sans listes", s => s.Slots = null!), ("mauvais mode", s => s.Mode = "load"), ("version future", s => s.Format = "ram-9"), ("autre durée", s => s.Planned = 720),
             ("compteur négatif", s => s.Compared = -1), ("plus vérifié que réservé", s => s.Distinct = s.Memory.Allocated * 2), ("vérifié sans comparaison", s => s.Compared = 0), ("couverture impossible", s => s.Full = s.Distinct + 1),
-            ("étape inachevée mais complet", s => s.Slots[0] = s.Slots[0] with { Done = 1 }), ("terminé avant l'heure", s => s.Elapsed = 20), ("durée gonflée", s => s.Credit = 5400), ("écarts sans détail", s => s.Faults = 3)])
+            ("étape retirée du bilan", s => s.Slots.RemoveAt(0)), ("étape remplacée par une autre", s => s.Slots[0] = s.Slots[2]), ("étape inachevée mais complet", s => s.Slots[0] = s.Slots[0] with { Done = 1 }), ("terminé avant l'heure", s => s.Elapsed = 20), ("durée gonflée", s => s.Credit = 5400), ("écarts sans détail", s => s.Faults = 3)])
             C($"R08 : bilan {name}, zéro durée et anomalie dite", Zero(With(alter)));
         // Écart reçu, puis bilan perdu ou plantage : la preuve reste.
         var crash = new TestResult { Id = "ram", Key = "ram", Start = DateTime.Now, Seconds = 30, Errors = [new("ram", "x", 1) { Ram = stuck.Faults[0] }] };

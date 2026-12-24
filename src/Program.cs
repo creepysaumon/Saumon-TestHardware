@@ -56,7 +56,7 @@ public static class Program
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
               --captures dossier             images de la fenêtre sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|reprise|fenetre|parcours|maj|fenetre-maj|cpu|gpu]
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|ram|charge|preuves|identite|guides|reprise|fenetre|parcours|maj|fenetre-maj|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
@@ -73,6 +73,10 @@ public static class Program
               --worker gpu mode=link seconds=30 standalone
                 la charge graphique du parcours : transferts vérifiés et calcul alternés
             Aucune mesure de tension, d'étage d'alimentation ou de piste.
+
+            Mémoire vive :
+              --worker ram seconds=720 standalone      étapes fixées avant le départ, zone vraiment vérifiée dans le bilan
+              Options : maxgb=8  share=0.8  seed=42  mode=full|load|board  inject
 
             Codes de sortie d'un test : 0 complet sans erreur, 2 erreurs trouvées, 3 non concluant ou refusé.
             """);

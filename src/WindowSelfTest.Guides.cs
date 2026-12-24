@@ -9,6 +9,33 @@ namespace Saumon;
 /// Onglet « Guides » dans la vraie fenêtre : rien ne se lance sans un second clic, les choix sont gardés, le clavier ne se perd pas.
 public static partial class WindowSelfTest
 {
+    /// U01 : le même écart, vu depuis « Maintenant », « Historique », le rapport, le nom lu à voix haute et la vue compacte.
+    static void Graded(Action<string, bool> C, Func<string> data)
+    {
+        string dir = data();
+        var fault = new CpuFault { Core = 1, Located = true, Where = "Cœur 1", Same = "réussi 3 fois", Witness = "réussi 3 fois", Expected = "1", Obtained = "2" };
+        var host = new Host(dir, _ => new() { Raw = new Workers.Msg { T = "error", Component = "cpu", Text = "Cœur 1 : attendu 1, obtenu 2", Core = 1, Fault = fault }.ToJson(), DoneAt = DateTime.UtcNow.AddSeconds(0.5) });
+        var w = Open(host, _ => Answer.Yes);
+        Choose(w, "Processeur");
+        Click(w.StartButton);
+        Until(() => w.StopButton.IsVisible);
+        C("U01 : durée et arrêt visibles pendant le test", w.StopButton.IsVisible && w.StopButton.IsEnabled && w.TotalTime.IsVisible);
+        Until(() => host.Loads.Count > 0 && Idle(w));
+        w.NowTab.IsSelected = true; Pump();
+        string now = Texts(w.Cards), spokenNow = string.Join("|", Ui.Find<System.Windows.Controls.Border>(w.Cards).Select(Name).Where(n => n.StartsWith("Processeur", StringComparison.Ordinal)));
+        w.HistoryTab.IsSelected = true; Pump();
+        string past = Texts(w.PastCards), spokenPast = string.Join("|", Ui.Find<System.Windows.Controls.Border>(w.PastCards).Select(Name).Where(n => n.StartsWith("Processeur", StringComparison.Ordinal)));
+        string report = System.Net.WebUtility.HtmlDecode(w.Compose(true));
+        w.Width = 620; w.Height = 560; Pump(); Pump();
+        w.NowTab.IsSelected = true; Pump();
+        string compact = Texts(w.Cards);
+        bool Said(string t) => t.Contains(Proofs.Once, StringComparison.OrdinalIgnoreCase) && !t.Contains(Correlation.Reproduced, StringComparison.OrdinalIgnoreCase);
+        C("U01 : écart unique, même degré de preuve dans Maintenant, Historique, le rapport et la vue compacte, jamais « reproduit »", new[] { now, past, report, compact }.All(Said) && w.Compact);
+        C("U01 : même verdict lu à voix haute dans les deux onglets", spokenNow != "" && spokenNow.Split('|')[0] == spokenPast.Split('|')[0]);
+        C("U01 : vue compacte, durée et lancement toujours atteignables", w.StartButton.IsVisible && w.TotalTime.IsVisible);
+        Close(w);
+    }
+
     static void Guided(Action<string, bool> C, Func<string> data)
     {
         string dir = data();
