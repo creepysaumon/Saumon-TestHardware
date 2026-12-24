@@ -26,7 +26,7 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
         List<string> inventory = [$"Processeur : {Or(sys.Cpu)}", $"Mémoire vive : {Or(sys.Ram)}", $"Carte mère : {Or(sys.Board)}{(sys.Bios == "" ? "" : $", BIOS {sys.Bios}")}",
             .. here.Gpus.Select(g => $"Carte graphique : {g}"), .. sys.Disks.Select(x => $"Disque : {x.Title}{(x.Size > 0 ? $", {x.Size / 1e9:0} Go" : "")}, {x.BusName}")];
         var last = valid.Select(r => r.Machine).LastOrDefault(m => m != null);
-        List<string> changes = last == null ? ["Aucune campagne précédente à comparer."] : Comparison.Parts(last, here).Changed is { Count: > 0 } c ? c : [$"Aucun changement relevé depuis l'essai du {last.At.ToLocalTime():dd/MM/yyyy}."];
+        List<string> changes = last == null ? ["Aucune campagne précédente à comparer."] : Comparison.Parts(last, here).All is { Count: > 0 } c ? c : [$"Aucun changement relevé depuis l'essai du {last.At.ToLocalTime():dd/MM/yyyy}."];
         List<string> alerts = [.. new[] { top.First }.Where(s => s != ""), .. d.Components.Where(x => x.Verdict >= Verdict.Suspect).Select(x => $"{x.Title} : {x.VerdictText.ToLowerInvariant()}. {x.Evidence.Where(e => e.Effective > 0).OrderByDescending(e => e.Effective).FirstOrDefault()?.Display}")];
 
         var rows = new List<ReceptionRow>();

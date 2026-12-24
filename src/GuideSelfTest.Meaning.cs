@@ -130,6 +130,9 @@ public static partial class GuideSelfTest
                 change(r);
                 var v = Look(sys, key, r);
                 C($"crédit, {name}, bilan {what} : la durée écrite ne crée pas de réussite ({v.Diagnosis}/{v.Live}/{v.Sheet}/{v.Again})", v.Refused);
+                var prior = New(key, 5);
+                prior.Status = TestStatus.Errors; prior.Credit = 0; prior.Errors = [Wrong(key == "power" || key == ssd ? "cpu" : key)];
+                C($"crédit, {name}, bilan {what} : pas d'amélioration dans la comparaison", Proofs.Simulated(r) || !Comparison.Of(new(prior.Start, [prior]), new(r.Start, [r])).Conclusion.Contains("ne s'est pas reproduit"));
             }
         }
         // Une protection sur les données ne se lève pas avec moins.
@@ -146,5 +149,101 @@ public static partial class GuideSelfTest
         C("même cas, avec un écart : écrit sans accuser le disque présent, mais les sauvegardes restent demandées", Diagnosis.Build(none, new(), [On(none, TestStatus.Errors)]).Components.First(c => c.Key == key0).Verdict < Verdict.Suspect && DiskSafety.HistoryBlock([On(none, TestStatus.Errors)], key0, null) != null);
         C("même disque, même démarrage connu : la réussite compte", Look(Loose(known), key0, On(Loose(known))).Counted);
         C("disque au numéro fiable, démarrage inconnu : la réussite compte", Look(sys, ssd, New(ssd)).Counted);
+    }
+
+    /// Nouveaux textes et exports : caractères spéciaux affichés tels quels, aucune série, aucun compte, aucun chemin personnel.
+    static void Texts(Action<string, bool> C)
+    {
+        const string odd = "Proc « é » <b>\"X\" & 'Y'</b>";
+        var sys = With(s => { s.Cpu = odd; s.Ram = "2 × 16 Go <i>&\"Z\"</i> à 6000 MT/s"; s.Board = "Carte <script>alert(1)</script>"; });
+        TestResult[] all = [LoadSelfTest.Recorded(Machine(), Now.AddHours(-5), Late(0)), Done(Machine(), "cpu", 4, TestStatus.PcCrash), Done(sys, "ram", 3, TestStatus.Stopped)];
+        all[1].LastStep = @"étape <u>&</u> dans C:\Users\prenom.nom\Essais";
+        var d = Diagnosis.Build(sys, new(), [.. all]);
+        const string missing = "Historique <s>&\"coupé\"</s> dans C:\\Users\\prenom.nom\\x.json";
+        foreach (var (name, html) in new[] { ("rapport", Report.Html(sys, d, [.. all], missing: missing)), ("fiche", ReceptionSheet.Of(sys, d, all, [], missing: missing).Html()) })
+        {
+            string plain = WebUtility.HtmlDecode(html);
+            C($"{name} : accents, guillemets, & et < écrits comme du texte, jamais comme des balises", !html.Contains("<b>\"X\"") && !html.Contains("<script>alert") && !html.Contains("<u>&") && !html.Contains("<s>&") && plain.Contains(odd) && plain.Contains("<s>&\"coupé\"</s>"));
+            C($"{name} : ni série, ni nom de compte, ni dossier personnel", !plain.Contains("SECRET") && !plain.Contains("prenom.nom"));
+        }
+        var c = Comparison.Of(new(all[0].Start, [all[0], all[1]]), new(all[2].Start, [all[2]]));
+        C("comparaison : aucune série, noms de pièces inchangés", string.Join(" ", [c.Conclusion, .. c.Same, .. c.Changed, .. c.Unknown, .. c.Protocol, .. c.Results]) is var t && !t.Contains("SECRET") && t.Contains(odd));
+    }
+
+    /// Avant et après : la conclusion ne dépasse jamais ce qui est connu et comparable.
+    static void Weighing(Action<string, bool> C)
+    {
+        var sys = Machine();
+        var slow = With(s => s.Ram = "2 × 16 Go Marque X à 4800 MT/s");
+        Comparison Of(TestResult a, TestResult b) => Comparison.Of(new(a.Start, [a]), new(b.Start, [b]));
+        string Say(Comparison c) => string.Join(" ", [c.Conclusion, .. c.Changed, .. c.Unknown, .. c.Protocol, .. c.Same, .. c.Results]);
+        TestResult Ram(SystemInfo on, double hours, bool ok = true, double minutes = 90)
+        {
+            var r = RamSelfTest.Passed(minutes, Now.AddHours(-hours));
+            (r.Machine, r.Profile) = (MachineContext.Of(on, r.Start), "Mémoire · complet");
+            if (!ok) { (r.Status, r.Credit, r.Errors) = (TestStatus.Errors, 0, [Wrong("ram")]); (r.Ram!.Complete, r.Ram.Credit, r.Ram.Faults, r.Ram.FaultBits) = (false, 0, 1, 1); }
+            return r;
+        }
+        bool Blames(Comparison c) => c.Conclusion.Contains("piste") && !c.Conclusion.Contains("pas une piste");
+        TestResult App(TestResult r, string v) { r.Machine!.App = v; return r; }
+
+        var five = Of(Ram(sys, 9, false), Ram(slow, 1));
+        C($"un seul réglage changé, essais comparables : piste à confirmer, aucune réparation déclarée ({five.Conclusion})", Blames(five) && five.Conclusion.Contains("à confirmer") && five.Conclusion.Contains("4800") && five.Conclusion.Contains("pas la preuve d'une réparation"));
+
+        var blind = Ram(sys, 9, false); blind.Machine = null;
+        var one = Of(blind, Ram(slow, 1));
+        C($"pièces d'avant non relevées : dites manquantes, aucune piste ({one.Conclusion})", !Blames(one) && one.Conclusion.Contains("manque") && one.Changed.Count == 0);
+        var half = Ram(sys, 9, false); half.Machine!.Bios = "";
+        var part = Of(half, Ram(sys, 1));
+        C("BIOS relevé d'un seul côté : information manquante, pas un changement", !Blames(part) && part.Changed.Count == 0 && part.Conclusion.Contains("manque"));
+
+        var two = Of(App(Ram(sys, 9, false), "0.2.4"), App(Ram(sys, 1), "0.2.5"));
+        C($"seule l'application a changé : dite, aucune pièce, aucun retour en arrière conseillé ({two.Conclusion})", !Blames(two) && Say(two).Contains("ersion de l'application") && two.Conclusion.Contains("application") && !two.Conclusion.Contains("ancien réglage") && !two.Conclusion.Contains("Revenir"));
+
+        var loose = With(s => s.Disks.Add(s.Disks[0] with { Number = 1, Letters = "D", TestPath = @"D:\", Serial = "" }));
+        var moved = With(s => s.Disks[0] = s.Disks[0] with { Serial = "" });
+        foreach (var (name, a, b) in new[] { ("des deux côtés", loose, loose), ("d'un côté", sys, moved), ("de l'autre", moved, sys) })
+        {
+            var three = Of(Ram(a, 9, false), Ram(b, 1));
+            C($"disque sans numéro fiable {name} : identité incertaine, aucun remplacement déduit", !Blames(three) && three.Changed.Count == 0 && three.Conclusion.Contains("manque"));
+        }
+        var added = With(s => s.Disks.Add(s.Disks[0] with { Number = 1, Letters = "D", Serial = "SECRET-SERIE-2" }));
+        C("disque au numéro fiable ajouté : vrai changement, dit", Of(Ram(sys, 9, false), Ram(added, 1)).Changed is [var plus] && plus.Contains("1 en plus"));
+
+        // Même profil affiché, contenu différent : la conclusion se limite dans les deux sens.
+        foreach (var (name, change) in new (string, Action<TestResult>)[]
+        {
+            ("durée prévue", r => { (r.Planned, r.Seconds, r.Credit) = (480, 480, 480); (r.Ram!.Planned, r.Ram.Elapsed, r.Ram.Credit) = (480, 480, 480); }),
+            ("moteur", r => r.Ram!.Engine = "ancien moteur"), ("mémoire vérifiée", r => { r.Ram!.Committed /= 4; r.Ram.Full /= 4; r.Ram.Distinct /= 4; }), ("bilan inconnu", r => r.Ram = null),
+        })
+        {
+            var (weak, weakBad) = (Ram(slow, 1), Ram(slow, 9, false));
+            change(weak); change(weakBad);
+            var gone = Of(Ram(sys, 9, false), weak);
+            C($"même profil, {name} différent, problème disparu : conclusion limitée et expliquée ({gone.Conclusion})", !Blames(gone) && !gone.Same.Any(s => s.Contains("même profil")) && (gone.Conclusion.Contains("pas comparables") || gone.Conclusion.Contains("pas concluant")));
+            var clean = Ram(sys, 9); change(clean);
+            var came = Of(clean, Ram(slow, 1, false));
+            C($"même profil, {name} différent, problème apparu : conclusion limitée elle aussi", !Blames(came) && (came.Conclusion.Contains("pas comparables") || came.Conclusion.Contains("pas concluant")));
+        }
+
+        var many = With(s => { s.Ram = slow.Ram; s.Bios = "2.0"; });
+        var six = Of(Ram(sys, 9, false), Ram(many, 1));
+        C("deux réglages changés : décrits tous les deux, aucun désigné", six.Changed.Count == 2 && !Blames(six) && six.Conclusion.Contains("impossible de dire lequel"));
+        var crash = Ram(slow, 1); (crash.Status, crash.Credit) = (TestStatus.PcCrash, 0);
+        var other = Of(Ram(sys, 9, false), crash);
+        C($"autre défaut après le changement : décrit à part, pas de cause commune ({other.Conclusion})", !Blames(other) && other.Conclusion.Contains("pas le même") && other.Conclusion.Contains("séparément"));
+        C("même défaut avant et après : dit, sans amélioration", Of(Ram(sys, 9, false), Ram(slow, 1, false)).Conclusion is var still && still.Contains("toujours là") && !still.Contains("disparu"));
+
+        foreach (var (name, change) in new (string, Action<TestResult>)[] { ("interrompu", r => (r.Status, r.Credit) = (TestStatus.Stopped, 0)), ("non concluant", r => (r.Status, r.Credit) = (TestStatus.Skipped, 0)), ("au bilan de version inconnue", r => r.Ram!.Format = "ram-9"), ("incomplet", r => r.Ram!.Complete = false) })
+        {
+            var end = Ram(slow, 1); change(end);
+            var seven = Of(Ram(sys, 9, false), end);
+            C($"dernier essai {name} : aucune amélioration annoncée ({seven.Conclusion})", !Blames(seven) && !seven.Conclusion.Contains("ne s'est pas reproduit") && seven.Conclusion.Contains("pas concluant"));
+            var begin = Ram(sys, 9); change(begin);
+            C($"premier essai {name}, problème ensuite : rien ne dit qu'il est nouveau", Of(begin, Ram(slow, 1, false)).Conclusion is var late && !late.Contains("piste") && late.Contains("pas concluant"));
+        }
+        // La fiche distingue elle aussi un vrai changement d'une information absente.
+        var now = With(s => s.Bios = "");
+        C("fiche : BIOS non relevé aujourd'hui, information manquante, pas un changement", ReceptionSheet.Of(now, Diagnosis.Build(now, new(), []), [Ram(sys, 3)], []).Changes is var ch && !ch.Any(x => x.Contains('→')) && ch.Any(x => x.Contains("BIOS") && x.Contains("non relevé")));
     }
 }

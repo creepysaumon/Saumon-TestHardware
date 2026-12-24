@@ -171,7 +171,7 @@ public partial class MainWindow
                 if (seen.Count == 0) p.Children.Add(Ui.Note("• Aucun incident relevé." + (_diag.Coverage == "" ? "" : " " + _diag.Coverage)));
             }
             if (x.Id == Isolation.Inventory)
-                foreach (var c in _results.Select(r => r.Machine).LastOrDefault(m => m != null) is { } last ? Comparison.Parts(last, MachineContext.Of(_sys!)).Changed.DefaultIfEmpty("Aucun changement relevé depuis le dernier essai") : ["Aucun relevé précédent à comparer"])
+                foreach (var c in _results.Select(r => r.Machine).LastOrDefault(m => m != null) is { } last ? Comparison.Parts(last, MachineContext.Of(_sys!)).All.DefaultIfEmpty("Aucun changement relevé depuis le dernier essai") : ["Aucun relevé précédent à comparer"])
                     p.Children.Add(Ui.Note("• " + c));
         }
         if (plan.Conclusion != "") { p.Children.Add(Ui.Section("Ce qu'on peut en dire")); p.Children.Add(Ui.Text(plan.Conclusion, 0)); }
@@ -204,7 +204,9 @@ public partial class MainWindow
         p.Children.Add(Ui.Text(c.Conclusion, 0));
         void List(string title, IReadOnlyList<string> l, string none) { p.Children.Add(Ui.Section(title)); foreach (var x in l.DefaultIfEmpty(none)) p.Children.Add(Ui.Text("• " + x, 4)); }
         List("Résultats", c.Results, "Aucun");
-        List("Ce qui a changé", c.Changed, "Aucun changement relevé");
+        List("Ce qui a changé dans le PC", c.Changed, "Aucun changement relevé");
+        if (c.Unknown.Count > 0) List("Ce qu'on ne sait pas", c.Unknown, "");
+        if (c.Protocol.Count > 0) List("Différences entre les essais", c.Protocol, "");
         List("Ce qui est resté pareil", c.Same, "Rien de certain");
     }
 
