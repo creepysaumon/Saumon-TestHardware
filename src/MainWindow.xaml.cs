@@ -125,14 +125,15 @@ public partial class MainWindow : Window
 
     // ---- Messages
 
-    sealed record Notice(string Topic, bool Alert, string Text);
+    /// Again : ce que « Réessayer » relance ; null, pas de bouton.
+    sealed record Notice(string Topic, bool Alert, string Text, Action? Again = null);
     readonly List<Notice> _notices = [];
 
     /// Un message par sujet : le suivant du même sujet le remplace, jamais celui d'un autre. Les alertes restent en tête et ne prennent pas le focus.
-    void Say(string text, string topic = "action", bool alert = false)
+    void Say(string text, string topic = "action", bool alert = false, Action? again = null)
     {
         _notices.RemoveAll(n => n.Topic == topic);
-        var fresh = new Notice(topic, alert, text);
+        var fresh = new Notice(topic, alert, text, again);
         _notices.Add(fresh);
         ShowNotices(fresh);
     }
@@ -154,6 +155,14 @@ public partial class MainWindow : Window
             var dock = new DockPanel();
             DockPanel.SetDock(close, Dock.Right);
             dock.Children.Add(close);
+            if (n.Again is { } again)
+            {
+                var retry = Ui.Button("Réessayer", $"Réessayer : {n.Text}", "NoticeRetry-" + n.Topic, () => { if (_guard.Idle) again(); else Say($"Cette action attendra : {_guard.Why.ToLowerInvariant()}."); });
+                retry.Margin = new Thickness(12, 0, 0, 0);
+                retry.VerticalAlignment = VerticalAlignment.Top;
+                DockPanel.SetDock(retry, Dock.Right);
+                dock.Children.Add(retry);
+            }
             dock.Children.Add(text);
             var box = new Border { Child = dock, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(14, 8, 8, 8), Margin = new Thickness(0, 0, 0, 6) };
             box.SetResourceReference(Border.BackgroundProperty, n.Alert ? "AlertBg" : "Panel");
@@ -220,8 +229,14 @@ public partial class MainWindow : Window
         _ => $"L'application s'est fermée juste après le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}. Son résultat a été retrouvé : {Report.StatusInline(r)}.",
     }) + (r.Status is TestStatus.AppCrash or TestStatus.PcCrash ? string.Concat(r.Notes.Select(n => " " + n)) : "");
 
-    /// Enregistrement demandé par un bouton : un échec est dit, jamais passé sous silence.
-    void Saved(string? why) { if (why != null) Say($"Cette modification n'a pas pu être enregistrée ({why.TrimEnd('.')}). Elle sera perdue à la fermeture de l'application.", "enregistrement", true); else Hush("enregistrement"); }
+    /// Modification demandée par un bouton. L'état voulu est d'abord écrit ; la fenêtre, les exports et les protections ne le prennent qu'ensuite (vrai).
+    /// Refusé : le dernier état enregistré reste partout, c'est dit, et « Réessayer » refait cette action, elle seule. Une autre sauvegarde ne la valide jamais après coup.
+    bool Kept(string? why, string about, string what, Action again)
+    {
+        if (why == null) { Hush("enregistrement-" + about); return true; }
+        Say($"{what} n'a pas pu être enregistrée ({why.TrimEnd('.')}). Rien n'a changé : l'application garde le dernier état enregistré.", "enregistrement-" + about, true, again);
+        return false;
+    }
 
     async Task Diagnose()
     {

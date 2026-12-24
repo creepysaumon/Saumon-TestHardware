@@ -64,7 +64,7 @@ public static class SelfTest
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("campagnes", () => DiskSelfTest.RunCampaigns(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("processus", () => ProcessSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))),
             ("ram", () => RamSelfTest.Run(Check)), ("charge", () => LoadSelfTest.Run(Check)), ("preuves", () => ProofSelfTest.Run(Check)), ("identite", () => IdentitySelfTest.Run(Check)), ("durees", () => TimingSelfTest.Run(Check)), ("guides", () => GuideSelfTest.Run(Check)),
-            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
+            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)), ("sauvegardes", () => WindowSelfTest.RunSaves(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
             ("maj", () => UpdateSelfTest.Run(Check)), ("fenetre-maj", () => WindowSelfTest.RunUpdates(Check)),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];

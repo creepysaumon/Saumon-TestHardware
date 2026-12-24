@@ -181,7 +181,7 @@ public static class RecoverySelfTest
         var board = Open();
         C("parcours carte mère coupé : phases finies et dernière phase gardées, preuve du SSD conservée, rien de relancé", board.Results is [{ Errors.Count: 1 }, { Status: TestStatus.AppCrash, LastStep: "Carte graphique", Credit: 0, Board: null }] && board.Results[1].Notes[0].Contains("Processeur et mémoire (terminée)") && board.Results[1].Notes[0].Contains("aucune écriture"));
         C("un arrêt de l'application n'accuse aucun composant", Diagnosis.Build(new SystemInfo(), new(), [board.Results[1]], null, DateTime.Now).Components.All(c => c.Verdict is Verdict.Untested or Verdict.Watch));
-        Store.ClearTraces();
+        _ = Store.ClearRunning() ?? Store.ClearChronicle();
         C("« Tout effacer » retire aussi la trace et la chronologie", !File.Exists(Running) && !File.Exists(Path.Combine(_dir, "chronologie.jsonl")));
     }
 

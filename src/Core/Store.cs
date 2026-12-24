@@ -223,12 +223,21 @@ public static class Store
         catch (Exception e) when (Expected(e)) { return e.Message; }
     }
 
-    /// « Tout effacer » : traces et chronologie comprises.
-    public static string? ClearTraces()
+    static string ChronicleFile => Path.Combine(Dir, "chronologie.jsonl");
+    public static string? ClearChronicle()
     {
-        string? why = ClearRunning();
-        try { File.Delete(Path.Combine(Dir, "chronologie.jsonl")); } catch (Exception e) when (Expected(e)) { why ??= e.Message; }
-        return why;
+        try { Fault?.Invoke("supprimer", ChronicleFile); File.Delete(ChronicleFile); return null; }
+        catch (Exception e) when (Expected(e)) { return e.Message; }
+    }
+    /// Il reste une trace ou une chronologie, même sans aucun résultat affiché.
+    public static bool HasTraces => TracePending || File.Exists(ChronicleFile);
+
+    /// Retire la trace de cet essai, et d'aucun autre : un résultat supprimé ne doit pas revenir à la réouverture.
+    public static string? ForgetRunning(TestResult r)
+    {
+        try { return File.Exists(RunningFile) && JsonSerializer.Deserialize<RunningTest>(File.ReadAllText(RunningFile), Opt) is { } t && Same(t, r) ? ClearRunning() : null; }
+        catch (JsonException) { return null; } // illisible : la prochaine ouverture la met de côté sans rien ajouter
+        catch (Exception e) when (Expected(e)) { return e.Message; }
     }
 
     /// Même essai : même repère, ou, pour les fichiers d'une version précédente, même test lancé au même instant. Deux essais du même composant restent distincts.

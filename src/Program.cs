@@ -56,7 +56,7 @@ public static class Program
               --report fichier.html          rapport sans ouvrir l'interface
               --demo dossier                 rapports de démonstration sur données fictives
               --captures dossier             images de la fenêtre sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|ram|charge|preuves|identite|durees|guides|reprise|fenetre|parcours|maj|fenetre-maj|cpu|gpu]
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|ram|charge|preuves|identite|durees|guides|reprise|fenetre|sauvegardes|parcours|maj|fenetre-maj|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 
