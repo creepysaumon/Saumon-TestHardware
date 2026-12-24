@@ -157,9 +157,8 @@ public partial class MainWindow
         action, () =>
         {
             if (!_confirm(new("Supprimer un test", $"Supprimer définitivement le résultat « {r.Name} » du {r.Start:dd/MM/yyyy à HH:mm} ?", ["Ses preuves détaillées seront perdues.", "Le journal de Windows n'est pas modifié."], "Supprimer ce test"))) return false;
-            _results.Remove(r);
-            Saved(Store.SaveResults(_results));
-            return true;
+            _ = Remove(r);
+            return false;
         }, () => Details(CpuDetail(r), RamDetail(r), GpuDetail(r), DiskDetail(r)));
 
     // ---- Historique
@@ -180,8 +179,8 @@ public partial class MainWindow
             + (tests == 0 ? ", aucun test effectué pour l'instant" : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}") + ". Ce bilan ne change rien à l'onglet « Maintenant ».";
         if (_diag.Incidents.Count > 0) PastSub.Text += $" {Report.Counts(_diag)}.";
         ReportNote.Text = $"Une page web enregistrée sur ce PC, jamais envoyée. {s.Scope}";
-        ClearPanel.Visibility = tests + _repairs.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ClearNote.Text = $"Efface {Diagnosis.Plural(tests, "résultat de test", "résultats de test")} et {Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées")}, sans retour possible. Le journal de Windows{(_period.Latest != null ? " et la réinitialisation en cours restent" : " reste")} en place. Pour repartir de zéro sans rien perdre, utilisez plutôt « Réinitialiser toutes les alertes matérielles ».";
+        ClearPanel.Visibility = tests + _repairs.Count > 0 || Store.HasTraces ? Visibility.Visible : Visibility.Collapsed;
+        ClearNote.Text = tests + _repairs.Count == 0 ? "Efface ce qui reste des essais supprimés : la trace du dernier essai et la chronologie technique." : $"Efface {Diagnosis.Plural(tests, "résultat de test", "résultats de test")} et {Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées")}, sans retour possible. Le journal de Windows{(_period.Latest != null ? " et la réinitialisation en cours restent" : " reste")} en place. Pour repartir de zéro sans rien perdre, utilisez plutôt « Réinitialiser toutes les alertes matérielles ».";
 
         PastCards.Children.Clear();
         if (_diag.Cascades.Any()) PastCards.Children.Add(Ui.Section("Incidents enregistrés"));
@@ -198,7 +197,7 @@ public partial class MainWindow
         var latest = _period.Latest;
         var rows = _results.Select(r => (When: r.Start, Row: (Func<Border>)(() => TestRow(r, Old(r.Start) ? " · archivé (avant la réinitialisation)" : "", "Supprimer…"))))
             .Concat(_repairs.Select(p => (When: p.Value, Row: (Func<Border>)(() => HistoryRow(_diag!.Components.FirstOrDefault(c => c.Key == p.Key)?.Title ?? (p.Key == "software" ? "Pilotes et logiciels" : "Composant retiré"), p.Value,
-                "Réparé ou remplacé", "Accent", ["Les signes et les tests antérieurs sont ignorés pour ce composant. « Annuler » les fait compter de nouveau."], "Annuler cette réparation", () => { _repairs.Remove(p.Key); Saved(Store.SaveRepairs(_repairs)); return true; })))))
+                "Réparé ou remplacé", "Accent", ["Les signes et les tests antérieurs sont ignorés pour ce composant. « Annuler » les fait compter de nouveau."], "Annuler cette réparation", () => { _ = SetRepair(p.Key, null); return false; })))))
             .Concat(_period.File.Resets.Select(x => (When: x.At.ToLocalTime(), Row: (Func<Border>)(() => HistoryRow("Réinitialisation des alertes matérielles", x.At.ToLocalTime(),
                 x.Undone is { } u ? $"Annulée le {u.ToLocalTime():dd/MM/yyyy à HH:mm}" : x == latest ? (_period.State == PeriodState.Future ? "Ignorée : datée après l'heure actuelle" : "Période active") : "Remplacée par une réinitialisation plus récente",
                 x.Undone == null && x == latest ? "Accent" : "Muted",
@@ -323,8 +322,28 @@ public partial class MainWindow
         if (!_guard.Idle || !_confirm(new("Déclarer une réparation", soft ? "Avez-vous réglé ce problème, par exemple en mettant à jour ou en retirant le programme en cause ?" : $"Avez-vous réparé, réglé ou remplacé ce composant ?\n\n{c.Title}",
             [$"Date retenue : maintenant, le {DateTime.Now:dd/MM/yyyy à HH:mm}. Les signes et les tests antérieurs ne compteront plus, pour ce composant seulement.", "Un problème encore signalé par le composant restera affiché.",
              "Rien n'est supprimé. Pour revenir en arrière : « Annuler cette réparation », dans « Tests, réparations et réinitialisations »."], "Déclarer la réparation"))) return;
-        _repairs[c.Key] = DateTime.Now;
-        Saved(Store.SaveRepairs(_repairs));
+        await SetRepair(c.Key, DateTime.Now);
+    }
+
+    /// Déclare (at) ou annule (null) une réparation. Elle ne lève un écart, donc une question sur les sauvegardes, qu'une fois sur le disque.
+    async Task SetRepair(string key, DateTime? at)
+    {
+        var next = new Dictionary<string, DateTime>(_repairs);
+        if (at is { } t) next[key] = t; else next.Remove(key);
+        string title = _diag?.Components.FirstOrDefault(c => c.Key == key)?.Title is { } n ? $" ({n})" : "";
+        if (!Kept(Store.SaveRepairs(next), "reparation-" + Short(key), (at != null ? "La réparation déclarée" : "L'annulation de la réparation") + title, () => _ = SetRepair(key, at))) return;
+        _repairs = next;
+        await Diagnose();
+    }
+
+    async Task Remove(TestResult r)
+    {
+        var next = _results.Where(x => x != r).ToList();
+        string about = $"test-{r.Start:yyyyMMddHHmmss}-{Short(r.Key)}", what = $"La suppression du test « {r.Name} » du {r.Start:dd/MM à HH:mm}";
+        if (!Kept(Store.SaveResults(next), about, what, () => _ = Remove(r))) return;
+        _results = next;
+        // Une trace de cet essai, restée en attente, le ferait réapparaître à la prochaine ouverture.
+        if (Store.ForgetRunning(r) is { } why) Say($"{what} est faite, mais sa trace n'a pas pu être retirée ({why.TrimEnd('.')}) : il peut réapparaître à la prochaine ouverture.", "enregistrement-" + about, true, () => _ = Remove(r));
         await Diagnose();
     }
 
@@ -342,11 +361,22 @@ public partial class MainWindow
         if (!_confirm(new("Supprimer les tests et réparations", "Supprimer définitivement tous les tests et les réparations déclarées ?", details, "Supprimer définitivement",
             "Pour repartir de zéro sans rien supprimer, utilisez plutôt « Réinitialiser toutes les alertes matérielles ».")))
             return;
-        _results.Clear();
-        _repairs.Clear();
-        _lastRun = "";
-        string? a = Store.SaveResults(_results), b = Store.SaveRepairs(_repairs), c = Store.ClearTraces();
-        Saved(a ?? b ?? c);
+        // Une étape après l'autre : la première refusée arrête tout, et la fenêtre montre ce qui est vraiment sur le disque.
+        // La trace du dernier essai part après l'historique : tant qu'une étape échoue, elle reste récupérable.
+        (string Name, Func<string?> Do, Action Done)[] steps =
+        [
+            (Diagnosis.Plural(_results.Count, "résultat de test", "résultats de test"), Store.EraseResults, () => { _results = []; _lastRun = ""; }),
+            (Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées"), Store.EraseRepairs, () => _repairs = []),
+            ("la trace du dernier essai", Store.ClearRunning, () => { }),
+            ("la chronologie des essais", Store.ClearChronicle, () => { }),
+        ];
+        int n = 0;
+        string? why = null;
+        for (; n < steps.Length && (why = steps[n].Do()) == null; n++) steps[n].Done();
+        if (why == null) Hush([.. _notices.Select(x => x.Topic).Where(t => t.StartsWith("enregistrement-", StringComparison.Ordinal))]);
+        else
+            Say((n == 0 ? $"Rien n'a été supprimé ({why.TrimEnd('.')})." : $"Suppression incomplète ({why.TrimEnd('.')}). Supprimé : {string.Join(", ", steps.Take(n).Select(s => s.Name))}. Toujours là : {string.Join(", ", steps.Skip(n).Select(s => s.Name))}.")
+                + (n is 1 or 2 && Store.TracePending ? " À la prochaine ouverture, ce dernier essai pourra réapparaître dans l'historique." : ""), "enregistrement-tout", true, () => Clear_Click(this, new()));
         await Diagnose();
     }
 
@@ -356,7 +386,7 @@ public partial class MainWindow
     void FullReport_Click(object sender, RoutedEventArgs e) { if (_diag != null) SaveReport(true); }
 
     /// Mêmes données et mêmes règles que l'onglet affiché.
-    internal string Compose(bool full) => full ? Report.Html(_sys!, _diag!, _results) : Report.Html(_sys!, _now!, _session.Of(_results));
+    internal string Compose(bool full) => full ? Report.Html(_sys!, _diag!, _results, missing: _missing) : Report.Html(_sys!, _now!, _session.Of(_results));
 
     void SaveReport(bool full)
     {

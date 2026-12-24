@@ -75,12 +75,20 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(() => Ui.Find<Control>(GuidesPanel).FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id)?.Focus(), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    void Note(NoteEntry n, string focus) { Notes.Add(n); Saved(Store.SaveNotes(Notes)); Refocus(focus); }
-    void Forget(NoteEntry n, string focus) { Notes.Remove(n); Saved(Store.SaveNotes(Notes)); Refocus(focus); }
+    void Note(NoteEntry n, string focus) => KeepNotes(() => [.. Notes, n], $"La note « {n.Subject} »", focus);
+    void Forget(NoteEntry n, string focus) => KeepNotes(() => [.. Notes.Where(x => x.Id != n.Id)], $"La suppression de la note « {n.Subject} »", focus);
+
+    /// Les fiches et les guides ne lisent que des notes enregistrées ; next part de l'état du moment, aussi quand on réessaie plus tard.
+    void KeepNotes(Func<List<NoteEntry>> next, string what, string focus)
+    {
+        var notes = next();
+        if (Kept(Store.SaveNotes(notes), "carnet-" + focus, what, () => KeepNotes(next, what, focus))) _notes = notes;
+        Refocus(focus);
+    }
 
     // ---- Machine d'occasion
 
-    internal ReceptionSheet Sheet() => ReceptionSheet.Of(_sys!, _diag!, _results, Notes);
+    internal ReceptionSheet Sheet() => ReceptionSheet.Of(_sys!, _diag!, _results, Notes, missing: _missing);
 
     void ReceptionGuide(StackPanel p)
     {
@@ -107,11 +115,8 @@ public partial class MainWindow
             p.Children.Add(Ui.Text(name, 10, bold: true));
             p.Children.Add(Ui.Note(how));
             p.Children.Add(Pick(name, id, states, Math.Max(0, Array.IndexOf(values, HumanChecks.Last(Notes, name)?.Outcome ?? "")), k =>
-            {
-                Notes.RemoveAll(n => n.Kind == NoteEntry.Check && n.Subject == name);
-                if (k > 0) Notes.Add(new() { Kind = NoteEntry.Check, Subject = name, Outcome = values[k] });
-                Saved(Store.SaveNotes(Notes));
-            }));
+                KeepNotes(() => [.. Notes.Where(n => n.Kind != NoteEntry.Check || n.Subject != name), .. k > 0 ? new NoteEntry[] { new() { Kind = NoteEntry.Check, Subject = name, Outcome = values[k] } } : []],
+                    $"La vérification « {name} »", id)));
         }
         p.Children.Add(Ui.Section("4. Garder la fiche"));
         p.Children.Add(Ui.Note("Une page web enregistrée sur ce PC, jamais envoyée, sans numéro de série ni nom de compte. Ce n'est ni une note ni une garantie."));
@@ -166,7 +171,7 @@ public partial class MainWindow
                 if (seen.Count == 0) p.Children.Add(Ui.Note("• Aucun incident relevé." + (_diag.Coverage == "" ? "" : " " + _diag.Coverage)));
             }
             if (x.Id == Isolation.Inventory)
-                foreach (var c in _results.Select(r => r.Machine).LastOrDefault(m => m != null) is { } last ? Comparison.Parts(last, MachineContext.Of(_sys!)).Changed.DefaultIfEmpty("Aucun changement relevé depuis le dernier essai") : ["Aucun relevé précédent à comparer"])
+                foreach (var c in _results.Select(r => r.Machine).LastOrDefault(m => m != null) is { } last ? Comparison.Parts(last, MachineContext.Of(_sys!)).All.DefaultIfEmpty("Aucun changement relevé depuis le dernier essai") : ["Aucun relevé précédent à comparer"])
                     p.Children.Add(Ui.Note("• " + c));
         }
         if (plan.Conclusion != "") { p.Children.Add(Ui.Section("Ce qu'on peut en dire")); p.Children.Add(Ui.Text(plan.Conclusion, 0)); }
@@ -199,7 +204,9 @@ public partial class MainWindow
         p.Children.Add(Ui.Text(c.Conclusion, 0));
         void List(string title, IReadOnlyList<string> l, string none) { p.Children.Add(Ui.Section(title)); foreach (var x in l.DefaultIfEmpty(none)) p.Children.Add(Ui.Text("• " + x, 4)); }
         List("Résultats", c.Results, "Aucun");
-        List("Ce qui a changé", c.Changed, "Aucun changement relevé");
+        List("Ce qui a changé dans le PC", c.Changed, "Aucun changement relevé");
+        if (c.Unknown.Count > 0) List("Ce qu'on ne sait pas", c.Unknown, "");
+        if (c.Protocol.Count > 0) List("Différences entre les essais", c.Protocol, "");
         List("Ce qui est resté pareil", c.Same, "Rien de certain");
     }
 

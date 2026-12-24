@@ -30,7 +30,7 @@ public static class Report
     public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {IncidentText.Verified(d.FalseComparisons, d.FalseData)} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
 
     /// demo : rapport de démonstration, sur données fictives, marqué comme tel en tête de page.
-    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null)
+    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null, string missing = "")
     {
         var b = new StringBuilder();
         static string E(string s) => WebUtility.HtmlEncode(s);
@@ -44,6 +44,7 @@ public static class Report
             </style></head><body>
             """);
         if (demo != null) b.Append($"<p class=i><b>Démonstration</b> · {E(demo)} Données fictives : aucun matériel réel n'est décrit.</p>");
+        if (missing != "") b.Append($"<p class=f><b>Rapport incomplet.</b> {E(missing)}</p>");
         // Même tête de résultat que la fenêtre : fait, première précaution, limites. Puis le bilan et le détail.
         var top = Summary.Of(d, sys, results);
         b.Append($"<h1>{E(top.Fact)}</h1>");

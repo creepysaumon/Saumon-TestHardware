@@ -95,7 +95,7 @@ public static class WriteApproval
             var answer = ask(new(AskKind.Write, "Écritures de test sur un disque", what + "\n\nAutoriser ces écritures de test ?", d.Key, cap));
             if (answer == Answer.Cancel) return null;
             bool backup = false;
-            if (answer == Answer.Yes && DiskSafety.HistoryBlock(history, d.Key, since(d.Key)) is { } bad)
+            if (answer == Answer.Yes && DiskSafety.BackupFirst(history, d.Key, since(d.Key), host.HistoryLost) is { } bad)
             {
                 var safe = ask(BackupQuestion(bad, d.Key));
                 if (safe == Answer.Cancel) return null;
@@ -127,7 +127,7 @@ public static class WriteApproval
         if (ask(new(AskKind.Replay, "Refaire ce motif", $"Refaire ce motif ?\n\n{DiskText.Fault(fault)}\n\n{DiskSafety.Announce(d, cap, "30 s environ", reserve, folder)} "
             + "L'écart d'origine reste dans l'historique et ce rejeu ne donne aucune durée acquise.\n\nAutoriser ces écritures de test ?", d.Key, cap)) != Answer.Yes) return (null, null);
         bool backup = false;
-        if (DiskSafety.HistoryBlock(history, d.Key, since) is { } bad && !(backup = ask(BackupQuestion(bad, d.Key)) == Answer.Yes)) return (null, null);
+        if (DiskSafety.BackupFirst(history, d.Key, since, host.HistoryLost) is { } bad && !(backup = ask(BackupQuestion(bad, d.Key)) == Answer.Yes)) return (null, null);
         return (new WriteConsent(Guid.NewGuid().ToString("N"), d.Key, DiskSafety.Tag(volume!), tag!, d.TestPath, folder, true, false, cap, backup, DateTime.Now), null);
     }
 

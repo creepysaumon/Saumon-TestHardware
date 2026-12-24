@@ -143,7 +143,7 @@ public static class IncidentSelfTest
         // Référence du processeur indécidable pendant un test graphique : non concluant, aucun crédit, processeur et mémoire en pistes.
         var sys2 = new SystemInfo { Disks = disks, GpuCards = [new() { Id = "aaaaa1", Name = "Carte A", Available = true }] };
         string k1 = sys2.GpuCards[0].Key;
-        GpuSummary Sum(string end, long disagree = 0, bool complete = false, double credit = 0) => new() { Target = sys2.GpuCards[0], End = end, CpuDisagreements = disagree, Complete = complete, Credit = credit };
+        GpuSummary Sum(string end, long disagree = 0, bool complete = false, double credit = 0) => new() { Target = sys2.GpuCards[0], Mode = "full", End = end, CpuDisagreements = disagree, Complete = complete, Credit = credit };
         var bad = new TestResult { Id = k1, Key = k1, Title = "Carte A", Status = TestStatus.Skipped, Start = t1, Seconds = 300, Credit = 0, Gpus = [Sum(GpuSummary.BadReference)] };
         var br = D([], [bad], null, sys2);
         Check("référence du processeur indécidable : carte sans crédit ni faute, processeur et mémoire en pistes", V(br, k1) == Verdict.Untested && V(br, "cpu") == Verdict.Suspect && V(br, "ram") == Verdict.Watch

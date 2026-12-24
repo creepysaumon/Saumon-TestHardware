@@ -53,6 +53,12 @@ public partial class MainWindow
     async Task RunTests(List<TestDef> tests)
     {
         if (tests.Count == 0 || !_guard.Idle) return;
+        // Les questions qui suivent dépendent des essais passés : un historique que Windows refusait de lire est relu d'abord.
+        if (Store.ResultsState == FileState.Denied || Store.RepairsState == FileState.Denied)
+        {
+            Reread();
+            if (Store.ResultsState == FileState.Denied) { Say("Aucun test lancé : Windows refuse toujours la lecture de l'historique des tests, les résultats ne pourraient pas y être ajoutés. Fermez le programme qui l'utilise, puis réessayez."); return; }
+        }
         // Cible, durée, octets maximum et espace laissé, rappelés et acceptés support par support, préparation du parcours carte mère comprise.
         var last = Answer.Yes;
         if (WriteApproval.Decide(tests, _sys!.Disks, _results, SinceFor, _host, a => last = _ask(a)) is not { } plan)

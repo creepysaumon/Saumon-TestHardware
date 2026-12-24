@@ -9,7 +9,7 @@ using Period = Saumon.Core.Period;
 namespace Saumon;
 
 /// Recette des guides : prochain essai proposé, comparaison de deux campagnes, barrettes, fiche de réception, disque à plateaux et relectures par phase.
-public static class GuideSelfTest
+public static partial class GuideSelfTest
 {
     static readonly DateTime Now = DateTime.Now;
 
@@ -44,6 +44,10 @@ public static class GuideSelfTest
         ReceptionLoad(C);
         ReceptionPassive(C);
         ReceptionHistory(C);
+        Together(C);
+        Credited(C);
+        Weighing(C);
+        Texts(C);
         Chronology(C);
         Storage(C);
     }
@@ -92,14 +96,15 @@ public static class GuideSelfTest
         var many = Machine(); many.Ram = fast.Ram; many.Bios = "2.0"; many.GpuCards![0].Driver = "200";
         Comparison Of(TestResult a, TestResult b) => Comparison.Of(new(a.Start, [a]), new(b.Start, [b]));
         var bad = Done(sys, "ram", 9, TestStatus.Errors, Wrong("ram"));
-        C("comparaison : un seul changement, piste sérieuse sans réparation déclarée", Of(bad, Done(fast, "ram", 1)) is var one && one.Changed.Count == 1 && one.Conclusion.Contains("Un seul changement") && one.Conclusion.Contains("pas la preuve d'une réparation"));
+        // Révisé : « piste sérieuse » promettait trop. Un changement isolé, entre deux essais comparables, reste une piste à confirmer.
+        C("comparaison : un seul changement, piste à confirmer sans réparation déclarée", Of(bad, Done(fast, "ram", 1)) is var one && one.Changed.Count == 1 && one.Conclusion.Contains("Un seul changement") && one.Conclusion.Contains("piste à confirmer") && one.Conclusion.Contains("pas la preuve d'une réparation"));
         C("comparaison : plusieurs changements à la fois, aucun n'est désigné", Of(bad, Done(many, "ram", 1)) is var x && x.Changed.Count == 3 && x.Conclusion.Contains("impossible de dire lequel"));
         C("comparaison : rien n'a changé, le hasard reste possible", Of(bad, Done(sys, "ram", 1)).Conclusion.Contains("hasard"));
         var brief = Done(fast, "ram", 1); brief.Seconds = 60;
         C("comparaison : essai d'après plus court, dit", Of(bad, brief).Conclusion.Contains("plus court"));
         C("comparaison : aucun test commun, rien de conclu", Of(bad, Done(sys, "cpu", 1)).Conclusion.StartsWith("Rien de comparable"));
         var old = Done(sys, "ram", 9); old.Machine = null;
-        C("comparaison : ancienne campagne, pièces dites inconnues", Of(old, Done(sys, "ram", 1)).Changed.Any(s => s.Contains("inconnues")));
+        C("comparaison : ancienne campagne, pièces dites inconnues", Of(old, Done(sys, "ram", 1)) is { Changed.Count: 0 } blind && blind.Unknown.Any(s => s.Contains("inconnues"))); // révisé : une information absente n'est pas un changement
         C("comparaison : aucune série dans les textes", string.Join(" ", Of(bad, Done(many, "ram", 1)) is var t ? [.. t.Same, .. t.Changed, .. t.Results] : Array.Empty<string>()) is var all && !all.Contains("SECRET"));
         C("campagnes : regroupées, consultations et simulations écartées", Comparison.Campaigns([bad, Done(sys, "ram", 1), Done(sys, "ram", 2, TestStatus.Inventory)]).Count == 2);
     }

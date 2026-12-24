@@ -173,7 +173,7 @@ public sealed class Diagnosis
                     // Pièce changée ou identité incertaine : l'écart reste écrit, sans accuser la pièce d'aujourd'hui.
                     if (Identity.Of(r, g.Key, sys) is var fit && (fit == Fit.Other || fit == Fit.Unknown))
                     {
-                        c.Evidence.Add(new(g.Any(Proofs.Verified) ? 1 : 0, $"Test « {r.Name} » du {when} : {Plural(g.Count(), "erreur")}, non attribuée{(g.Count() > 1 ? "s" : "")}. {Identity.Why(g.Key, fit)}. Refaites le test pour savoir ce qu'il en est aujourd'hui", r.Start) { Solidity = "Attribution incertaine" });
+                        c.Evidence.Add(new(g.Any(Proofs.Verified) ? 1 : 0, $"Test « {r.Name} » du {when} : {Plural(g.Count(), "erreur")}, non attribuée{(g.Count() > 1 ? "s" : "")}. {Identity.Reason(r, g.Key, sys)}. Refaites le test pour savoir ce qu'il en est aujourd'hui", r.Start) { Solidity = "Attribution incertaine" });
                         continue;
                     }
                     // Disque figé plus de 3 s : ralentissement, distinct d'une donnée fausse et d'une erreur d'entrée-sortie.
@@ -214,7 +214,9 @@ public sealed class Diagnosis
             if (r.Gpus?.Sum(g => g.CpuDisagreements) is > 0 and var disagree && Counts(cpu, r.Start))
                 cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe possible d'un processeur ou d'une mémoire vive instable, à confirmer par le test du processeur", r.Start));
             // Parcours carte mère : résumé par chemin, hypothèses vérifiables, aucun crédit à un composant.
-            if (r.Board is { Simulated: false } bs && Counts(platform, r.Start))
+            if (r.Board is { Simulated: false } && Counts(platform, r.Start) && Identity.Of(r, "platform", sys) != Fit.Same)
+                platform.Evidence.Add(new(0, $"Parcours du {when} non repris ici. {Identity.Reason(r, "platform", sys)}", r.Start));
+            else if (r.Board is { Simulated: false } bs && Counts(platform, r.Start))
             {
                 platform.Paths.Clear();
                 platform.Paths.AddRange(bs.Paths.Select(p => $"{p.Name} : {p.State}" + (p.Detail != "" ? $" ({p.Detail})" : "")));
@@ -225,6 +227,12 @@ public sealed class Diagnosis
                 if (r.Status != TestStatus.Inventory) platform.Observed = bs.Complete && !bs.Anomaly && bs.Verdict == BoardSummary.Best ? BoardSummary.Best : "";
             }
             if (Get(r.Key) is not { } own || !Counts(own, r.Start)) continue;
+            // Le PC s'est arrêté avec d'autres pièces, ou rien ne dit que c'étaient celles-ci : l'arrêt reste écrit, la pièce d'aujourd'hui n'est pas soupçonnée.
+            if (r.Status == TestStatus.PcCrash && Identity.Of(r, r.Key, sys) is Fit.Other or Fit.Unknown)
+            {
+                own.Evidence.Add(new(0, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} ». {Identity.Reason(r, r.Key, sys)} : cet arrêt n'est pas attribué", r.Start.AddSeconds(r.Seconds)) { Solidity = "Attribution incertaine" });
+                continue;
+            }
             // Charge combinée : le nom du test (« Alimentation ») n'est pas une cause. Un seul composant chargé : piste à vérifier, sans preuve de calcul faux.
             if (r.Status == TestStatus.PcCrash && own == power)
                 own.Evidence.Add(new(1, $"Le PC s'est arrêté pendant la charge combinée « {r.Name} » du {when}, à l'étape « {r.LastStep} » : instabilité sous charge combinée, cause à isoler (processeur, mémoire, carte graphique ou alimentation)", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
@@ -234,13 +242,10 @@ public sealed class Diagnosis
             else if (r.Status == TestStatus.AppCrash)
                 own.Evidence.Add(new(0, $"L'application s'est arrêtée pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} », sans redémarrage de Windows. Cela ne désigne aucun composant. Refaites le même test : un nouvel arrêt à la même étape est à signaler", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
             // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
-            // Processeur : une charge soutenue ou un protocole incomplet ne vaut aucune minute, quoi que dise le fichier.
-            bool partial = r.Key == "cpu" && r.Cpu is { Complete: false } or { Mode: "all" };
-            if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && !partial && Earned(r) > 0)
+            if (Earned(r) > 0)
             {
-                var fit = Identity.Of(r, r.Key, sys);
-                if (fit == Fit.Same) passes.Add(r);
-                else own.Evidence.Add(new(0, $"Réussite du {when} non comptée. {Identity.Why(r.Key, fit)}", r.Start));
+                if (Identity.Of(r, r.Key, sys) == Fit.Same) passes.Add(r);
+                else own.Evidence.Add(new(0, $"Réussite du {when} non comptée. {Identity.Reason(r, r.Key, sys)}", r.Start));
             }
         }
         foreach (var r in results.Where(r => r.Ram != null && !Proofs.Simulated(r) && Counts(ram, r.Start) && Counts(cpu, r.Start)))
@@ -444,7 +449,8 @@ public sealed class Diagnosis
         // Processeur : cumul, plus longue session et couverture, calculés sur les seuls tests qui suivent le dernier incident pertinent.
         DateTime? cpuFrom = new[] { cpu.Evidence.Where(e => e.Weight > 0).Select(e => e.Last).Max(), cpu.Since }.Max();
         cpu.Cpu = CpuCoverage.Of(passes.Where(p => p.Key == "cpu" && After(p, cpuFrom ?? DateTime.MinValue)).OrderBy(p => p.Start).ToList(), Earned, cpuFrom,
-            results.Count >= Store.Kept && results.Min(r => r.Start) > (cpuFrom ?? DateTime.MinValue));
+            // Un écart de disque gardé au-delà de la limite ne prouve pas que les essais voisins le sont aussi.
+            results.Count >= Store.Kept && results.TakeLast(Store.Kept).Min(r => r.Start) > (cpuFrom ?? DateTime.MinValue));
         if (!live && cpu is { Verdict: Verdict.Clean, Proven: true, Cpu: not null and { Deep: null } })
             cpu.Next = "Le repère de 60 min cumulées est atteint, sans passage complet de 60 min dont la couverture soit connue. Seul le profil approfondi enchaîne toutes ses phases sur cette durée.";
         var testable = cardReports.Where(c => usable.Any(u => u.Key == c.Key)).ToList();
@@ -551,9 +557,29 @@ public sealed class Diagnosis
     /// Passage postérieur à une date ; sans date de référence, tous comptent (y compris un résultat sans date).
     static bool After(TestResult p, DateTime since) => since == DateTime.MinValue || p.Start > since;
 
+    /// Une durée écrite dans le fichier ne suffit pas : état, erreurs et bilan joint doivent tous dire la même chose. Même réponse pour le diagnostic, la fiche, la comparaison et les guides.
+    /// Bilan absent : ancien fichier, au contenu inconnu mais légitime. Bilan présent mais incomplet, d'un autre mode, d'une version inconnue ou contredit : aucune durée.
+    static bool Sound(TestResult r)
+    {
+        if (r.Status != TestStatus.Ok || r.Errors.Count > 0 || Proofs.Simulated(r) || Isolation.Pair(r.Id) || r.Planned is > 0 and var planned && r.Credit > planned + 1) return false;
+        if (r.Ram is { Format: not RamSummary.Version } || r.Load is { Format: not LoadSummary.Version }) return false;
+        return r.Key switch
+        {
+            "cpu" => r.Cpu is null or { Complete: true, Technical: false, Mode: not "all", Faults: 0 },
+            "ram" => r.Ram is null or { Complete: true, Technical: false, Mode: "full", Faults: 0, ReferenceFaults: 0 },
+            // Le relevé des pièces et le bilan commun sont arrivés ensemble : l'un sans l'autre n'est pas un ancien fichier.
+            "power" => r.Load is { } l ? l.Complete && l.Halt == "" && l.Common >= l.Required : r.Machine == null,
+            _ when r.Key.StartsWith("disk:", StringComparison.Ordinal) => r.Disk is null || r.Disk is { Complete: true, Mode: "full", DataFaults: 0, ReferenceFaults: 0 } d && d.Verified >= d.Written,
+            _ when r.Key.StartsWith("gpu", StringComparison.Ordinal) => r.Gpus is null || r.Gpus.Count > 0 && r.Gpus.All(g => g is { Format: GpuSummary.Version, Complete: true, Technical: false, Mode: "full", Faults: 0 } && g.End != GpuSummary.BadReference && (r.Key == "gpu" || g.Target.Key == r.Key)),
+            _ => true,
+        };
+    }
+
+    /// Durée acquise et écrite comme telle ; zéro pour un ancien fichier qui ne la dit pas.
+    internal static double Counted(TestResult r) => r.Credit > 0 ? Earned(r) : 0;
+
     /// Secondes acquises par un test réussi. Les anciens fichiers ne donnent que la durée écoulée, à quelques secondes de la durée prévue.
-    /// Bilan de mémoire ou de charge combinée au format inconnu (version plus récente, fichier retouché) : lisible, mais il ne vaut aucune durée.
-    internal static double Earned(TestResult r) => r.Ram is { Format: not RamSummary.Version } || r.Load is { Format: not LoadSummary.Version } ? 0 : r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
+    internal static double Earned(TestResult r) => !Sound(r) ? 0 : r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
 
     /// Passage long dont le contenu est connu et complet.
     static bool Deep(TestResult p) => p.Key == "ram" ? p.Ram?.Depth == 3 : p.Key != "power" || p.Load is { Complete: true };

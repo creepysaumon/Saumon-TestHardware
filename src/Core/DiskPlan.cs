@@ -79,16 +79,30 @@ public static class DiskSafety
         d.Serial != "" && Native.DiskOfPhysical(d.Number)?.Serial != d.Serial ? null : Native.ReadNvmeHealth(d.Number);
 
     /// Donnée fausse vérifiée par un essai précédent de l'application sur ce support, sans essai complet réussi depuis. since : dernière réparation déclarée.
-    public static string? HistoryBlock(IEnumerable<TestResult> history, string key, DateTime? since)
+    public static string? HistoryBlock(IEnumerable<TestResult> history, string key, DateTime? since) =>
+        OpenFault(history, key, since) is { } bad ? $"l'essai du {bad.Start:dd/MM/yyyy à HH:mm} a relu des données fausses sur ce disque : sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null;
+
+    /// Dernier essai qui a relu une donnée fausse sur ce disque, si rien ne l'a levé depuis.
+    public static TestResult? OpenFault(IEnumerable<TestResult> history, string key, DateTime? since)
     {
-        DateTime? bad = null;
-        foreach (var r in history.Where(r => since == null || r.Start > since).OrderBy(r => r.Start))
+        TestResult? bad = null;
+        foreach (var r in history.Where(r => After(r.Start, since)).OrderBy(r => Period.ToUtc(r.Start)))
         {
-            if (r.Errors.Any(e => e.Key == key && Proofs.Data(e)) && !Proofs.Simulated(r)) bad = r.Start;
-            else if (r.Key == key && r.Status == TestStatus.Ok && r.Disk is { Complete: true, Mode: "full", Simulated: false }) bad = null;
+            if (r.Errors.Any(e => e.Key == key && Proofs.Data(e)) && !Proofs.Simulated(r)) bad = r;
+            else if (Cleared(r, key)) bad = null;
         }
-        return bad is { } t ? $"l'essai du {t:dd/MM/yyyy à HH:mm} a relu des données fausses sur ce disque : sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null;
+        return bad;
     }
+
+    static bool After(DateTime t, DateTime? since) => since is not { } s || Period.ToUtc(t) > Period.ToUtc(s);
+    /// Plus strict qu'un essai qui compte : le bilan doit être là, pas seulement ne rien contredire.
+    static bool Cleared(TestResult r, string key) => r.Key == key && r.Disk is { Complete: true, Mode: "full", Simulated: false } && Diagnosis.Earned(r) > 0;
+
+    /// Pourquoi demander d'abord la confirmation des sauvegardes, ou null : un écart connu, ou un historique dont une partie est illisible depuis lost.
+    /// Un doute ne lève jamais la question ; une réparation déclarée ou un essai complet réussi depuis, si.
+    public static string? BackupFirst(IReadOnlyCollection<TestResult> history, string key, DateTime? since, DateTime? lost) => HistoryBlock(history, key, since)
+        ?? (lost is { } l && After(l, since) && !history.Any(r => Cleared(r, key) && After(r.Start, l))
+            ? "une partie de l'historique des tests est illisible : une donnée fausse déjà relevée sur ce disque peut manquer. Sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null);
 
     /// Ce que l'utilisateur doit savoir avant de lancer une écriture de test : affiché, jamais implicite.
     /// cap : limite calculée par WriteApproval.Limit, en octets. C'est elle qui est acceptée, puis appliquée ; ce texte n'est jamais relu.

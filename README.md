@@ -298,9 +298,14 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 | Mémoire vive | 12 min | 90 min |
 | Chaque carte graphique | 8 min | 30 min |
 | Disque | 3 min | 24 min |
-| Alimentation, carte mère | 6 min | 30 min |
+| Alimentation et stabilité sous charge combinée | 6 min | 30 min |
 
-- Les durées se cumulent. Un test arrêté en route, même une seconde avant la fin, ne compte pas.
+La carte mère n'a pas de repère : ni l'inventaire, ni le parcours sous charge ne lui donnent de minutes, et ils n'effacent aucun soupçon.
+
+- **Processeur, carte graphique, disque** : les durées des tests complets se cumulent.
+- **Mémoire vive et charge combinée** : le cumul peut atténuer un soupçon, mais seul un passage complet d'au moins 90 min (mémoire) ou 30 min (charge combinée) atteint le repère. Pour la mémoire, le test rapide n'atténue rien, même répété.
+- Un test arrêté en route, même une seconde avant la fin, ne compte pas. Une durée écrite dans un fichier ne suffit pas : l'état, les erreurs et le bilan de l'essai doivent dire la même chose.
+- Consulter un disque ou la carte mère n'est pas un essai : aucune minute, aucune coche.
 - **Processeur** : la fiche et le rapport donnent séparément le cumul validé, la plus longue session complète et ce qui a été couvert (phases, cœurs, calculs) depuis le dernier incident. Trente tests de 2 min atteignent le repère de 60 min cumulées, mais seul un passage complet de 60 min donne « Profil approfondi réussi ».
 - « Non testé » : aucun test ne l'a vérifié. « Non pris en charge » : ce processeur n'a pas ce jeu d'instructions. « Historique incomplet » : un test d'une ancienne version, ou trop ancien pour être gardé, ne permet pas de le savoir.
 - Le test « Alimentation » ne compte que pour l'alimentation, même s'il fait travailler le processeur.
@@ -309,7 +314,8 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 - Un signe de plus de 30 jours sans récidive ne rend plus suspect, seulement à surveiller.
 - La mauvaise santé annoncée par un disque ne s'efface pas par un test.
 - « J'ai réparé ou remplacé ce composant » fait ignorer tout ce qui précède.
-- **Pièce changée sans le dire** : chaque résultat garde un repère local des pièces présentes. Si le disque, le processeur ou les barrettes ont changé, ni les réussites ni les erreurs de l'ancienne pièce ne passent à la nouvelle. Dans le doute, rien n'est transmis et le rapport le dit.
+- **Pièce changée sans le dire** : chaque résultat garde un repère local des pièces présentes. Si le disque, le processeur ou les barrettes ont changé, ni les réussites ni les erreurs de l'ancienne pièce ne passent à la nouvelle. Une charge combinée décrit un ensemble : processeur, barrettes, fréquence de la mémoire ou cartes graphiques changés, elle ne compte plus. Dans le doute, rien n'est transmis et le rapport le dit ; la question sur vos sauvegardes, elle, reste posée.
+- L'historique garde les 200 derniers essais. Un écart de données relevé sur un disque y reste au-delà tant qu'aucun essai complet réussi ne l'a suivi : un seul par disque, pour que la question sur vos sauvegardes ne disparaisse pas.
 
 **Cinq mots à ne pas confondre**
 
@@ -325,7 +331,7 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 
 - **Vérifier une machine d'occasion** : une fiche de réception, à garder en fichier HTML. Elle sépare ce que l'application a vérifié, ce que vous avez constaté et ce que personne n'a essayé. Chaque ligne décrit le dernier essai de la pièce présente ; ✓ seulement s'il est allé au bout. Une charge combinée y montre le temps passé vraiment ensemble et le minimum prévu. Ni note, ni certificat.
 - **Isoler l'origine d'un problème** : un seul essai proposé à la fois, à durée égale, avec ce que chaque réponse permettrait de dire. Aucune charge plus forte n'est proposée après un arrêt du PC, un écart établi ou des données en danger.
-- **Comparer avant et après** : deux campagnes côte à côte. Si les durées, le profil ou les pièces diffèrent, l'application le dit au lieu de conclure.
+- **Comparer avant et après** : deux campagnes côte à côte. Elle sépare ce qui a changé dans le PC, ce qu'on ne sait pas et ce qui diffère entre les essais. Une piste n'est proposée que si une seule chose a changé et que les essais se valent ; ce n'est jamais la preuve d'une réparation.
 - **Départager deux barrettes** : l'ordre des échanges à faire PC éteint, et la conclusion permise par vos réponses.
 
 Un essai proposé ne part jamais seul : il ouvre la préparation habituelle, avec les mêmes accords.
@@ -352,6 +358,13 @@ Ce qui reste à construire (rendu 3D, prises, écran, son, batterie…) est déc
 | **Réinitialiser toutes les alertes matérielles** | Ouvre une nouvelle période pour tout le matériel. Les anciens incidents et tests restent consultables, mais seuls les nouveaux résultats comptent. Les composants passent à « À tester depuis la réinitialisation » tant que rien de récent ne permet de conclure. | Ni réparation, ni validation : rien ne devient vert. Aucun journal de Windows n'est effacé, aucun test n'est supprimé. |
 | **J'ai réparé ou remplacé ce composant** | Même effet, pour un seul composant. La date retenue est annoncée avant ; « Annuler cette réparation » revient en arrière. | Ne touche pas aux autres composants. |
 | **Supprimer les tests et réparations** (en bas de l'historique) | Supprime définitivement les résultats de test et les réparations déclarées. | N'efface pas le journal de Windows et laisse la réinitialisation en place : rien d'archivé ne revient sans le dire. |
+
+**Fichiers abîmés ou inaccessibles** (historique, carnet, réparations) :
+
+- Un enregistrement refusé ne change rien à l'écran : le dernier état enregistré reste partout, et « Réessayer » refait l'action.
+- Fichier vide, coupé ou d'un format inconnu : l'original est copié (`….illisible-….json`) avant tout remplacement. Si la copie échoue, il n'est pas remplacé.
+- Fichier que Windows refuse de lire pour l'instant : il n'est ni remplacé, ni supprimé, et aucun test ne démarre. Une fois l'accès rendu, « Réessayer » le retrouve en entier.
+- Si une partie de l'historique est perdue, une donnée fausse ancienne peut manquer : l'application demande si vos fichiers sont sauvegardés avant d'écrire sur un disque.
 
 Détail des règles de la réinitialisation :
 
@@ -431,6 +444,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer
   `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest demos` la cohérence des machines et des essais fictifs montrés par `--demo` et `--captures` ; `--selftest ram` les étapes de la mémoire sur de petits tampons, erreurs volontaires comprises ; `--selftest charge` le temps commun de la charge combinée ; `--selftest preuves` ce que chaque erreur prouve et ne prouve pas ; `--selftest identite` les pièces remplacées et le journal de Windows ; `--selftest durees` les durées annoncées, comparées à des parcours réels ; `--selftest guides` l'isolement, la comparaison, les barrettes et la fiche de réception ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
 - `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2) et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
+- `--selftest sauvegardes` joue, dans la vraie fenêtre hors de l'écran, les enregistrements refusés et les fichiers abîmés ou inaccessibles.
 - `--captures dossier` dessine la vraie fenêtre, hors de l'écran et sur les mêmes données fictives, en plusieurs tailles (voir `docs/ux`).
 - Avec la variable d'environnement `SAUMON_GPU_EXAMPLE=exemple.html`, `--selftest gpu` écrit aussi un rapport d'exemple toujours identique : un écart de carte, puis une référence du processeur sans majorité.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.

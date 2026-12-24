@@ -59,7 +59,7 @@ public sealed class Summary
         foreach (var c in d.Components.Where(c => c.Verdict >= Verdict.Suspect))
         {
             var disk = sys.Disks.FirstOrDefault(x => x.Key == c.Key);
-            var mine = results.Where(r => Counts(d, c.Key, r.Start)).ToList();
+            var mine = results.Where(r => Counts(d, c.Key, r.Start) && Identity.Of(r, c.Key, sys) is Fit.Same or Fit.Adjusted).ToList();
             var strong = c.Evidence.Where(e => e.Effective >= 2).ToList();
             if (disk != null)
             {
