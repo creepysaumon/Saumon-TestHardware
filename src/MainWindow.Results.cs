@@ -365,8 +365,8 @@ public partial class MainWindow
         // La trace du dernier essai part après l'historique : tant qu'une étape échoue, elle reste récupérable.
         (string Name, Func<string?> Do, Action Done)[] steps =
         [
-            (Diagnosis.Plural(_results.Count, "résultat de test", "résultats de test"), () => Store.SaveResults([]), () => { _results = []; _lastRun = ""; }),
-            (Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées"), () => Store.SaveRepairs([]), () => _repairs = []),
+            (Diagnosis.Plural(_results.Count, "résultat de test", "résultats de test"), Store.EraseResults, () => { _results = []; _lastRun = ""; }),
+            (Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées"), Store.EraseRepairs, () => _repairs = []),
             ("la trace du dernier essai", Store.ClearRunning, () => { }),
             ("la chronologie des essais", Store.ClearChronicle, () => { }),
         ];
@@ -386,7 +386,7 @@ public partial class MainWindow
     void FullReport_Click(object sender, RoutedEventArgs e) { if (_diag != null) SaveReport(true); }
 
     /// Mêmes données et mêmes règles que l'onglet affiché.
-    internal string Compose(bool full) => full ? Report.Html(_sys!, _diag!, _results) : Report.Html(_sys!, _now!, _session.Of(_results));
+    internal string Compose(bool full) => full ? Report.Html(_sys!, _diag!, _results, missing: _missing) : Report.Html(_sys!, _now!, _session.Of(_results));
 
     void SaveReport(bool full)
     {

@@ -71,7 +71,7 @@ public static partial class WindowSelfTest
     static string Texts(DependencyObject o) => o is TextBlock t ? t.Text.Replace('\u00A0', ' ') : string.Join("\n", LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>().Select(Texts));
 
     public static void Run(Action<string, bool> check) => Isolated(check, "Fenêtre : ", Recovery, Crashes, CpuCover, Closing, Writes, Guided, Received, Graded);
-    public static void RunSaves(Action<string, bool> check) => Isolated(check, "Sauvegarde refusée : ", RefusedRepair, RefusedRemoval, RefusedNotes, RefusedClear);
+    public static void RunSaves(Action<string, bool> check) => Isolated(check, "Sauvegarde refusée : ", RefusedRepair, RefusedRemoval, RefusedNotes, RefusedClear, TornFiles, LockedHistory);
 
     /// Données privées et neuves pour chaque cas, effacées à la fin ; celles de l'utilisateur ne sont jamais ouvertes.
     static void Isolated(Action<string, bool> check, string prefix, params Action<Action<string, bool>, Func<string>>[] cases)

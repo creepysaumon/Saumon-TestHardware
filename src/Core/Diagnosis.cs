@@ -444,7 +444,8 @@ public sealed class Diagnosis
         // Processeur : cumul, plus longue session et couverture, calculés sur les seuls tests qui suivent le dernier incident pertinent.
         DateTime? cpuFrom = new[] { cpu.Evidence.Where(e => e.Weight > 0).Select(e => e.Last).Max(), cpu.Since }.Max();
         cpu.Cpu = CpuCoverage.Of(passes.Where(p => p.Key == "cpu" && After(p, cpuFrom ?? DateTime.MinValue)).OrderBy(p => p.Start).ToList(), Earned, cpuFrom,
-            results.Count >= Store.Kept && results.Min(r => r.Start) > (cpuFrom ?? DateTime.MinValue));
+            // Un écart de disque gardé au-delà de la limite ne prouve pas que les essais voisins le sont aussi.
+            results.Count >= Store.Kept && results.TakeLast(Store.Kept).Min(r => r.Start) > (cpuFrom ?? DateTime.MinValue));
         if (!live && cpu is { Verdict: Verdict.Clean, Proven: true, Cpu: not null and { Deep: null } })
             cpu.Next = "Le repère de 60 min cumulées est atteint, sans passage complet de 60 min dont la couverture soit connue. Seul le profil approfondi enchaîne toutes ses phases sur cette durée.";
         var testable = cardReports.Where(c => usable.Any(u => u.Key == c.Key)).ToList();

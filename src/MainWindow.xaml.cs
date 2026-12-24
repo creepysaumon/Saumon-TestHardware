@@ -187,8 +187,9 @@ public partial class MainWindow : Window
         SubHeadline.Text = "Étape 1 sur 3 : recherche d'un test interrompu et des anciens résultats…";
         _results = Store.LoadResults();
         _repairs = Store.LoadRepairs();
+        _notes = Store.LoadNotes();
         _period = Store.LoadPeriod();
-        if (Store.ResultsUnread) Say("L'historique des tests est illisible. Il ne sera pas effacé : une copie en est gardée avant le prochain enregistrement. Les anciens tests ne sont pas affichés ; vous pouvez en lancer de nouveaux.", "historique", true);
+        WarnUnread();
         var recovery = Store.RecoverInterrupted(_results);
         if (recovery.Added is { } crash)
         {
@@ -219,6 +220,27 @@ public partial class MainWindow : Window
         if (_period.Warning != "") Say(_period.Warning, "periode", true);
         UpdateTotal();
         await OpenUpdatesAsync();
+    }
+
+    /// Fichiers illisibles, lus en partie ou refusés par Windows : dit une fois chacun. Un refus d'accès peut n'être que passager : il se réessaie d'un clic.
+    void WarnUnread()
+    {
+        _missing = Store.ResultsNote;
+        foreach (var (topic, state, text) in new[] { ("historique", Store.ResultsState, Store.ResultsWarning), ("reparations", Store.RepairsState, Store.RepairsWarning), ("carnet", Store.NotesState, Store.NotesWarning) })
+            if (text == "") Hush(topic); else Say(text, topic, true, state == FileState.Denied ? Reread : null);
+    }
+
+    /// Ce qui manque à l'historique affiché, rappelé dans les rapports de cette session.
+    string _missing = "";
+
+    async void Reread()
+    {
+        Store.SettleResults(_results);
+        Store.MigrateWindowsErrors(_results);
+        Store.SettleRepairs(_repairs);
+        Store.SettleNotes(Notes);
+        WarnUnread();
+        await Diagnose();
     }
 
     /// Ce que l'ouverture a retrouvé, la dernière étape connue, ce qui reste inconnu et ce qui est possible. Aucun composant n'est jamais désigné.

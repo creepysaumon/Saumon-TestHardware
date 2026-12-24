@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 CreepySaumon
 
+using System.Collections.Concurrent;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -101,6 +102,8 @@ public sealed class RunningTest
     public MachineContext? Machine { get; set; }
     /// Essai terminé, résultat pas encore rangé dans l'historique : à la réouverture, c'est lui qui est repris, pas un arrêt brutal.
     public TestResult? Result { get; set; }
+    /// Un résultat était posé dans la trace, mais il est inutilisable.
+    [JsonIgnore] public bool Ended { get; set; }
 }
 
 /// Ce que la réouverture a retrouvé. Problem : la trace n'a pas pu être rangée dans l'historique ; elle est alors toujours à sa place, et rien ne doit l'écraser.
@@ -115,40 +118,154 @@ public static class Store
     static string RepairsFile => Path.Combine(Dir, "reparations.json");
     static readonly JsonSerializerOptions Opt = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    /// Historique présent mais illisible : gardé en copie avant tout remplacement, jamais écrasé en silence.
-    static string? _unread;
-    public static bool ResultsUnread => _unread == ResultsFile;
-    public static List<TestResult> LoadResults()
+    /// État de chaque fichier à sa dernière lecture, et nombre d'éléments inutilisables. Ce qui n'a pas pu être lu en entier n'est jamais écrasé en silence.
+    static readonly ConcurrentDictionary<string, (FileState State, int Lost, DateTime When)> Seen = new();
+    static (FileState State, int Lost, DateTime When) At(string file) => Seen.TryGetValue(file, out var s) ? s : (FileState.Missing, 0, default);
+    static bool Incomplete(FileState s) => s is not (FileState.Ok or FileState.Missing);
+    public static FileState ResultsState => At(ResultsFile).State;
+    public static FileState RepairsState => At(RepairsFile).State;
+    public static FileState NotesState => At(NotesFile).State;
+    /// Historique lu en partie seulement, ou pas du tout.
+    public static bool ResultsUnread => Incomplete(ResultsState);
+
+    static T Read<T>(string file, T empty, Func<string, (T, FileState, int)> parse)
     {
-        var r = Load<List<TestResult>>(ResultsFile);
-        _unread = r == null && File.Exists(ResultsFile) ? ResultsFile : null;
-        return r ?? [];
+        var (text, state, _) = Saved.Text(file);
+        int lost = 0;
+        if (state == FileState.Ok) (empty, state, lost) = parse(text);
+        Seen[file] = (state, lost, DateTime.Now);
+        return empty;
     }
-    /// Résultats lisibles sur le disque ; -1 : historique illisible. Sert à vérifier qu'une mise à jour retrouve les mêmes données.
-    public static int CountResults() => !File.Exists(ResultsFile) ? 0 : Load<List<TestResult>>(ResultsFile)?.Count ?? -1;
+    static List<TestResult> ReadResults(string file) => Read(file, new List<TestResult>(), t => Saved.Array(t, Opt, e => Saved.Result(e, Opt)));
+    public static List<TestResult> LoadResults() => ReadResults(ResultsFile);
+
+    /// Éléments de l'historique sur le disque, utilisables ou non ; -1 : historique illisible. Sert à vérifier qu'une mise à jour retrouve les mêmes données.
+    public static int CountResults()
+    {
+        var (text, state, _) = Saved.Text(ResultsFile);
+        if (state == FileState.Missing) return 0;
+        try { using var doc = JsonDocument.Parse(text); return doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.GetArrayLength() : -1; }
+        catch (JsonException) { return -1; }
+    }
+
     /// Renvoie null si l'historique est durablement écrit, sinon la raison ; l'ancien fichier reste alors intact.
-    public static string? SaveResults(List<TestResult> r)
+    /// Accès refusé à la dernière lecture : le fichier est relu d'abord, et ses essais rejoignent r. Toujours refusé : rien n'est remplacé.
+    public static string? SaveResults(List<TestResult> r) => SettleResults(r) ?? Aside(ResultsFile) ?? WriteThrough(ResultsFile, Rotate(r));
+
+    /// Historique resté inaccessible : relu, et ajouté devant r sans doubler un essai. Null : rien n'attend plus.
+    public static string? SettleResults(List<TestResult> r)
     {
-        if (ResultsUnread)
-        {
-            try { if (File.Exists(ResultsFile)) File.Copy(ResultsFile, Path.Combine(Dir, $"resultats.illisible-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json"), false); }
-            catch (Exception e) when (Expected(e)) { return $"l'ancien historique illisible n'a pas pu être mis de côté ({e.Message})"; }
-            _unread = null;
-        }
-        return WriteThrough(ResultsFile, r.TakeLast(Kept).ToList());
+        if (Seen.ContainsKey(ResultsFile) && ResultsState != FileState.Denied) return null;
+        bool first = !Seen.ContainsKey(ResultsFile);
+        var old = LoadResults();
+        if (first && ResultsState != FileState.Denied) return null; // jamais lu dans cette session : seul son état comptait
+        if (ResultsState == FileState.Denied) return Locked;
+        r.InsertRange(0, old.Where(o => !r.Any(x => string.IsNullOrEmpty(o.Run) ? x.Id == o.Id && x.Start == o.Start : x.Run == o.Run)));
+        return null;
     }
+    const string Locked = "le fichier existe, mais Windows en refuse la lecture pour l'instant : il n'est pas remplacé";
+
+    /// Avant de remplacer un fichier illisible, ou lu en partie : l'original est gardé en copie. Impossible : il n'est pas remplacé.
+    static string? Aside(string file)
+    {
+        if (!Incomplete(At(file).State)) return null;
+        if (At(file).State == FileState.Denied) return Locked;
+        // Datée de la lecture : c'est à ce moment qu'une partie du contenu a été perdue de vue.
+        string copy = Path.Combine(Dir, $"{Path.GetFileNameWithoutExtension(file)}.illisible-{At(file).When:yyyyMMdd-HHmmss-fff}.json");
+        try
+        {
+            Fault?.Invoke("mettre de côté", file);
+            if (File.Exists(file)) File.Copy(file, copy, false);
+            Seen[file] = (FileState.Ok, 0, DateTime.Now);
+            return null;
+        }
+        catch (Exception e) when (Expected(e)) { return $"l'ancien fichier illisible n'a pas pu être mis de côté ({e.Message}) : il n'est pas remplacé"; }
+    }
+
+    /// Une partie de l'historique est perdue de vue depuis cette date : un écart relevé avant peut manquer. Null : rien ne manque.
+    public static DateTime? HistoryLostAt
+    {
+        get
+        {
+            if (ResultsUnread) return At(ResultsFile).When;
+            try
+            {
+                return Directory.Exists(Dir) ? Directory.GetFiles(Dir, "resultats.illisible-*.json").Select(f => Path.GetFileNameWithoutExtension(f)["resultats.illisible-".Length..])
+                    .Select(s => DateTime.TryParseExact(s, "yyyyMMdd-HHmmss-fff", null, System.Globalization.DateTimeStyles.None, out var t) ? t : (DateTime?)null).Max() : null;
+            }
+            catch (Exception e) when (Expected(e)) { return null; }
+        }
+    }
+
     /// Nombre de tests gardés : au-delà, les plus anciens sont oubliés.
     public const int Kept = 200;
+    /// Les derniers essais et, pour chaque disque, le dernier écart de données que rien n'a levé, même plus ancien : l'oublier lèverait la question sur les sauvegardes.
+    /// Un seul essai par disque, vingt au plus. Il part comme les autres dès qu'un essai complet réussi l'a suivi, ou s'il est supprimé.
+    static List<TestResult> Rotate(List<TestResult> r)
+    {
+        int cut = r.Count - Kept;
+        if (cut <= 0) return r;
+        var old = r.Take(cut).ToHashSet();
+        var open = old.SelectMany(x => x.Errors.Where(Proofs.Data).Select(e => e.Key)).Distinct().Select(k => DiskSafety.OpenFault(r, k, null)).OfType<TestResult>().Where(old.Contains).Distinct();
+        return [.. open.OrderBy(x => x.Start).TakeLast(20), .. r.Skip(cut)];
+    }
     public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
     public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
-    /// Date de la dernière réparation déclarée, par composant.
     /// Notes écrites par l'utilisateur, à part des mesures.
     static string NotesFile => Path.Combine(Dir, "carnet.json");
-    public static List<NoteEntry> LoadNotes() => Load<List<NoteEntry>>(NotesFile) ?? [];
-    public static string? SaveNotes(List<NoteEntry> n) => WriteThrough(NotesFile, n);
+    public static List<NoteEntry> LoadNotes() => Read(NotesFile, new List<NoteEntry>(), t => Saved.Array(t, Opt, e => Saved.Note(e, Opt)));
+    /// Même règle que l'historique : un fichier inaccessible est relu et complété, un fichier illisible est mis de côté, et sinon rien n'est remplacé.
+    public static string? SaveNotes(List<NoteEntry> n) => SettleNotes(n) ?? Aside(NotesFile) ?? WriteThrough(NotesFile, n);
+    public static string? SettleNotes(List<NoteEntry> n)
+    {
+        if (Seen.ContainsKey(NotesFile) && NotesState != FileState.Denied) return null;
+        bool first = !Seen.ContainsKey(NotesFile);
+        var old = LoadNotes();
+        if (first && NotesState != FileState.Denied) return null;
+        if (NotesState == FileState.Denied) return Locked;
+        n.InsertRange(0, old.Where(o => n.All(x => x.Id != o.Id)));
+        return null;
+    }
 
-    public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
-    public static string? SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
+    /// Date de la dernière réparation déclarée, par composant.
+    public static Dictionary<string, DateTime> LoadRepairs() => Read(RepairsFile, new Dictionary<string, DateTime>(), Saved.Dates);
+    public static string? SaveRepairs(Dictionary<string, DateTime> r) => SettleRepairs(r) ?? Aside(RepairsFile) ?? WriteThrough(RepairsFile, r);
+    public static string? SettleRepairs(Dictionary<string, DateTime> r)
+    {
+        if (Seen.ContainsKey(RepairsFile) && RepairsState != FileState.Denied) return null;
+        bool first = !Seen.ContainsKey(RepairsFile);
+        var old = LoadRepairs();
+        if (first && RepairsState != FileState.Denied) return null;
+        if (RepairsState == FileState.Denied) return Locked;
+        foreach (var (k, t) in old) if (!r.TryGetValue(k, out var mine) || mine < t) r[k] = t;
+        return null;
+    }
+
+    /// Suppression demandée de tout l'historique, ou de toutes les réparations. Ce qui n'a pas pu être lu n'a pas été montré : ce n'est pas supprimé.
+    public static string? EraseResults() => ResultsState == FileState.Denied ? Locked : SaveResults([]);
+    public static string? EraseRepairs() => RepairsState == FileState.Denied ? Locked : SaveRepairs([]);
+
+    /// Ce qui n'a pas pu être lu, à dire à l'ouverture et dans les rapports ; vide : tout a été lu.
+    /// what : « L'historique des tests »… ; missing : ce qui en résulte.
+    static string Unread(string file, string what, string missing)
+    {
+        var (state, lost, _) = At(file);
+        const string kept = "Il ne sera pas effacé : une copie en est gardée avant le prochain enregistrement.";
+        return state switch
+        {
+            FileState.Denied => $"{what} ne peut pas être lu pour l'instant : Windows en refuse l'accès, un autre programme l'utilise peut-être. Il n'est ni effacé, ni remplacé. {missing} Fermez l'autre programme, puis cliquez sur « Réessayer ».",
+            FileState.Blank => $"{what} est vide alors qu'il ne devrait pas l'être : son contenu a sans doute été perdu lors d'un arrêt du PC. {kept} {missing}",
+            FileState.Cut => $"{what} est illisible : le fichier est abîmé ou incomplet. {kept} {missing}",
+            FileState.Foreign => $"{what} est illisible : son format n'est pas celui de cette version. {kept} {missing}",
+            FileState.Partial => $"{what} n'a pu être lu qu'en partie : {Diagnosis.Plural(lost, "élément est inutilisable", "éléments sont inutilisables")}. {kept} {missing}",
+            _ => "",
+        };
+    }
+    /// Pour un rapport ou une fiche ; vide : rien ne manque.
+    public static string ResultsNote => ResultsUnread ? "Une partie de l'historique des tests n'a pas pu être lue : des essais et des écarts plus anciens peuvent manquer ici." : "";
+    public static string ResultsWarning => Unread(ResultsFile, "L'historique des tests", $"{(ResultsState == FileState.Partial ? "Le reste est affiché, sans rien déduire de ce qui manque" : "Les anciens tests ne sont pas affichés")}, et vos sauvegardes vous seront demandées avant tout essai qui écrit sur un disque.");
+    public static string RepairsWarning => Unread(RepairsFile, "Le fichier des réparations déclarées", "Les réparations qu'il contenait ne sont plus prises en compte : d'anciens problèmes peuvent réapparaître.");
+    public static string NotesWarning => Unread(NotesFile, "Le carnet de vos notes", "Les notes qui manquent ne sont pas comptées comme des vérifications faites.");
 
     static string PeriodPath => Path.Combine(Dir, "periode.json");
 
@@ -175,7 +292,7 @@ public static class Store
         try
         {
             var f = JsonSerializer.Deserialize<PeriodFile>(text, Opt);
-            if (f == null || f.Resets == null || f.Resets.Any(r => r == null || r.Disks == null || r.At == default)) return (null, PeriodState.Corrupt);
+            if (f == null || f.Resets == null || f.Resets.Any(r => r == null || r.Id == null || r.Disks == null || r.Disks.Contains(null!) || r.At == default)) return (null, PeriodState.Corrupt);
             return f.Version > PeriodFile.CurrentVersion ? (null, PeriodState.Unsupported) : (f, PeriodState.Active);
         }
         catch (JsonException) { return (null, PeriodState.Corrupt); }
@@ -235,9 +352,8 @@ public static class Store
     /// Retire la trace de cet essai, et d'aucun autre : un résultat supprimé ne doit pas revenir à la réouverture.
     public static string? ForgetRunning(TestResult r)
     {
-        try { return File.Exists(RunningFile) && JsonSerializer.Deserialize<RunningTest>(File.ReadAllText(RunningFile), Opt) is { } t && Same(t, r) ? ClearRunning() : null; }
-        catch (JsonException) { return null; } // illisible : la prochaine ouverture la met de côté sans rien ajouter
-        catch (Exception e) when (Expected(e)) { return e.Message; }
+        var (text, state, denied) = Saved.Text(RunningFile);
+        return state == FileState.Denied ? denied : state == FileState.Ok && Trace(text) is { } t && Same(t, r) ? ClearRunning() : null;
     }
 
     /// Même essai : même repère, ou, pour les fichiers d'une version précédente, même test lancé au même instant. Deux essais du même composant restent distincts.
@@ -247,29 +363,59 @@ public static class Store
     /// La trace n'est retirée qu'une fois son résultat durablement dans l'historique. Appelée aussi avant chaque campagne : une trace en attente n'est jamais écrasée.
     public static Recovery RecoverInterrupted(List<TestResult> results, DateTime? boot = null)
     {
-        RunningTest? t;
-        try
-        {
-            if (!File.Exists(RunningFile)) return new(null, null);
-            t = JsonSerializer.Deserialize<RunningTest>(File.ReadAllText(RunningFile), Opt);
-        }
-        catch (JsonException) { t = null; }
-        catch (Exception e) when (Expected(e)) { return new(null, $"la trace du dernier essai n'a pas pu être lue ({e.Message})"); }
-        if (t == null || t.Id == "")
+        var (text, state, denied) = Saved.Text(RunningFile);
+        if (state == FileState.Missing) return new(null, null);
+        if (state == FileState.Denied) return new(null, $"la trace du dernier essai n'a pas pu être lue ({denied})");
+        var t = Trace(text);
+        if (t == null)
         {
             try { File.Move(RunningFile, Path.Combine(Dir, $"en-cours.illisible-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json")); return new(null, null); }
             catch (Exception e) when (Expected(e)) { return new(null, $"la trace illisible du dernier essai n'a pas pu être mise de côté ({e.Message})"); }
         }
         TestResult? added = null;
+        // Historique resté inaccessible : relu d'abord, le résultat y est peut-être déjà.
+        SettleResults(results);
         if (!results.Any(r => Same(t, r)))
         {
             added = t.Result ?? Recover(t, boot ?? DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64))!;
             results.Add(added);
         }
         // Relu sur le disque : être dans la liste en mémoire ne prouve pas que l'enregistrement précédent a réussi.
-        if (Load<List<TestResult>>(ResultsFile)?.Any(r => Same(t, r)) != true && SaveResults(results) is { } why) return new(added, why);
+        if (!OnDisk(t) && SaveResults(results) is { } why) return new(added, why);
         ClearRunning(); // refusé : sans gravité, la prochaine ouverture reconnaîtra l'essai et ne l'ajoutera pas deux fois
         return new(added, null);
+    }
+
+    /// Trace lue avec la même prudence que l'historique ; null : inutilisable.
+    static RunningTest? Trace(string text)
+    {
+        try
+        {
+            // Le résultat est lu à part : abîmé, il ne doit pas faire perdre la trace de son essai.
+            if (System.Text.Json.Nodes.JsonNode.Parse(text == "" ? "null" : text) is not System.Text.Json.Nodes.JsonObject trace) return null;
+            trace.TryGetPropertyValue(nameof(RunningTest.Result), out var kept);
+            trace.Remove(nameof(RunningTest.Result));
+            if (trace.Deserialize<RunningTest>(Opt) is not { } t) return null;
+            Saved.Mend(t);
+            if (t.Id == "" || t.Start == default) return null;
+            if (t.Key == "") t.Key = t.Id;
+            if (t.Updated < t.Start) t.Updated = t.Start;
+            if (kept != null)
+            {
+                // Un résultat était posé : l'essai était fini, même si l'on ne peut plus le lire.
+                using var doc = JsonDocument.Parse(kept.ToJsonString());
+                t.Result = Saved.Try(doc.RootElement, e => Saved.Result(e, Opt)).Item1;
+                if (t.Result == null) t.Ended = true; else if (t.Run != "") t.Result.Run = t.Run;
+            }
+            return t;
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or NotSupportedException or ArgumentException) { return null; }
+    }
+
+    static bool OnDisk(RunningTest t)
+    {
+        var (text, state, _) = Saved.Text(ResultsFile);
+        return state == FileState.Ok && Saved.Array(text, Opt, e => Saved.Result(e, Opt)).Items.Any(r => Same(t, r));
     }
 
     public static TestResult? Recover(RunningTest t, DateTime boot)
@@ -283,7 +429,7 @@ public static class Store
             Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
                 : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
         };
-        if (lines.Any(l => l.What == "essai fini"))
+        if (t.Ended || lines.Any(l => l.What == "essai fini"))
         {
             // La trace n'avait pas pu être mise à jour : l'essai était fini, seul son résultat a été perdu.
             res.Status = TestStatus.Skipped;

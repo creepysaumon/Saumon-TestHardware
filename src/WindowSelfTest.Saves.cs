@@ -234,6 +234,86 @@ public static partial class WindowSelfTest
         Close(d.W);
     }
 
+    static string Put(string name, string text) { Directory.CreateDirectory(Store.Dir); string f = Path.Combine(Store.Dir, name); File.WriteAllText(f, text); return f; }
+    static string[] Aside(string name) => Directory.GetFiles(Store.Dir, name + ".illisible-*.json");
+
+    /// Fichiers coupés par un arrêt du PC : la fenêtre s'ouvre, dit lequel, garde l'original, et demande les sauvegardes avant d'écrire.
+    static void TornFiles(Action<string, bool> C, Func<string> data)
+    {
+        var d = Two(data());
+        const string torn = "[{\"Kind\":\"contr", repairs = "{\"disk:SA\":\"2026-";
+        Put("carnet.json", torn);
+        Put("reparations.json", repairs);
+        Store.SaveResults([WrongData(d.A.Key, 5)]);
+        d.Open();
+        C("carnet et réparations coupés : dits dès l'ouverture, chacun par son nom", Banner(d.W).Contains("Le carnet de vos notes est illisible") && Banner(d.W).Contains("Le fichier des réparations déclarées est illisible") && !Banner(d.W).Contains("L'historique des tests"));
+        d.W.GuidesTab.IsSelected = true;
+        Pump();
+        Ui.Find<ComboBox>(d.W.GuidesPanel).First(c => Id(c) == "Controle-1").SelectedIndex = 1;
+        Pump();
+        C("carnet coupé puis note ajoutée : la note est enregistrée et l'original gardé en copie", Store.LoadNotes().Count == 1 && Aside("carnet") is [var a] && File.ReadAllText(a) == torn);
+        d.Declare(d.A);
+        Settle(d.W, () => Store.LoadRepairs().Count == 1);
+        C("réparations coupées puis réparation déclarée : enregistrée et original gardé en copie", Store.LoadRepairs().ContainsKey(d.A.Key) && Aside("reparations") is [var b] && File.ReadAllText(b) == repairs);
+        Close(d.W);
+
+        d = Two(data());
+        string history = Put("resultats.json", "[{\"Id\":\"disk");
+        d.Open();
+        string ssd = d.Questions(d.A, false), board = d.Questions(d.B, true);
+        C($"historique coupé : un ancien écart peut manquer, sauvegardes demandées pour le test SSD ({ssd}) et le parcours carte mère ({board}), rien n'est écrit sans elles", ssd == Needed && board == Needed && d.Host.Sent == 0);
+        C("historique coupé : le rapport dit qu'il est incomplet, la fiche aussi", System.Net.WebUtility.HtmlDecode(d.W.Compose(true)).Contains("Rapport incomplet") && d.W.Sheet().Limits.Any(l => l.Contains("n'a pas pu être lue")));
+        Choose(d.W, "Mémoire");
+        Click(d.W.StartButton);
+        Until(() => d.Results.Count > 0 && Idle(d.W), 30);
+        Close(d.W);
+        d.Open();
+        ssd = d.Questions(d.A, false);
+        C($"historique coupé, un essai enregistré, puis réouverture : original gardé et question toujours posée ({ssd})", Aside("resultats").Length == 1 && Store.LoadResults().Count > 0 && ssd == Needed && d.Host.Sent == 0);
+        Close(d.W);
+        // Nouvel écart sur A : le problème est affiché, une réparation peut être déclarée.
+        Store.SaveResults([.. Store.LoadResults(), WrongData(d.A.Key, 0)]);
+        d.Open();
+        d.Declare(d.A);
+        Settle(d.W, () => Store.LoadRepairs().Count == 1);
+        ssd = d.Questions(d.A, false);
+        string other = d.Questions(d.B, false);
+        C($"réparation déclarée ensuite pour A : question levée pour A ({ssd}), pas pour B ({other})", ssd == Free && other == Needed);
+        Close(d.W);
+
+        d = Two(data());
+        Put("resultats.json", "[null]");
+        Put("carnet.json", "[null]");
+        Put("reparations.json", "{\"ram\":null}");
+        d.Open();
+        d.W.GuidesTab.IsSelected = true;
+        Pump();
+        C("[null] partout : la fenêtre s'ouvre, l'historique, les guides et le rapport s'affichent", d.Results.Count == 0 && d.W.Compose(true).Contains("</html>") && d.W.Sheet().Rows.All(r => r.Mark != "ok") && Banner(d.W).Contains("en partie"));
+        Close(d.W);
+    }
+
+    /// Historique tenu par un autre programme à l'ouverture : son contenu est bon, il faut le retrouver, pas le remplacer.
+    static void LockedHistory(Action<string, bool> C, Func<string> data)
+    {
+        var d = Two(data());
+        Store.SaveResults([WrongData(d.A.Key, 5), Plain("autre", 4)]);
+        using (new FileStream(Path.Combine(Store.Dir, "resultats.json"), FileMode.Open, FileAccess.Read, FileShare.Delete))
+        {
+            d.Open();
+            C("historique tenu par un autre programme : dit comme passager, avec « Réessayer »", d.Results.Count == 0 && Banner(d.W).Contains("pour l'instant") && Buttons(d.W.Notices, "Réessayer").Count == 1);
+            Choose(d.W, "Mémoire");
+            Click(d.W.StartButton);
+            Settle(d.W);
+            C("historique toujours refusé : aucun test lancé, la raison est dite", d.Host.Launched.Count == 0 && d.Results.Count == 0 && Banner(d.W).Contains("Aucun test lancé"));
+        }
+        Press(d.W.Notices, "Réessayer");
+        Settle(d.W, () => d.Results.Count == 2);
+        C("« Réessayer », accès rendu : les anciens essais sont affichés et le message disparaît", d.Results.Count == 2 && d.Known(d.A) && !Banner(d.W).Contains("pour l'instant") && Aside("resultats").Length == 0);
+        string ssd = d.Questions(d.A, false);
+        C($"l'écart retrouvé protège de nouveau le disque ({ssd})", ssd == Needed && d.Host.Sent == 0);
+        Close(d.W);
+    }
+
     /// « Tout supprimer », avec un refus à chaque étape : ce qui est dit est ce qui est sur le disque.
     static void RefusedClear(Action<string, bool> C, Func<string> data)
     {

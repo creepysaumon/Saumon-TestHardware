@@ -19,17 +19,18 @@ public static class SelfTest
         Store.MigrateDiskKeys(results, sys.Disks);
         Store.MigrateWindowsErrors(results);
         // Même période et mêmes règles que l'application : rapport, ligne de commande et interface concordent.
-        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks, programs: true), results, Store.LoadRepairs(), Store.LoadPeriod());
+        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks, programs: true), results, Store.LoadRepairs(), Store.LoadPeriod(), missing: Store.ResultsNote);
         File.WriteAllText(path, html);
         Out.Write(text);
         return 0;
     }
 
     /// Diagnostic, page HTML et résumé texte de « --report », à partir de données fournies : la recette l'appelle avec des données synthétiques.
-    public static (Diagnosis D, string Html, string Text) Compose(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime> repairs, Period period, DateTime? at = null)
+    public static (Diagnosis D, string Html, string Text) Compose(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime> repairs, Period period, DateTime? at = null, string missing = "")
     {
         var d = Diagnosis.Build(sys, history, results, repairs, at, period);
         var t = new StringBuilder();
+        if (missing != "") t.AppendLine("Rapport incomplet. " + missing);
         t.AppendLine(d.Headline);
         var top = Summary.Of(d, sys, results);
         if (top.First != "") t.AppendLine($"{top.Fact} {top.Detail} {top.First}");
@@ -50,7 +51,7 @@ public static class SelfTest
             if (c.Cpu is { } cover) foreach (var l in cover.Lines().Prepend(cover.Headline)) t.AppendLine("   " + l);
             foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Display} {e.Relief}");
         }
-        return (d, Report.Html(sys, d, results), Mask.Paths(t.ToString()));
+        return (d, Report.Html(sys, d, results, missing: missing), Mask.Paths(t.ToString()));
     }
 
     public static int Run(string only = "")

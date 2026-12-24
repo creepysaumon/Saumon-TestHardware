@@ -18,7 +18,7 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
     public string Headline => (Alerts.Count > 0 ? "À traiter avant toute charge. " : "") + (Bad > 0 ? $"{Diagnosis.Plural(Bad, "point montre", "points montrent")} un problème ou une piste. " : "")
         + (Open > 0 ? $"{Diagnosis.Plural(Open, "point reste", "points restent")} à vérifier." : "Tous les points prévus ont été regardés. Cela ne garantit pas l'absence de défaut.");
 
-    public static ReceptionSheet Of(SystemInfo sys, Diagnosis d, IReadOnlyList<TestResult> results, IReadOnlyList<NoteEntry> notes, DateTime? at = null)
+    public static ReceptionSheet Of(SystemInfo sys, Diagnosis d, IReadOnlyList<TestResult> results, IReadOnlyList<NoteEntry> notes, DateTime? at = null, string missing = "")
     {
         var valid = results.Where(r => !Proofs.Simulated(r) && (d.ResetAt is not { } reset || Period.ToUtc(r.Start) > Period.ToUtc(reset))).OrderBy(r => Period.ToUtc(r.Start)).ToList();
         var top = Summary.Of(d, sys, results);
@@ -54,6 +54,7 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
         foreach (var n in notes.Where(n => n.Kind == NoteEntry.External)) humans.Add(new("Mémoire, test au démarrage", $"{n.Subject}, le {n.At:dd/MM/yyyy}", n.Outcome == NoteEntry.Bad ? "Erreurs signalées par cet outil." : "Aucune erreur signalée par cet outil. Aucune minute n'est comptée ici.", ByYou, n.Outcome == NoteEntry.Bad ? "bad" : "ok"));
         List<string> limits = ["Cette fiche décrit des essais faits à un moment donné. Un défaut rare, lié à la chaleur ou à l'usure peut ne pas s'être montré.",
             "Le calcul d'une carte graphique ne vérifie ni l'affichage 3D, ni la vidéo, ni les prises d'écran.", "La mémoire occupée par Windows n'est jamais testée.", "Un disque n'est vérifié que sur le fichier d'essai écrit, jamais en entier."];
+        if (missing != "") limits.Insert(0, missing);
         if (d.Coverage != "") limits.Add(d.Coverage);
         foreach (var r in valid.Where(r => r.Disk?.End == DiskSummary.Refused).TakeLast(1)) limits.Add($"{r.Name} : écriture non faite, {r.Disk!.Missing.FirstOrDefault() ?? "refusée"}.");
         if (sys.IsAdmin == false) limits.Add("Santé des disques lue sans droits d'administrateur : certaines informations peuvent manquer.");

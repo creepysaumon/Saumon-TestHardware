@@ -180,6 +180,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     {
         if (!plan.TryStart()) { Halted?.Invoke("Campagne non lancée : ces autorisations ont déjà servi. Relancez les tests pour en donner de nouvelles."); return; }
         // Trace d'un essai précédent encore en attente : rangée d'abord, sinon rien n'est lancé, car le premier essai l'écraserait.
+        // Historique que Windows refuse encore de lire : aucun résultat ne pourrait le rejoindre.
+        if (Store.SettleResults(results) is { } locked)
+        {
+            Halted?.Invoke($"Campagne non lancée : l'historique des tests ne peut pas être lu ({locked}). Fermez le programme qui l'utilise, puis relancez les tests.");
+            return;
+        }
         if (Store.RecoverInterrupted(results).Problem is { } pending)
         {
             Halted?.Invoke($"Campagne non lancée : la trace d'un essai précédent n'a pas pu être enregistrée dans l'historique ({pending}). Elle est conservée. Libérez de l'espace ou rendez l'accès au dossier {Mask.Paths(Store.Dir)}, puis relancez les tests.");
@@ -354,7 +360,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         // Les sauvegardes confirmées couvrent les écarts connus à ce moment, pas ceux relevés depuis.
         var since = Since(disk.Key);
         if (ok.BackupConfirmed && (since == null || ok.At > since)) since = ok.At;
-        return (DiskSafety.WriteBlock(disk, now ?? disk.Nvme, last) ?? DiskSafety.HistoryBlock(history, disk.Key, since), now, ok);
+        return (DiskSafety.WriteBlock(disk, now ?? disk.Nvme, last) ?? DiskSafety.BackupFirst(history, disk.Key, since, Host.HistoryLost), now, ok);
     }
 
     /// Réserve les octets d'un essai : sa part du plafond accepté, réduite si l'espace libre a baissé depuis. Un espace qui a grandi ne change rien.

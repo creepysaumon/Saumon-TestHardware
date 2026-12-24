@@ -42,6 +42,9 @@ public class RunnerHost
     /// Délai laissé à un processus de test pour répondre à la demande d'arrêt de l'utilisateur. Long : arrêter de force un calcul de carte graphique peut faire redémarrer son pilote.
     public virtual double StopSeconds => 30;
 
+    /// Moment où une partie de l'historique des essais a été perdue de vue ; null : rien ne manque.
+    public virtual DateTime? HistoryLost => Store.HistoryLostAt;
+
     /// Ouverture de la fenêtre : composants, cartes graphiques, journaux de Windows, fichiers d'essai laissés par un arrêt brutal.
     public virtual SystemInfo ReadSystem() => SystemInfo.Read();
     public virtual Task<(List<GpuDevice> Cards, string Note)> CardsAsync() => TestRunner.InventoryAsync();

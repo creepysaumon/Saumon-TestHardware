@@ -88,7 +88,7 @@ public partial class MainWindow
 
     // ---- Machine d'occasion
 
-    internal ReceptionSheet Sheet() => ReceptionSheet.Of(_sys!, _diag!, _results, Notes);
+    internal ReceptionSheet Sheet() => ReceptionSheet.Of(_sys!, _diag!, _results, Notes, missing: _missing);
 
     void ReceptionGuide(StackPanel p)
     {
