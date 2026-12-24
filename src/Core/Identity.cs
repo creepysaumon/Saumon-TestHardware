@@ -24,10 +24,12 @@ public sealed class MachineContext
     public string Bios { get; set; } = "";
     public List<string> Gpus { get; set; } = [];
     public List<DiskPlace> Disks { get; set; } = [];
+    /// Version de l'application, donc des moteurs de test.
+    public string App { get; set; } = "";
 
     public static MachineContext Of(SystemInfo s, DateTime? at = null) => new()
     {
-        At = Period.ToUtc(at ?? DateTime.Now), Boot = s.Boot, Cpu = s.Cpu, Microcode = s.Microcode, RamBytes = s.RamBytes, Ram = s.Ram, Board = s.Board, Bios = s.Bios, Gpus = [.. s.Gpus],
+        At = Period.ToUtc(at ?? DateTime.Now), Boot = s.Boot, Cpu = s.Cpu, Microcode = s.Microcode, RamBytes = s.RamBytes, Ram = s.Ram, Board = s.Board, Bios = s.Bios, Gpus = s.GpuCards is { Count: > 0 } g ? [.. g.Select(c => c.Driver == "" ? c.Name : $"{c.Name}, pilote {c.Driver}")] : [.. s.Gpus], App = typeof(MachineContext).Assembly.GetName().Version?.ToString(3) ?? "",
         Disks = [.. s.Disks.Select(d => new DiskPlace(Identity.Tag(d), d.Stable, d.Number, d.Letters, d.ScsiPort))],
     };
 }

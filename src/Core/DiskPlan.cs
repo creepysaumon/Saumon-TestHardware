@@ -32,6 +32,9 @@ public sealed record DiskProfile(string Name, int Seconds, long Cap, int Depth, 
     public string Args(string root, long budget, string folder = "", string support = "", string volume = "") =>
         $"path={root} sizegb={Gb(Cap)} maxgb={Gb(budget)}" + (Depth > 1 ? $" depth={Depth}" : "") + (Rest > 0 ? FormattableString.Invariant($" rest={Rest:0}") : "") + Where(folder, support, volume);
 
+    /// Disque à plateaux : le processus reste sur des parcours en ligne, sans rafales d'accès dispersés.
+    public static string Spin(DiskInfo d) => d.Media == "HDD" ? " media=hdd" : "";
+
     /// Gio avec assez de décimales pour un bloc de 8 Mio exact (1/128) : la limite transmise est celle qui a été acceptée, sans arrondi.
     public static string Gb(long bytes) => (bytes / (double)(1L << 30)).ToString("0.#######", CultureInfo.InvariantCulture);
 

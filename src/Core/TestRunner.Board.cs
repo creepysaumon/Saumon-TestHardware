@@ -85,6 +85,9 @@ public sealed partial class TestRunner
     public static void BoardDiskCheck(BoardSummary b, DiskSummary? d, string root)
     {
         if (d != null) b.Limits.Add($"SSD : jeu de données de {DiskSummary.Size(d.Written)}, {d.Coverage}");
+        // Une reprise de lecture par phase où le SSD a travaillé, dans l'ordre. Un compte différent : aucune mesure n'est attribuée.
+        var read = b.Phases.Where(p => p.DiskRate != null).OrderBy(p => p.From).ToList();
+        if (d?.Rounds is { } rounds && rounds.Count == read.Count) for (int i = 0; i < read.Count; i++) read[i].DiskLatency = rounds[i];
         if (!b.Phases.Any(p => p.Paths.Contains("disk") && p.Actual > 0)) return;
         var why = d == null ? ["le bilan final du SSD n'a pas été reçu"] : d.Problems(root, 0);
         if (d != null && why.Count == 0 && (d.Written == 0 || d.Written < d.Planned || d.Verified < d.Written || d.Passes < 1)) why.Add("les données préparées n'ont pas toutes été relues au moins une fois");

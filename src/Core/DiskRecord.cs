@@ -59,6 +59,8 @@ public sealed class DiskSummary
     public long CpuBytes { get; set; }
 
     public List<LatencyStat> Latency { get; set; } = [];
+    /// Parcours carte mère : une mesure par reprise de lecture, sur le même fichier ; absent sinon.
+    public List<LatencyStat>? Rounds { get; set; }
     public string End { get; set; } = "";
     /// Plan demandé intégralement réalisé : écriture complète, première passe complète, injection atteinte si demandée.
     public bool Complete { get; set; }
@@ -198,6 +200,8 @@ public sealed class BoardPhaseResult
     public string[] Paths { get; set; } = [];
     /// Relectures du SSD pendant la phase (Mo/s utiles), si le SSD y participait ; null sinon.
     public double? DiskRate { get; set; }
+    /// Relectures du même fichier pendant cette phase : volume, latences médiane et de queue. Null si l'association n'est pas certaine.
+    public LatencyStat? DiskLatency { get; set; }
     /// Échanges vérifiés entre l'ordinateur et la carte graphique pendant la phase (Mo/s) ; null si non mesurés.
     public double? GpuRate { get; set; }
     /// Début de la phase, en secondes depuis le début du parcours.

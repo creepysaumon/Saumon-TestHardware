@@ -115,7 +115,7 @@ public partial class MainWindow
         StopButton.IsEnabled = on;
         StopButton.Content = "Arrêter";
         Options.IsEnabled = PrepareTab.IsEnabled = !on;
-        HistoryTab.IsEnabled = !on;
+        HistoryTab.IsEnabled = GuidesTab.IsEnabled = !on;
         NowTab.IsSelected = true;
         _current = null;
         _stopping = false;

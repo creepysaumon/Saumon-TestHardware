@@ -552,7 +552,8 @@ public sealed class Diagnosis
     static bool After(TestResult p, DateTime since) => since == DateTime.MinValue || p.Start > since;
 
     /// Secondes acquises par un test réussi. Les anciens fichiers ne donnent que la durée écoulée, à quelques secondes de la durée prévue.
-    static double Earned(TestResult r) => r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
+    /// Bilan de mémoire ou de charge combinée au format inconnu (version plus récente, fichier retouché) : lisible, mais il ne vaut aucune durée.
+    static double Earned(TestResult r) => r.Ram is { Format: not RamSummary.Version } || r.Load is { Format: not LoadSummary.Version } ? 0 : r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
 
     /// Passage long dont le contenu est connu et complet.
     static bool Deep(TestResult p) => p.Key == "ram" ? p.Ram?.Depth == 3 : p.Key != "power" || p.Load is { Complete: true };

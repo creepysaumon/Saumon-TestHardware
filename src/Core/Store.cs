@@ -140,6 +140,11 @@ public static class Store
     public static string Encode(List<TestResult> r) => JsonSerializer.Serialize(r, Opt);
     public static List<TestResult> Decode(string json) => JsonSerializer.Deserialize<List<TestResult>>(json, Opt) ?? [];
     /// Date de la dernière réparation déclarée, par composant.
+    /// Notes écrites par l'utilisateur, à part des mesures.
+    static string NotesFile => Path.Combine(Dir, "carnet.json");
+    public static List<NoteEntry> LoadNotes() => Load<List<NoteEntry>>(NotesFile) ?? [];
+    public static string? SaveNotes(List<NoteEntry> n) => WriteThrough(NotesFile, n);
+
     public static Dictionary<string, DateTime> LoadRepairs() => Load<Dictionary<string, DateTime>>(RepairsFile) ?? [];
     public static string? SaveRepairs(Dictionary<string, DateTime> r) => WriteThrough(RepairsFile, r);
 

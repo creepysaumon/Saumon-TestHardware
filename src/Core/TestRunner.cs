@@ -66,7 +66,7 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
             if ((diskLevels?.GetValueOrDefault(d.Key) ?? DiskLevel.State) == DiskLevel.State || !d.Testable)
                 list.Add(new(d.Key, d.Key, $"Disque {d.Title} · état du support", d.Testable ? "Santé déclarée et journal de Windows, sans écriture ni fichier d'essai" : $"État seulement : {d.Untestable}", 5, []) { Profile = "état" });
             else
-                list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Fichier temporaire écrit, relu et comparé ({dp.Label})", dp.Seconds, [("disk", dp.Args(d.TestPath, dp.Cap))]) { Profile = dp.Name });
+                list.Add(new(d.Key, d.Key, "Disque " + d.Title, $"Fichier temporaire écrit, relu et comparé ({dp.Label})", dp.Seconds, [("disk", dp.Args(d.TestPath, dp.Cap) + DiskProfile.Spin(d))]) { Profile = dp.Name });
         }
         list.Add(Power(sys, S(1, 6, 30), gpuCard));
         // Le SSD n'est exercé que sur un disque dont l'utilisateur a choisi le test sur fichier temporaire ; la carte, seulement si OpenCL la voit.
@@ -97,6 +97,17 @@ public sealed record TestDef(string Id, string Key, string Title, string Descrip
             { LoadWhy = gpuCard != null ? "la carte graphique choisie n'est pas disponible, aucune autre n'a été utilisée à sa place" : "aucune carte graphique exploitable sur ce PC", LoadWithoutGpu = gpuCard == null };
         string which = cards.Count == 1 ? $"Processeur, mémoire et {CardTitle(cards[0], all)} ensemble" : $"Processeur et mémoire avec {cards.Count} cartes graphiques, une carte après l'autre";
         return Of(which, [cpu, ("gpu", cards.Count == 1 ? $"mode=burn device={cards[0].Id}" : "mode=burn device=all"), ram]) with { LoadGpus = [.. cards.Select(c => c.Id)] };
+    }
+
+    /// Essais à deux, pour départager : ils ne valent jamais la charge combinée complète.
+    public const string CpuGpu = "pair-cpu-gpu", RamGpu = "pair-ram-gpu", CpuRam = "pair-cpu-ram";
+    public static TestDef? Paired(SystemInfo sys, string id, GpuDevice? card)
+    {
+        (string, string) cpu = ("cpu", "mode=all"), ram = ("ram", "mode=load maxgb=8");
+        if (id == CpuRam) return new(id, "power", "Processeur et mémoire ensemble", "Processeur et mémoire vive, sans carte graphique", Isolation.Seconds, [cpu, ram]) { LoadWithoutGpu = true };
+        if (card == null || id is not (CpuGpu or RamGpu)) return null;
+        (string, string) gpu = ("gpu", $"mode=burn device={card.Id}");
+        return new(id, "power", id == CpuGpu ? "Processeur et carte graphique ensemble" : "Mémoire vive et carte graphique ensemble", $"{(id == CpuGpu ? "Processeur" : "Mémoire vive")} et {card.Name}", Isolation.Seconds, id == CpuGpu ? [cpu, gpu] : [gpu, ram]) { LoadGpus = [card.Id] };
     }
 
     /// Deux cartes du même modèle se distinguent par leur rang dans la liste et leur repère local, jamais par leur seul nom.
@@ -268,7 +279,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             (var why, before, var ok) = await Task.Run(() => Clearance(disk, test, history));
             if (why == null) (granted, why) = Grant(disk, test);
             if (why != null) return Blocked(res, test, why, before);
-            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume))] };
+            test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume) + DiskProfile.Spin(disk))] };
         }
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
         Begin(running);
@@ -277,7 +288,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         var sensors = Target(test) is { } target ? Task.Run(() => Sample(target, sampling.Token)) : Task.FromResult<GpuSensors?>(null);
         var temps = disk != null && before?.TemperatureC != null ? Task.Run(() => DiskTemps(disk, sampling.Token)) : Task.FromResult<int?>(null);
         // Charge combinée : le travail simultané est mesuré ici, et un incident grave arrête aussi les autres processus, chacun avec le temps de rendre la main.
-        bool combined = test.Id == "power";
+        bool combined = test.Key == "power";
         var meter = combined ? new LoadMeter() : null;
         using var halt = CancellationTokenSource.CreateLinkedTokenSource(stop);
         string halted = "";
@@ -471,7 +482,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
         // Écart relevé avec une référence de l'hôte douteuse : gardé, mais l'essai du disque n'est pas concluant, ni réussi ni en erreur.
         bool doubt = res.Errors.Count > 0 && res.Errors.All(Proofs.Doubtful);
-        bool partial = test.Id == "power" && res.Load is not { Complete: true };
+        bool partial = test.Key == "power" && res.Load is not { Complete: true };
         res.Status = codes.Contains(Outcome.Crashed) ? TestStatus.Crashed
             : res.Errors.Count > 0 && !doubt ? TestStatus.Errors
             : stopped ? TestStatus.Stopped
@@ -488,8 +499,10 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             : test.Workers is [("disk", _)] ? (res.Disk is { Complete: true, Mode: "full", Simulated: false } ds && DiskPath(test.Workers[0].Args) is { } p && ds.Problems(p, 0).Count == 0 ? test.Seconds : 0)
             // Mémoire : la durée ne vaut que si toutes les étapes ont été vérifiées sur la zone prévue. Charge combinée : seulement avec un recouvrement mesuré suffisant.
             : test.Id == "ram" ? (res.Ram is { Complete: true, Mode: "full" } rs && rs.Problems("full", test.Seconds, 0).Count == 0 ? rs.Credit : 0)
+            // Essai à deux : il compare, il ne remplace pas la charge combinée complète.
             : test.Id == "power" ? (res.Load is { Simulated: false } ? test.Seconds : 0)
             : 0;
+        if (test.Key == "power" && test.Id != "power") res.Notes.Add("Essai de comparaison : il ne compte pas comme une charge combinée complète");
         if (res.Load is { } ls) res.Notes.Insert(0, LoadText.Conclusion(ls, res.Errors.Count == 0 && events.Count == 0));
     }
 

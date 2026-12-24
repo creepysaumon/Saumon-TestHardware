@@ -324,16 +324,18 @@ public partial class MainWindow
     Action? _prepReturn;
 
     /// Montre la cible, l'opération, la durée et les conséquences exactes. La sélection de gauche n'est pas touchée et rien n'est autorisé.
-    void OpenPrep(string id, FrameworkElement? from)
+    void OpenPrep(string id, FrameworkElement? from) => OpenPrep(() => Targeted.For(_sys!, id, k => _diskFolders.GetValueOrDefault(k), _gpuCard), from);
+
+    void OpenPrep(Func<Targeted?> make, FrameworkElement? from)
     {
         if (!_guard.Idle) { Say($"Ce test attendra : {_guard.Why.ToLowerInvariant()}."); return; }
-        if (Targeted.For(_sys!, id, k => _diskFolders.GetValueOrDefault(k), _gpuCard) is not { } t) { Say("Ce test n'est pas possible sur ce PC pour l'instant : le composant visé n'est pas testable."); return; }
+        if (make() is not { } t) { Say("Ce test n'est pas possible sur ce PC pour l'instant : le composant visé n'est pas testable."); return; }
         var tab = Tabs.SelectedItem as TabItem;
-        double now = DiagnosisView.VerticalOffset, past = PastScroll.VerticalOffset;
+        double now = DiagnosisView.VerticalOffset, past = PastScroll.VerticalOffset, guide = GuidesScroll.VerticalOffset;
         _prepReturn = () =>
         {
             if (tab != null) tab.IsSelected = true;
-            Dispatcher.BeginInvoke(() => { DiagnosisView.ScrollToVerticalOffset(now); PastScroll.ScrollToVerticalOffset(past); from?.Focus(); }, System.Windows.Threading.DispatcherPriority.Loaded);
+            Dispatcher.BeginInvoke(() => { DiagnosisView.ScrollToVerticalOffset(now); PastScroll.ScrollToVerticalOffset(past); GuidesScroll.ScrollToVerticalOffset(guide); from?.Focus(); }, System.Windows.Threading.DispatcherPriority.Loaded);
         };
         CloseUpdateView(back: false);
         _prep = t;
@@ -343,7 +345,7 @@ public partial class MainWindow
         PrepFacts.Children.Clear();
         foreach (var f in t.Facts) PrepFacts.Children.Add(Ui.Text("• " + f, 6));
         PrepStart.Content = t.Unavailable == "" ? "Lancer ce test" : "Consulter l'état sans rien écrire";
-        Options.IsEnabled = HistoryTab.IsEnabled = false;
+        Options.IsEnabled = HistoryTab.IsEnabled = GuidesTab.IsEnabled = false;
         DiagnosisView.Visibility = Visibility.Collapsed;
         PrepView.Visibility = Visibility.Visible;
         NowTab.IsSelected = true;
@@ -355,7 +357,7 @@ public partial class MainWindow
     {
         if (_prep == null) return;
         _prep = null;
-        Options.IsEnabled = HistoryTab.IsEnabled = true;
+        Options.IsEnabled = HistoryTab.IsEnabled = GuidesTab.IsEnabled = true;
         PrepView.Visibility = Visibility.Collapsed;
         DiagnosisView.Visibility = Visibility.Visible;
         UpdateTotal();
