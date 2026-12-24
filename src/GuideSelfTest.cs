@@ -41,6 +41,9 @@ public static class GuideSelfTest
         Compare(C);
         Modules(C);
         Reception(C);
+        ReceptionLoad(C);
+        ReceptionPassive(C);
+        ReceptionHistory(C);
         Chronology(C);
         Storage(C);
     }
@@ -151,6 +154,145 @@ public static class GuideSelfTest
         C("fiche : trois niveaux au temps réel, essais séparés, aucune écriture", levels.Count == 3 && levels.All(l => l.Tests.All(t => t.Id is not ("power" or "board") && !PlanText.Writes(t))) && levels[0].Tests.Sum(t => t.Seconds) < levels[2].Tests.Sum(t => t.Seconds));
         var swapped = Machine(); swapped.Bios = "2.0";
         C("fiche : changement depuis la dernière campagne", ReceptionSheet.Of(swapped, Diagnosis.Build(swapped, new(), [cpu]), [cpu], []).Changes is [var ch] && ch.StartsWith("BIOS", StringComparison.Ordinal));
+    }
+
+    static ReceptionSheet Sheet(SystemInfo sys, Period? period, Dictionary<string, DateTime>? repairs, params TestResult[] r) => ReceptionSheet.Of(sys, Diagnosis.Build(sys, new(), [.. r], repairs, null, period), r, []);
+    static ReceptionRow Line(ReceptionSheet s, string element) => s.Rows.First(r => r.Element.StartsWith(element, StringComparison.Ordinal));
+    /// La même ligne, lue dans la page enregistrée.
+    internal static string Line(string html, string element) => Regex.Matches(html, "<tr><td>.*?</tr>").Select(m => System.Net.WebUtility.HtmlDecode(m.Value)).First(t => t.StartsWith("<tr><td>" + element, StringComparison.Ordinal));
+    internal static LoadMeter Late(double from = 215) => LoadSelfTest.Meter(("cpu", 0, 360), ("ram", 0, 360), ("gpu", from, 360));
+    /// Un texte de disque ou de mémoire n'a rien à faire sur la ligne de la charge.
+    static bool Foreign(string t) => t.Contains("Gio") || t.Contains("alloués") || t.Contains("comparés") || t.Contains("ichier d'essai");
+
+    /// La charge combinée garde les bilans de ses participants : la fiche doit parler du temps commun, jamais des Gio de la mémoire.
+    static void ReceptionLoad(Action<string, bool> C)
+    {
+        const string Power = "Alimentation";
+        var sys = Machine();
+        string T(double s) => LoadText.Time(s);
+        var late = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late());
+        C("charge partie tard : résultat de même forme qu'un vrai, 145 s communes sur 288 exigées, non concluant, aucun crédit", late is { Status: TestStatus.Skipped, Credit: 0, Planned: 360, Seconds: 360, Cpu.Mode: "all", Ram.Mode: "load", Gpus: [{ Mode: "burn" }], Load: { Elapsed: 360, Common: 145, Required: 288, Complete: false } });
+        bool Told(string t) => t.Contains(T(late.Load!.Elapsed)) && t.Contains(T(late.Load.Common)) && t.Contains(T(late.Load.Required)) && !Foreign(t) && late.Load.Names.All(t.Contains);
+        var s = Sheet(sys, null, null, late);
+        var row = Line(s, Power);
+        C($"charge avec bilan de mémoire auxiliaire : « {row.Work}. {row.Conclusion} »", Told(row.Work + row.Conclusion));
+        C("même ligne dans la page HTML", Told(Line(s.Html(), Power)));
+        C("charge incomplète : pas de coche, l'application l'a constaté, aucune pièce désignée", row is { Mark: "", By: ReceptionSheet.ByApp } && row.Conclusion.Contains("incomplète") && row.Conclusion.Contains("reste à vérifier") && row.Conclusion.Contains("aucune pièce") && s.Alerts.Count == 0 && s.Rows.All(r => r.Mark != "bad"));
+        C("la mémoire n'a pas été testée seule : sa ligne le dit toujours", Line(s, "Mémoire").Work.Contains("Aucun test"));
+        string? saved = Environment.GetEnvironmentVariable("SAUMON_DATA");
+        string dir = Path.Combine(Path.GetTempPath(), "saumon-fiche-" + Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            Environment.SetEnvironmentVariable("SAUMON_DATA", dir);
+            C("après enregistrement et relecture : même ligne, bilan de mémoire toujours là", Store.SaveResults([late]) == null && Store.LoadResults() is [{ Ram.Mode: "load", Load.Common: 145 } back] && Line(Sheet(sys, null, null, back), Power) == row);
+        }
+        finally { Environment.SetEnvironmentVariable("SAUMON_DATA", saved); if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+
+        C("minimum inclusif : 287 s non, 288 et 289 s oui, la fiche suit la décision", new[] { (287d, false), (288, true), (289, true) }.All(x =>
+        {
+            var r = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late(360 - x.Item1));
+            var l = Line(Sheet(sys, null, null, r), Power);
+            return r.Load!.Complete == x.Item2 && r.Status == (x.Item2 ? TestStatus.Ok : TestStatus.Skipped) && l.Mark == (x.Item2 ? "ok" : "") && l.Conclusion.Contains("incomplète") != x.Item2 && l.Work.Contains(T(x.Item1));
+        }));
+        var full = LoadSelfTest.Recorded(sys, Now.AddHours(-2), Late(45));
+        var done = Line(Sheet(sys, null, null, full), Power);
+        C($"charge validée : « {done.Work}. {done.Conclusion} »", done.Mark == "ok" && done.Work.Contains("5 min 15 s") && done.Work.Contains("Sur 6 min") && !done.Conclusion.Contains("6 min validées") && !Foreign(done.Work + done.Conclusion));
+        var cut = LoadSelfTest.Recorded(sys, Now.AddHours(-1), LoadSelfTest.Meter(("cpu", 0, 100), ("ram", 0, 100), ("gpu", 10, 100)), 100, true);
+        C("arrêt demandé : durée écoulée et durée du profil distinctes, arrêt dit", cut.Status == TestStatus.Stopped && Line(Sheet(sys, null, null, cut), Power) is { Mark: "" } c && c.Work.Contains(T(100)) && c.Work.Contains(T(360)) && c.Work.Contains(T(90)) && c.Conclusion.Contains("interrompu"));
+
+        // Bilan principal absent ou inconnu : rien n'est déduit du reste.
+        TestResult Blind(Action<TestResult> change) { var r = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late(0)); change(r); return r; }
+        C("bilan commun absent ou de version inconnue : travail commun inconnu, aucune durée ni mémoire à sa place", new[] { Blind(r => r.Load = null), Blind(r => r.Load!.Format = "load-9"), Blind(r => { r.Load = null; r.Machine = null; }) }.All(r =>
+            Line(Sheet(sys, null, null, r), Power) is { Mark: "" } l && l.Work.Contains("inconnu") && !Foreign(l.Work + l.Conclusion) && !(l.Work + l.Conclusion).Contains("ensemble pendant") && !l.Conclusion.Contains("validées")));
+
+        // Cartes : aucune, ou plusieurs l'une après l'autre.
+        var bare = Machine(); bare.GpuCards = [];
+        var two = Machine(); two.GpuCards!.Add(new() { Id = "abcde2", Name = "Carte graphique B", Driver = "100", Available = true });
+        C("sans carte graphique : dit, et elle n'est pas citée parmi les participants", Line(Sheet(bare, null, null, LoadSelfTest.Recorded(bare, Now.AddHours(-1), LoadSelfTest.Meter(("cpu", 0, 360), ("ram", 0, 360)))), Power) is { Mark: "ok" } b && b.Work.Contains("le processeur et la mémoire ont") && b.Work.Contains("ucune carte graphique"));
+        C("deux cartes : l'une après l'autre, le temps commun ne vaut pas pour chacune", Line(Sheet(two, null, null, LoadSelfTest.Recorded(two, Now.AddHours(-1), Late(0))), Power).Work.Contains("l'une après l'autre"));
+
+        // Ce qui n'est pas une charge complète ne la remplace pas.
+        var pair = Done(sys, TestDef.CpuRam, 0.5);
+        C("charge complète puis comparaison à deux : la charge complète reste décrite", Line(Sheet(sys, null, null, full, pair), Power) == done && Line(Sheet(sys, null, null, pair), Power).Work.Contains("Aucun test"));
+        var sim = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late(0)); sim.Load!.Simulated = true;
+        C("charge simulée : jamais dans la fiche", Proofs.Simulated(sim) && Line(Sheet(sys, null, null, sim), Power) is { By: ReceptionSheet.ByNobody, Mark: "" });
+        var wrong = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late()); wrong.Errors = [Wrong("cpu")]; wrong.Status = TestStatus.Errors;
+        var w = Sheet(sys, null, null, wrong);
+        C("écart vérifié pendant une charge incomplète : première précaution, preuve du processeur et temps commun visibles, aucune autre pièce accusée", w.Alerts.Count > 0 && w.Headline.StartsWith("À traiter", StringComparison.Ordinal) && Line(w, "Processeur").Mark == "bad" && w.Rows.Where(r => r.Mark == "bad").All(r => !r.Element.StartsWith("Mémoire", StringComparison.Ordinal) && !r.Element.StartsWith("Carte graphique", StringComparison.Ordinal))
+            && Line(w, Power).Work.Contains(T(145)) && !Line(w, Power).Conclusion.Contains("aucune pièce"));
+    }
+
+    /// Consultation sans charge : la carte mère n'est pas un disque.
+    static void ReceptionPassive(Action<string, bool> C)
+    {
+        const string Board = "Carte mère";
+        var sys = Machine();
+        var ssd = sys.Disks[0];
+        TestResult Look(SystemInfo on, bool board, double hours, bool known = true) => new()
+        {
+            Id = board ? "board" : ssd.Key, Key = board ? "platform" : ssd.Key, Title = "Consultation", Status = TestStatus.Inventory, Credit = 0, Start = Now.AddHours(-hours), Seconds = 1, Machine = known ? MachineContext.Of(on, Now.AddHours(-hours)) : null,
+            Board = board ? new BoardSummary { Profile = "analyse passive", Topology = ["…"], Paths = [new("Processeur, mémoire, carte graphique, SSD", "non exercés")], Limits = ["arbre des périphériques illisible"] } : null,
+            Disk = board ? null : new DiskSummary { Target = @"C:\", Mode = "state", End = "consultation" },
+        };
+        var both = Sheet(sys, null, null, Look(sys, true, 2), Look(sys, false, 1));
+        var (b, d) = (Line(both, Board), Line(both, "Disque"));
+        C($"carte mère consultée : « {b.Work}. {b.Conclusion} »", b is { Mark: "", By: ReceptionSheet.ByApp } && b.Work.Contains("Inventaire") && b.Work.Contains("interconnexions") && b.Conclusion.Contains("Aucun chemin") && b.Conclusion.Contains("illisible") && !Regex.IsMatch(b.Work + b.Conclusion, "fichier|disque|ntégrité", RegexOptions.IgnoreCase));
+        C($"disque consulté : « {d.Work}. {d.Conclusion} »", d is { Mark: "", By: ReceptionSheet.ByApp } && d.Work.Contains("État du disque") && d.Work.Contains("Aucun fichier de test écrit") && d.Conclusion.Contains("non testée") && !d.Work.Contains("carte mère"));
+        C("mêmes lignes dans la page HTML", Line(both.Html(), Board).Contains(b.Conclusion) && Line(both.Html(), "Disque").Contains(d.Work));
+        var other = Machine(); other.Board = "Carte mère B";
+        C("consultation d'une autre carte mère : ne vaut pas pour celle d'aujourd'hui, et c'est dit", Line(Sheet(sys, null, null, Look(other, true, 2)), Board) is { By: ReceptionSheet.ByNobody, Mark: "" } o && !o.Work.Contains("Inventaire") && o.Conclusion.Contains("différente"));
+        C("ancienne consultation sans relevé des pièces : ce qui manque est dit", Line(Sheet(sys, null, null, Look(sys, true, 2, false)), Board).Conclusion.Contains("non relevées"));
+        var loose = Machine(); loose.Boot = Period.ToUtc(Now.AddHours(-1)); loose.Disks[0] = loose.Disks[0] with { Serial = "" };
+        var before = Machine(); before.Boot = Period.ToUtc(Now.AddDays(-9)); before.Disks[0] = loose.Disks[0];
+        var vague = Look(before, false, 24); (vague.Id, vague.Key) = (loose.Disks[0].Key, loose.Disks[0].Key);
+        C("disque sans numéro de série consulté avant un redémarrage : non attribué", !loose.Disks[0].Stable && Line(Sheet(loose, null, null, vague), "Disque") is { By: ReceptionSheet.ByNobody } v && v.Conclusion.Contains("numéro de série"));
+        C("consultation antérieure à une réparation ou à la réinitialisation : plus retenue", new[] { Sheet(sys, null, new() { ["platform"] = Now.AddHours(-1), [ssd.Key] = Now.AddHours(-1) }, Look(sys, true, 3), Look(sys, false, 2)), Sheet(sys, Reset(sys, 1), null, Look(sys, true, 3), Look(sys, false, 2)) }
+            .All(s => Line(s, "Disque").By == ReceptionSheet.ByNobody && s.Rows.All(r => !r.Work.Contains("Inventaire"))));
+        C("carte mère testée puis consultée : l'essai reste décrit", Line(Sheet(sys, null, null, Run(sys), Look(sys, true, 1)), Board).Work.Contains(BoardSummary.Partial));
+        static TestResult Run(SystemInfo sys) => new() { Id = "board", Key = "platform", Title = "Parcours", Status = TestStatus.Ok, Credit = 0, Start = Now.AddHours(-3), Seconds = 120, Planned = 120, Machine = MachineContext.Of(sys), Board = new BoardSummary { Verdict = BoardSummary.Partial, Paths = [new("Processeur et mémoire", "exercé")] } };
+    }
+
+    static Period Reset(SystemInfo sys, double hours) => Period.Resolve(Period.Empty.WithReset(Period.ToUtc(Now.AddHours(-hours)), sys.Disks, "recette"), PeriodState.Active, Period.ToUtc(Now));
+
+    /// La coche décrit l'essai affiché, pas un succès plus ancien ni une autre pièce.
+    static void ReceptionHistory(Action<string, bool> C)
+    {
+        var sys = Machine();
+        TestResult Cpu(double hours, TestStatus st = TestStatus.Ok, SystemInfo? on = null) { var r = Done(on ?? sys, "cpu", hours, st); r.Cpu = new() { Complete = st == TestStatus.Ok, Mode = "full", Credit = r.Credit ?? 0, Planned = 480, Elapsed = 480 }; return r; }
+        ReceptionRow P(params TestResult[] r) => Line(Sheet(sys, null, null, r), "Processeur");
+        var ok = P(Cpu(5));
+        C("essai réussi : coche et minutes validées", ok is { Mark: "ok" } && ok.Conclusion.Contains("8 min validées"));
+        foreach (var st in new[] { TestStatus.Stopped, TestStatus.Skipped })
+        {
+            TestResult[] r = [Cpu(5), Cpu(1, st)];
+            var d = Diagnosis.Build(sys, new(), [.. r]);
+            var now = P(r);
+            C($"réussi puis « {Report.StatusText(st)} » : verdict toujours favorable, mais pas de coche sur l'essai incomplet, et le succès reste cité", d.Components.First(c => c.Key == "cpu") is { Verdict: Verdict.Clean, Passed.Count: 1 } && now.Mark == "" && now.Conclusion.Contains("aucune minute validée") && now.Conclusion.Contains("réussi"));
+            int Open(params TestResult[] x) => int.Parse(Regex.Match(Sheet(sys, null, null, x).Headline, @"(\d+) points? reste").Groups[1].Value);
+            C("le nombre de points à vérifier suit la coche", Open(r) == Open(Cpu(5)) + 1);
+        }
+        var back = P(Cpu(5, TestStatus.Stopped), Cpu(1));
+        C("interrompu puis réussi : coche, l'essai interrompu reste cité", back.Mark == "ok" && back.Conclusion.Contains("8 min validées") && back.Conclusion.Contains("interrompu"));
+        var load = LoadSelfTest.Recorded(sys, Now.AddHours(-3), Late(0)); var weak = LoadSelfTest.Recorded(sys, Now.AddHours(-1), Late());
+        C("charge validée puis charge incomplète : pas de coche, le succès reste cité", Line(Sheet(sys, null, null, load, weak), "Alimentation") is { Mark: "" } l && l.Work.Contains("2 min 25 s") && l.Conclusion.Contains("réussi") && Line(Sheet(sys, null, null, weak, LoadSelfTest.Recorded(sys, Now.AddMinutes(-20), Late(0))), "Alimentation").Mark == "ok");
+        C("ordre du fichier sans effet : le plus récent est décrit", P(Cpu(1, TestStatus.Stopped), Cpu(5)).Mark == "");
+
+        // Réparation, réinitialisation, remplacement.
+        C("succès antérieur à une réparation : ne réapparaît pas", Line(Sheet(sys, null, new() { ["cpu"] = Now.AddHours(-3) }, Cpu(5)), "Processeur") is { By: ReceptionSheet.ByNobody, Mark: "" } && Line(Sheet(sys, null, new() { ["cpu"] = Now.AddHours(-3) }, Cpu(5), Cpu(1, TestStatus.Stopped)), "Processeur") is { Mark: "" } rep && !rep.Conclusion.Contains("réussi"));
+        C("réinitialisation puis annulation : retiré, puis identique à l'origine", Line(Sheet(sys, Reset(sys, 3), null, Cpu(5)), "Processeur").By == ReceptionSheet.ByNobody && Line(Sheet(sys, Period.Empty, null, Cpu(5)), "Processeur") == ok);
+        var old = Machine(); old.Cpu = "Processeur B";
+        var swapped = P(Cpu(5, on: old));
+        C("processeur remplacé : aucun succès transféré, l'ancien essai est expliqué", swapped is { By: ReceptionSheet.ByNobody, Mark: "" } && swapped.Conclusion.Contains("processeur différent"));
+        var tuned = Machine(); tuned.Ram = "2 × 16 Go Marque X à 4800 MT/s";
+        var set = Done(tuned, "ram", 5, TestStatus.Stopped); set.Ram = RamSelfTest.Passed(8, set.Start).Ram;
+        C("réglages de mémoire changés : l'ancien essai ne vaut plus, sans parler d'une réussite qui n'a pas eu lieu", Line(Sheet(sys, null, null, set), "Mémoire") is { By: ReceptionSheet.ByNobody, Mark: "" } t && t.Conclusion.Contains("réglages de la mémoire changés") && !t.Conclusion.Contains("réussite"));
+        C("processeur ou carte graphique remplacés : la charge combinée ne vaut plus pour ce PC", new[] { old, new Func<SystemInfo>(() => { var g = Machine(); g.GpuCards = [new() { Id = "fffff9", Name = "Autre carte", Available = true }]; return g; })() }.All(on => Line(Sheet(sys, null, null, LoadSelfTest.Recorded(on, Now.AddHours(-2), Late(0))), "Alimentation") is { By: ReceptionSheet.ByNobody, Mark: "" } p && p.Conclusion.Contains("différent")));
+        var gone = Done(sys, "gpu:zzzzz9", 2); gone.Gpus = [new() { Target = new() { Id = "zzzzz9", Name = "Carte retirée" }, Mode = "full", Complete = true }];
+        C("carte graphique retirée : pas de coche pour une carte absente", Line(Sheet(sys, null, null, gone), "Carte graphique · Carte retirée").Mark == "");
+        var legacy = Cpu(5); legacy.Machine = null;
+        C("essai d'une ancienne version, sans relevé des pièces : décrit, limite dite, pas de coche", P(legacy) is { Mark: "", By: ReceptionSheet.ByApp } g && g.Conclusion.Contains("non relevées"));
+        var ram = Done(sys, "ram", 2); ram.Ram = null;
+        C("mémoire sans bilan : la zone vérifiée est dite inconnue, pas de coche", Line(Sheet(sys, null, null, ram), "Mémoire") is { Mark: "" } m && m.Work.Contains("sans bilan"));
     }
 
     /// D08 et D09 : chronologie stable, alerte indépendante gardée, fichiers inattendus.

@@ -115,6 +115,18 @@ public static class LoadText
     static string Cap(string s) => char.ToUpperInvariant(s[0]) + s[1..];
     static string And(IReadOnlyList<string> l) => l.Count < 2 ? string.Concat(l) : $"{string.Join(", ", l.Take(l.Count - 1))} et {l[^1]}";
 
+    /// Pour la fiche de réception : durée écoulée, durée du profil si elle diffère, temps commun mesuré et minimum exigé. Sans conclusion.
+    public static string Shared(LoadSummary s)
+    {
+        string text = $"Sur {Time(s.Elapsed)} de test{(Time(s.Elapsed) == Time(s.Planned) ? "" : $" pour un profil de {Time(s.Planned)}")}, "
+            + (s.Paths.Count < 2 ? "rien n'a été chargé en même temps" : And([.. s.Names]) + (s.Common < 1 ? " n'ont jamais travaillé ensemble" : $" ont travaillé ensemble pendant environ {Time(s.Common)}"))
+            + $". Le minimum prévu était de {Time(s.Required)}";
+        foreach (var p in s.Paths.Where(p => p.Detail != "")) text += $". {Cap(p.Name)} {p.Detail}";
+        if (s.Excluded != "") text += $". {Cap(s.Excluded)}";
+        else if (s.Paths.All(p => p.Kind != "gpu")) text += ". Aucune carte graphique n'a participé";
+        return s.Seen.Count > 1 ? text + $". Les {s.Seen.Count} cartes graphiques ont travaillé l'une après l'autre : ce temps ne vaut pas pour chacune" : text;
+    }
+
     /// clean : aucun écart, aucun incident relevé pendant l'essai.
     public static string Conclusion(LoadSummary s, bool clean)
     {

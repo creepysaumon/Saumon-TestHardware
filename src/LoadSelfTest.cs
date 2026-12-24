@@ -15,8 +15,27 @@ public static class LoadSelfTest
     static RamSummary Ram(bool complete = true, string mode = "load") => new() { Mode = mode, Complete = complete };
     static GpuSummary Gpu(string id, bool complete = true, string mode = "burn", long trips = 9) => new() { Target = Card(id), Mode = mode, Complete = complete, RoundTrips = trips, End = GpuSummary.Done };
 
+    /// Charge combinée fictive, de la même forme qu'un résultat enregistré : bilans des participants, bilan commun, statut et crédit donnés par le vrai coordinateur.
+    internal static TestResult Recorded(SystemInfo sys, DateTime at, LoadMeter meter, double elapsed = 360, bool stopped = false, string? card = null)
+    {
+        var def = TestDef.Plan(sys, Depth.Standard, gpuCard: card).First(t => t.Id == "power");
+        const long zone = 8L << 30;
+        var r = new TestResult
+        {
+            Id = def.Id, Key = def.Key, Title = def.Title, Profile = def.Profile, Start = at, Seconds = elapsed, Planned = def.Seconds, Machine = MachineContext.Of(sys, at), Campaign = at,
+            Cpu = new() { Complete = !stopped, Mode = "all", Profile = "Charge soutenue", Planned = def.Seconds, Elapsed = elapsed, End = stopped ? "arrêté" : "terminé" },
+            Ram = new() { Engine = MemoryTest.EngineName, Mode = "load", Profile = "Charge combinée", Planned = def.Seconds, Elapsed = elapsed, Complete = !stopped, End = stopped ? RamSummary.Stopped : RamSummary.Done, SegmentBytes = 64L << 20, Committed = zone,
+                Filled = zone * 8, Compared = zone * 16, Distinct = zone, Full = zone, Memory = new() { Installed = 32L << 30, Usable = 32L << 30, Available = 20L << 30, Target = zone, Allocated = zone, Locked = zone } },
+        };
+        if (def.LoadGpus.Length > 0) r.Gpus = [.. def.LoadGpus.Select(id => new GpuSummary { Target = sys.GpuCards!.First(c => c.Id == id), Mode = "burn", Profile = "Charge de calcul", Planned = def.Seconds, Elapsed = meter.Of("gpu"), Complete = !stopped, RoundTrips = 9, End = stopped ? GpuSummary.Stopped : GpuSummary.Done })];
+        List<TestRunner.Outcome> codes = [.. def.Workers.Select(_ => stopped ? TestRunner.Outcome.Skipped : TestRunner.Outcome.Finished)];
+        r.Load = TestRunner.Combined(def, r, codes, meter, "");
+        TestRunner.Conclude(def, r, codes, stopped, new() { Since = at }, at.AddSeconds(elapsed));
+        return r;
+    }
+
     /// Travail terminé toutes les secondes entre deux dates.
-    static LoadMeter Meter(params (string Path, double From, double To)[] work)
+    internal static LoadMeter Meter(params (string Path, double From, double To)[] work)
     {
         var m = new LoadMeter();
         foreach (var (path, from, to) in work) { long beat = 0; for (double t = from; t <= to + 1e-9; t++) m.See(path, ++beat, t); }

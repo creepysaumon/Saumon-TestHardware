@@ -323,7 +323,7 @@ Chaque signe est daté. Les tests réussis **après** lui l'atténuent puis le l
 
 ## Guides : l'onglet pour décider
 
-- **Vérifier une machine d'occasion** : une fiche de réception, à garder en fichier HTML. Elle sépare ce que l'application a vérifié, ce que vous avez constaté et ce que personne n'a essayé. Ni note, ni certificat.
+- **Vérifier une machine d'occasion** : une fiche de réception, à garder en fichier HTML. Elle sépare ce que l'application a vérifié, ce que vous avez constaté et ce que personne n'a essayé. Chaque ligne décrit le dernier essai de la pièce présente ; ✓ seulement s'il est allé au bout. Une charge combinée y montre le temps passé vraiment ensemble et le minimum prévu. Ni note, ni certificat.
 - **Isoler l'origine d'un problème** : un seul essai proposé à la fois, à durée égale, avec ce que chaque réponse permettrait de dire. Aucune charge plus forte n'est proposée après un arrêt du PC, un écart établi ou des données en danger.
 - **Comparer avant et après** : deux campagnes côte à côte. Si les durées, le profil ou les pièces diffèrent, l'application le dit au lieu de conclure.
 - **Départager deux barrettes** : l'ordre des échanges à faire PC éteint, et la conclusion permise par vos réponses.

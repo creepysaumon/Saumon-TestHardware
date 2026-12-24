@@ -20,7 +20,7 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
 
     public static ReceptionSheet Of(SystemInfo sys, Diagnosis d, IReadOnlyList<TestResult> results, IReadOnlyList<NoteEntry> notes, DateTime? at = null)
     {
-        var valid = results.Where(r => !Proofs.Simulated(r) && (d.ResetAt is not { } reset || Period.ToUtc(r.Start) > Period.ToUtc(reset))).ToList();
+        var valid = results.Where(r => !Proofs.Simulated(r) && (d.ResetAt is not { } reset || Period.ToUtc(r.Start) > Period.ToUtc(reset))).OrderBy(r => Period.ToUtc(r.Start)).ToList();
         var top = Summary.Of(d, sys, results);
         var here = MachineContext.Of(sys);
         List<string> inventory = [$"Processeur : {Or(sys.Cpu)}", $"Mémoire vive : {Or(sys.Ram)}", $"Carte mère : {Or(sys.Board)}{(sys.Bios == "" ? "" : $", BIOS {sys.Bios}")}",
@@ -32,16 +32,17 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
         var rows = new List<ReceptionRow>();
         foreach (var x in d.Components.Where(x => x.Key is not "software"))
         {
-            var r = valid.LastOrDefault(r => r.Key == x.Key && r.Status != TestStatus.Inventory && (r.Id == x.Key || x.Key == "platform") && Identity.Of(r, x.Key, sys) == Fit.Same);
-            bool state = r == null && valid.Any(r => r.Key == x.Key && r.Status == TestStatus.Inventory);
-            bool passed = x.Verdict == Verdict.Clean && r != null;
+            // Essais et consultations suivent les mêmes règles de période, de réparation et d'identité. Un essai à deux participants compare : il ne remplace pas la charge complète.
+            var mine = valid.Where(r => r.Key == x.Key && (r.Id == x.Key || x.Key == "platform") && (x.Since is not { } s || Period.ToUtc(r.Start) > Period.ToUtc(s))).ToList();
+            var tests = mine.Where(r => r.Status != TestStatus.Inventory && Elsewhere(r, x.Key, sys) == "").ToList();
+            var r = tests.LastOrDefault() ?? mine.LastOrDefault(r => r.Status == TestStatus.Inventory && Elsewhere(r, x.Key, sys) == "");
             bool bad = x.Verdict >= Verdict.Watch;
-            string work = r == null ? state ? "État consulté, aucun fichier d'essai écrit" : "Aucun test" : Work(r);
-            string end = bad ? $"{x.VerdictText} : voir les preuves dans le rapport complet."
-                : r == null ? state ? "Intégrité sur fichier non testée." : "Rien n'est connu de sa stabilité."
-                : r.Status == TestStatus.Ok ? $"Aucun écart sur ce qui a été vérifié{(r.Credit is > 0 and var ok ? $", {PlanText.Length(ok)} validées" : ", aucune durée validée")}.{Scope(x.Key)}"
-                : $"Essai {Report.StatusInline(r)} : profil incomplet, aucune minute validée.{Scope(x.Key)}";
-            rows.Add(new(x.Title, work, end, r == null && !state ? ByNobody : ByApp, bad ? "bad" : passed ? "ok" : ""));
+            string end = r != null ? End(r, x.Key) + Before(tests, x.Key)
+                : mine.LastOrDefault() is { } old ? $"{(old.Status == TestStatus.Inventory ? "Une consultation" : "Un essai")} du {old.Start:dd/MM/yyyy} reste dans l'historique, sans valoir ici : {Lower(Elsewhere(old, x.Key, sys))}."
+                : bad ? "" : "Rien n'est connu de sa stabilité.";
+            if (bad) end = $"{x.VerdictText} : voir les preuves dans le rapport complet. {end}".TrimEnd();
+            // La coche décrit l'essai affiché : un succès plus ancien reste cité, il ne la donne pas.
+            rows.Add(new(x.Title, r == null ? mine.Count == 0 ? "Aucun test" : "Aucun test attribuable à ce matériel" : Work(r, x.Key), end, r == null ? ByNobody : ByApp, bad ? "bad" : x.Verdict == Verdict.Clean && r != null && Passed(r, x.Key) ? "ok" : ""));
         }
         var humans = HumanChecks.All.Select(h => HumanChecks.Last(notes, h.Name) switch
         {
@@ -60,17 +61,90 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
     }
 
     static string Or(string s) => s == "" ? "non relevé" : s;
-    static string Scope(string key) => key.StartsWith("gpu", StringComparison.Ordinal) ? " Rendu 3D non exercé." : key.StartsWith("disk:", StringComparison.Ordinal) ? " Fichier d'essai seulement." : key == "power" ? " Aucun composant désigné, l'alimentation n'est pas mesurée." : "";
+    static string Scope(string key) => key.StartsWith("gpu", StringComparison.Ordinal) ? " Rendu 3D non exercé." : key.StartsWith("disk:", StringComparison.Ordinal) ? " Fichier d'essai seulement." : key == "power" ? " L'alimentation elle-même n'est pas mesurée." : "";
 
-    static string Work(TestResult r) => r switch
+    static string Lower(string s) => s == "" ? s : char.ToLowerInvariant(s[0]) + s[1..];
+    static bool Is(string key, string kind) => key.StartsWith(kind, StringComparison.Ordinal);
+
+    /// Pourquoi ce résultat ne concerne pas la pièce d'aujourd'hui ; vide : rien ne s'y oppose.
+    static string Elsewhere(TestResult r, string key, SystemInfo sys)
     {
-        { Ram: { } m } => $"{DiskSummary.Size(m.Memory.Allocated)} alloués, {DiskSummary.Size(m.Full)} comparés à toutes les étapes prévues" + (m.Distinct > m.Full ? $", {DiskSummary.Size(m.Distinct - m.Full)} partiels" : ""),
-        { Load: { } l } => $"Charge de {LoadText.Time(l.Elapsed)}, {LoadText.Time(l.Common)} vraiment en même temps",
-        { Disk: { } k } => k.Written == 0 ? $"Aucune donnée écrite ({(k.Missing.FirstOrDefault() ?? k.End)})" : $"Fichier d'essai : {k.Coverage}",
-        { Gpus: { Count: > 0 } } => $"Calcul et mémoire de la carte, {PlanText.Length(r.Seconds)}",
-        { Board: { } b } => b.Verdict,
-        _ => $"Calculs vérifiés, {PlanText.Length(r.Seconds)}",
+        if (key == "power")
+            return new[] { "cpu", "ram" }.Select(k => Elsewhere(r, k, sys)).FirstOrDefault(s => s != "")
+                ?? (sys.GpuCards is { } cards && r.Load?.Expected.Any(id => cards.All(c => c.Id != id)) == true ? "Carte graphique différente de celle d'aujourd'hui" : "");
+        if (key == "platform") return r.Machine is { Board: not "" } m && sys.Board != "" && m.Board != sys.Board ? "Carte mère différente de celle d'aujourd'hui" : "";
+        if (Is(key, "gpu:")) return sys.GpuCards is { } g && g.All(c => c.Key != key) ? "Cette carte n'est pas détectée aujourd'hui" : "";
+        return Identity.Of(r, key, sys) is var fit && fit == Fit.Same ? "" : fit == Fit.Adjusted ? "Réglages de la mémoire changés depuis" : Identity.Why(key, fit);
+    }
+
+    /// Ancien fichier sans relevé des pièces présentes. Un disque ou une carte graphique précise porte son propre repère.
+    static bool Unlisted(TestResult r, string key) => r.Machine == null && !Is(key, "disk:") && !Is(key, "gpu:");
+
+    /// Le bilan qui décrit cet essai, choisi d'après le test demandé : ceux des participants d'une charge combinée ne le remplacent jamais.
+    static bool Reported(TestResult r, string key) => key switch
+    {
+        "power" => r.Load is { Format: LoadSummary.Version },
+        "ram" => r.Ram is { Format: RamSummary.Version },
+        "cpu" => r.Cpu != null,
+        "platform" => r.Board != null,
+        _ => Is(key, "disk:") ? r.Disk != null : r.Gpus is { Count: > 0 } g && g.All(x => x.Format == GpuSummary.Version),
     };
+
+    static bool Passed(TestResult r, string key) => r.Status == TestStatus.Ok && Diagnosis.Earned(r) > 0 && Reported(r, key) && !Unlisted(r, key);
+
+    static string Work(TestResult r, string key)
+    {
+        if (r.Status == TestStatus.Inventory) return key == "platform" ? "Inventaire de la carte mère et des interconnexions" : "État du disque consulté. Aucun fichier de test écrit";
+        string time = PlanText.Length(r.Seconds);
+        if (!Reported(r, key)) return key == "power" ? $"Essai de {time}, travail commun inconnu" : $"Essai de {time}, sans bilan reconnu : ce qui a été vérifié n'est pas connu";
+        return key switch
+        {
+            "power" => LoadText.Shared(r.Load!),
+            "ram" => $"{DiskSummary.Size(r.Ram!.Memory.Allocated)} alloués, {DiskSummary.Size(r.Ram.Full)} comparés à toutes les étapes prévues" + (r.Ram.Distinct > r.Ram.Full ? $", {DiskSummary.Size(r.Ram.Distinct - r.Ram.Full)} partiels" : ""),
+            "cpu" => $"Calculs vérifiés, {time}",
+            "platform" => r.Board!.Verdict,
+            _ when Is(key, "disk:") => r.Disk!.Written == 0 ? $"Aucune donnée écrite ({r.Disk.Missing.FirstOrDefault() ?? r.Disk.End})" : $"Fichier d'essai : {r.Disk.Coverage}",
+            _ => $"Calcul et mémoire de la carte, {time}",
+        };
+    }
+
+    static string Ended(TestResult r) => r.Status switch
+    {
+        TestStatus.Errors => "Erreurs relevées pendant l'essai", TestStatus.Crashed => "Le test a planté", TestStatus.PcCrash => "Le PC s'est arrêté pendant l'essai", TestStatus.AppCrash => "L'application s'est arrêtée pendant l'essai",
+        TestStatus.Stopped => "Essai interrompu", _ => "Essai non concluant",
+    };
+
+    static string End(TestResult r, string key)
+    {
+        string old = Unlisted(r, key) ? " Pièces présentes non relevées par cette ancienne version : rien ne dit que c'étaient celles d'aujourd'hui." : "";
+        if (r.Status == TestStatus.Inventory)
+            return key != "platform" ? "Intégrité sur fichier non testée." + old
+                : "Aucun chemin sollicité sous charge." + (r.Board == null ? " Bilan non enregistré." : r.Board.Limits.Count > 0 ? $" Limite de lecture : {string.Join(" ; ", r.Board.Limits)}." : "") + old;
+        if (key == "power") return Combined(r) + Scope(key) + old;
+        if (r.Status != TestStatus.Ok) return $"{Ended(r)} : profil incomplet, aucune minute validée.{Scope(key)}{old}";
+        return $"Aucun écart signalé{(Reported(r, key) ? " sur ce qui a été vérifié" : "")}{(Passed(r, key) ? $", {PlanText.Length(Diagnosis.Earned(r))} validées" : ", aucune durée validée ici")}.{Scope(key)}{old}";
+    }
+
+    /// Charge combinée : la durée du profil validé n'est jamais présentée comme du travail commun.
+    static string Combined(TestResult r)
+    {
+        bool clean = r.Errors.Count == 0 && r.Windows is not { Count: > 0 } && r.Status is TestStatus.Ok or TestStatus.Skipped or TestStatus.Stopped;
+        if (!Reported(r, "power"))
+            return (r.Status == TestStatus.Ok ? "" : Ended(r) + ". ") + (r.Load == null ? "Le temps passé ensemble n'a pas été enregistré" : "Le bilan vient d'une version non reconnue") + " : rien n'est conclu sur la stabilité de l'ensemble.";
+        var s = r.Load!;
+        if (r.Status == TestStatus.Ok && s.Complete) return "Charge combinée menée au bout, aucun écart relevé.";
+        return (s.Complete ? $"{Ended(r)}, charge non validée." : "Charge combinée incomplète." + (r.Status is TestStatus.Ok or TestStatus.Skipped ? "" : $" {Ended(r)}."))
+            + (s.Halt != "" ? $" Tout a été arrêté : {s.Halt}." : "") + " La stabilité sur la durée prévue reste à vérifier." + (clean ? " Ce résultat ne désigne aucune pièce défectueuse." : "");
+    }
+
+    /// L'autre issue la plus proche, pour qu'un succès puis un arrêt, ou l'inverse, restent tous deux visibles.
+    static string Before(List<TestResult> tests, string key)
+    {
+        if (tests.Count < 2) return "";
+        var past = tests.Take(tests.Count - 1);
+        if (!Passed(tests[^1], key)) return past.LastOrDefault(r => Passed(r, key)) is { } ok ? $" Un essai réussi du {ok.Start:dd/MM/yyyy à HH:mm} reste dans l'historique." : "";
+        return tests[^2] is { Status: not TestStatus.Ok } cut ? $" Avant lui, le {cut.Start:dd/MM/yyyy à HH:mm} : {Lower(Ended(cut))}." : "";
+    }
 
     /// Temps réel de chaque niveau sur ce PC : essais séparés d'abord, sans aucune écriture.
     public static List<(Depth Depth, string Name, string Text, List<TestDef> Tests)> Levels(SystemInfo sys, Timing? timing = null) =>

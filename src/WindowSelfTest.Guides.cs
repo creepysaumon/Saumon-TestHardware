@@ -36,6 +36,37 @@ public static partial class WindowSelfTest
         Close(w);
     }
 
+    /// Fiche de réception relue depuis l'historique, dans la vraie fenêtre : charge partie tard avec bilan de mémoire auxiliaire, carte mère et disque seulement consultés.
+    static void Received(Action<string, bool> C, Func<string> data)
+    {
+        string dir = data();
+        var host = new Host(dir, _ => Short(), new DiskSelfTest.SimDisk(1, "SERIE-SECRETE", 'T')) { Gpus = ([DemoHost.Card("u1111aaaa", "Carte de recette")], "") };
+        var w = Open(host, _ => Answer.Yes);
+        Until(() => w.Sheet().Rows.Any(r => r.Element.Contains("Carte de recette")));
+        var sys = (SystemInfo)typeof(MainWindow).GetField("_sys", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(w)!;
+        Close(w);
+        var disk = sys.Disks[0];
+        TestResult Look(string id, string key, int minutes) => new() { Id = id, Key = key, Title = "Consultation", Status = TestStatus.Inventory, Credit = 0, Start = DateTime.Now.AddMinutes(-minutes), Seconds = 1, Machine = MachineContext.Of(sys) };
+        var board = Look("board", "platform", 20); board.Board = new() { Profile = "analyse passive", Topology = ["…"], Paths = [new("USB, réseau, audio", "observés passivement, non exercés")] };
+        var state = Look(disk.Key, disk.Key, 10); state.Disk = new() { Target = disk.TestPath, Mode = "state", End = "consultation" };
+        C("fiche : résultats rangés dans le stockage de recette", Store.SaveResults([LoadSelfTest.Recorded(sys, DateTime.Now.AddMinutes(-40), GuideSelfTest.Late()), board, state]) == null);
+        w = Open(host, _ => Answer.Yes);
+        w.GuidesTab.IsSelected = true;
+        Until(() => Texts(w.GuidesPanel).Contains("travaillé ensemble"), 5);
+        string html = w.Sheet().Html();
+        string Seen(string element) => Ui.Find<TextBlock>(w.GuidesPanel).Select(t => t.Text).FirstOrDefault(t => t.StartsWith("○ " + element, StringComparison.Ordinal) || t.StartsWith("✓ " + element, StringComparison.Ordinal) || t.StartsWith("▲ " + element, StringComparison.Ordinal)) ?? "";
+        string load = Seen("Alimentation"), mother = Seen("Carte mère"), drive = Seen("Disque");
+        C($"fiche affichée, charge partie tard : « {load} »", load.StartsWith("○", StringComparison.Ordinal) && load.Contains("6 min") && load.Contains("2 min 25 s") && load.Contains("4 min 48 s") && load.Contains("incomplète") && !load.Contains("Gio"));
+        C($"fiche affichée, carte mère consultée : « {mother} »", mother.StartsWith("○", StringComparison.Ordinal) && mother.Contains("Inventaire") && !mother.Contains("fichier") && !mother.Contains("Intégrité"));
+        C($"fiche affichée, disque consulté : « {drive} »", drive.StartsWith("○", StringComparison.Ordinal) && drive.Contains("État du disque") && drive.Contains("non testée"));
+        C("fiche enregistrée : mêmes textes, constatés par l'application, sans coche ni alerte", new[] { ("Alimentation", load), ("Carte mère", mother), ("Disque", drive) }.All(x => GuideSelfTest.Line(html, x.Item1) is var line && w.Sheet().Rows.First(r => r.Element.StartsWith(x.Item1, StringComparison.Ordinal)) is { Mark: "", By: ReceptionSheet.ByApp } row
+            && line.Contains($"<td>{row.Work}</td><td>{row.Conclusion}</td><td>{ReceptionSheet.ByApp}</td>") && x.Item2 == $"○ {row.Element} : {row.Work}. {row.Conclusion}"));
+        // Le disque de recette porte sa série dans son nom de modèle : on regarde donc tout le reste de la page.
+        C("fiche enregistrée : ni série, ni repère de carte, ni compte, ni nom de PC", new[] { "SERIE-SECRETE", "u1111aaaa", Environment.UserName, Environment.MachineName, dir }.All(x => !html.Replace(disk.Title, "").Contains(x, StringComparison.OrdinalIgnoreCase)));
+        C("fiche : rien n'a été lancé", host.Loads.Count == 0);
+        Close(w);
+    }
+
     static void Guided(Action<string, bool> C, Func<string> data)
     {
         string dir = data();
