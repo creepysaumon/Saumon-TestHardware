@@ -1,6 +1,6 @@
 # Diagnostics défendables : rapport de livraison
 
-Branche locale `feature/diagnostics-defendables`. Rien n'a été poussé, fusionné ni publié. Aucun test de charge, aucun fichier d'essai et aucun réglage n'ont touché le PC de développement.
+Rapport écrit avant publication, sur la branche `feature/diagnostics-defendables`. Le mainteneur a ensuite décidé de publier en 0.2.4, sans attendre les essais réels conseillés en section 6 ; la note de version le dit. Aucun test de charge, aucun fichier d'essai et aucun réglage n'ont touché le PC de développement.
 
 ## 1. Point de départ et constats
 
