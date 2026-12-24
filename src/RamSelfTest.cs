@@ -90,6 +90,16 @@ public static unsafe class RamSelfTest
         return r;
     }
 
+    /// Mémoire que le vrai moteur viserait avec cette place disponible. Windows simulé refuse toute réservation : rien n'est alloué.
+    internal static long Target(long available, double seconds, string args) =>
+        Go(FormattableString.Invariant($"seconds={seconds:0} {args}").Trim(), 0, s => { s.Words = (64L << 20) / 8; s.Free = available; s.Grants = 0; }).Sum?.Memory.Target ?? 0;
+
+    /// Relectures obligatoires d'un plan, toutes faites, dans le sens que le plan leur donne.
+    internal static List<RamSlot> Slots(RamPlan plan, int segments) => [.. plan.Mandatory.SelectMany(m => Enumerable.Range(0, m.Slots).Select(k =>
+        new RamSlot(m.Name, m.Kind == RamStepKind.Permute ? RamSummary.Shuffled : (k == 0 ? m.Down1 : m.Down2) ? RamSummary.Descending : RamSummary.Up, k == 0 ? RamSummary.Straight : RamSummary.Opposite, true, segments, segments, 0)))];
+    /// Huit lecteurs au placement vérifié, qui se partagent ces segments.
+    internal static List<RamReader> Readers(long segments) => [.. Enumerable.Range(0, 8).Select(i => new RamReader(i, $"Cœur {i}", true, segments / 8, 0))];
+
     /// Essai complet et sans écart, comme il serait enregistré : sert aussi aux règles de diagnostic.
     public static TestResult Passed(double minutes, DateTime at)
     {
@@ -99,11 +109,10 @@ public static unsafe class RamSelfTest
         bool deep = plan.Mandatory.Any(m => m.Kind == RamStepKind.Retain), walk = plan.Mandatory.Any(m => m.Kind == RamStepKind.Walk);
         var sum = new RamSummary
         {
-            Engine = MemoryTest.EngineName, Mode = "full", Profile = plan.Name, Planned = s, Elapsed = s, SegmentBytes = seg, Committed = zone, Filled = zone * 8, Compared = zone * 16, Distinct = zone, Full = zone, Complete = true, Credit = plan.Technical ? 0 : s, Technical = plan.Technical,
+            Engine = MemoryTest.EngineName, Mode = "full", Profile = plan.Name, Planned = s, Elapsed = s, SegmentBytes = seg, Committed = zone, Filled = zone * 24, Compared = zone * 16, Distinct = zone, Full = zone, Crossed = plan.Mandatory.Any(m => m.Cross) ? zone : 0, Complete = true, Credit = plan.Technical ? 0 : s, Technical = plan.Technical,
             End = RamSummary.Done, WalkPositions = walk ? 64 : 0, WalkBytes = walk ? 48L << 20 : 0, Retained = deep ? zone : 0, RetainedFor = deep ? 60 : 0, Cycles = 1,
             Memory = new() { Installed = 16L << 30, Usable = 16L << 30, Available = 9L << 30, Margin = MemoryTest.Margin, Floor = MemoryTest.Floor, Target = zone, Allocated = zone, Locked = zone },
-            Slots = [.. plan.Mandatory.SelectMany(m => Enumerable.Range(0, m.Slots).Select(k => new RamSlot(m.Name, m.Kind == RamStepKind.Permute ? RamSummary.Shuffled : RamSummary.Up, k == 0 ? RamSummary.Straight : RamSummary.Opposite, true, 64, 64, 0)))],
-            Readers = [.. Enumerable.Range(0, 8).Select(i => new RamReader(i, $"Cœur {i}", true, 128, 0))],
+            Slots = Slots(plan, 64), Readers = Readers(16 * 64),
         };
         return new() { Id = "ram", Key = "ram", Title = "Mémoire vive", Status = TestStatus.Ok, Start = at, Seconds = s, Planned = s, Credit = sum.Credit, Ram = sum, WindowsReadable = true };
     }

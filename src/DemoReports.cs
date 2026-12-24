@@ -2,6 +2,8 @@
 // Copyright (C) 2026 CreepySaumon
 
 using Saumon.Core;
+using Saumon.Workers;
+using Period = Saumon.Core.Period;
 
 namespace Saumon;
 
@@ -35,6 +37,13 @@ public static class DemoReports
     /// Machine d'occasion fictive : mémoire vérifiée en partie, carte graphique calculée seulement, écriture refusée sur D:, charge combinée où la carte est partie tard, une prise USB sur deux essayée.
     internal static ReceptionSheet Reception(DateTime at)
     {
+        var (s, results, notes) = ReceptionData(at);
+        return ReceptionSheet.Of(s, Diagnosis.Build(s, new EventHistory { Since = at.AddDays(-60) }, results, [], at, Period.Empty), results, notes, at);
+    }
+
+    /// Machine, essais et notes de cette fiche.
+    internal static (SystemInfo Sys, List<TestResult> Results, List<NoteEntry> Notes) ReceptionData(DateTime at)
+    {
         var s = Equipped();
         string card = s.GpuCards![0].Key;
         TestResult R(string id, string title, double hours, TestStatus status, double credit, int seconds) => new() { Id = id, Key = id, Title = title, Status = status, Start = at.AddHours(-hours), Seconds = seconds, Planned = seconds, Credit = credit, WindowsReadable = true, Machine = MachineContext.Of(s, at.AddHours(-hours)) };
@@ -42,31 +51,54 @@ public static class DemoReports
         var disk = R(s.Disks[1].Key, "Disque " + s.Disks[1].Title, 3, TestStatus.Skipped, 0, 1);
         disk.Disk = new DiskSummary { Target = @"D:\", End = DiskSummary.Refused, Missing = ["vous n'avez pas autorisé d'écriture sur ce disque pour cette campagne"] };
         var gpu = R(card, "Carte graphique · Carte graphique fictive A", 4, TestStatus.Ok, 480, 480);
-        gpu.Gpus = [new() { Target = s.GpuCards[0], Mode = "full", Profile = "Standard · 8 min", Planned = 480, Elapsed = 480, Complete = true, Credit = 480, End = GpuSummary.Done }];
-        List<TestResult> results = [ram, gpu, disk, LoadSelfTest.Recorded(s, at.AddHours(-2), LateLoad())];
+        gpu.Gpus = [FullGpu(s.GpuCards[0])];
+        List<TestResult> results = [ram, gpu, disk, LateRun(s, at.AddHours(-2))];
         List<NoteEntry> notes = [new() { At = at.AddHours(-1), Kind = NoteEntry.Check, Subject = "Prises USB avant", Outcome = NoteEntry.Good }, new() { At = at.AddHours(-1), Kind = NoteEntry.Check, Subject = "Batterie", Outcome = NoteEntry.Absent }, new() { At = at.AddDays(-1), Kind = NoteEntry.External, Subject = "MemTest86", Outcome = NoteEntry.Good }];
-        return ReceptionSheet.Of(s, Diagnosis.Build(s, new EventHistory { Since = at.AddDays(-60) }, results, [], at, Period.Empty), results, notes, at);
+        return (s, results, notes);
     }
 
-    /// Machine fictive avec une carte graphique et un disque B sans erreur.
-    static SystemInfo Equipped()
+    /// Machine fictive au disque B sans erreur d'intégrité, pour que chaque page ne montre que son sujet.
+    static SystemInfo Healthy()
     {
         var s = Machine();
         s.Disks[1] = s.Disks[1] with { Nvme = new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 0, 3100) { Returned = 512 } };
+        return s;
+    }
+
+    /// La même avec 2 × 32 Go : assez de mémoire pour en réserver 40 Gio, comme dans PartialRam.
+    static SystemInfo Roomy()
+    {
+        var s = Healthy();
+        s.Ram = "2 × 32 Go fictifs";
+        return s;
+    }
+    const long RoomyBytes = 64L << 30, RoomyFree = 54L << 30;
+
+    /// La même avec une carte graphique vue par OpenCL.
+    static SystemInfo Equipped()
+    {
+        var s = Roomy();
         s.GpuCards = [DemoHost.Card("u1111aaaa", "Carte graphique fictive A")];
         return s;
     }
 
-    /// 40 Gio réservés, 32 vérifiés à toutes les étapes, 8 en partie.
+    /// 40 Gio réservés sur les 64 de la machine Roomy, 32 vérifiés à toutes les étapes, 8 en partie : l'échéance tombe pendant la toute dernière relecture.
     static TestResult PartialRam(DateTime at)
     {
         var r = RamSelfTest.Passed(12, at);
         var m = r.Ram!;
         (r.Status, r.Credit, r.Seconds) = (TestStatus.Skipped, 0, 720);
         (m.Complete, m.Credit, m.End) = (false, 0, RamSummary.Deadline);
-        m.Memory = new() { Installed = 64L << 30, Usable = 64L << 30, Available = 50L << 30, Margin = 4L << 30, Floor = 1L << 30, Target = 40L << 30, Allocated = 40L << 30, Locked = 40L << 30 };
-        (m.Committed, m.Filled, m.Compared, m.Distinct, m.Full) = (40L << 30, 400L << 30, 700L << 30, 40L << 30, 32L << 30);
-        m.Missing = ["8 Gio n'ont pas passé toutes les étapes prévues avant la fin du temps"];
+        const long zone = 40L << 30, full = 32L << 30;
+        int all = (int)(zone / m.SegmentBytes), last = (int)(full / m.SegmentBytes);
+        m.Memory = new() { Installed = RoomyBytes, Usable = RoomyBytes, Available = RoomyFree, Margin = MemoryTest.Margin, Floor = MemoryTest.Floor, Target = zone, Allocated = zone, Locked = zone };
+        m.Slots = [.. m.Slots.Select((s, i) => s with { Planned = all, Done = i < m.Slots.Count - 1 ? all : last })];
+        // Chaque étape remplit la zone, puis la relit deux fois en la réécrivant ; la dernière relecture s'arrête à 32 Gio.
+        long steps = m.Slots.Count / 2;
+        (m.Committed, m.Filled, m.Compared, m.Distinct, m.Full, m.Crossed) = (zone, zone * 3 * steps - (zone - full), zone * 2 * steps - (zone - full), zone, full, zone);
+        m.Readers = [.. m.Readers.Select(x => x with { Segments = m.Compared / m.SegmentBytes / m.Readers.Count })];
+        (m.WalkPositions, m.WalkBytes, m.Cycles) = (0, 0, 0);
+        m.Missing = [$"{m.Slots[^1].Label} : {DiskSummary.Size(full)} sur {DiskSummary.Size(zone)}", "bits mobiles : 0 positions sur 64"];
         (m.Session, m.Seed) = ("demo", 42);
         r.Notes = [];
         return r;
@@ -74,6 +106,45 @@ public static class DemoReports
 
     /// Carte graphique partie tard, puis menée à son terme : 360 s d'essai, 145 communes, mesurées par le même compteur que l'application.
     static LoadMeter LateLoad() => LoadSelfTest.Meter(("cpu", 0, 360), ("ram", 0, 360), ("gpu", 215, 360));
+    static TestResult LateRun(SystemInfo sys, DateTime at)
+    {
+        var r = LoadSelfTest.Recorded(sys, at, LateLoad(), installed: RoomyBytes, available: RoomyFree);
+        // Chaque participant a terminé : son bilan dit le travail fait, sur tous les cœurs et pendant les phases du vrai plan.
+        var cpu = CpuPlan.Build(360, true, sys.Cores.Count, false);
+        var families = Enum.GetValues<Family>().Where(f => f != Family.Exchange).ToList();
+        const long each = 1000;
+        r.Cpu = new()
+        {
+            Engine = CpuTest.Engine, Profile = cpu.Name, Mode = "all", Session = "demo", Seed = 42, Planned = 360, Elapsed = 360, Complete = true, End = "plan terminé", Blocks = each * families.Count * sys.Cores.Count, Cycles = 1, BufferBytes = 256L << 20, PeakBytes = 512L << 20,
+            Phases = [.. cpu.Windows.Select(w => new CpuPhase(CpuPlan.PhaseName(w.Phase), w.Weight, w.Weight, each * families.Count * sys.Cores.Count, 0, CpuSummary.Clean))],
+            Families = [.. families.Select(f => new CpuFamily(CpuKernels.FamilyName(f), each * sys.Cores.Count, string.Join(", ", CpuKernels.All.Where(k => k.Family == f).Select(k => k.Path).Distinct()), CpuSummary.Clean)), new(CpuKernels.FamilyName(Family.Exchange), 0, "", CpuSummary.NotApplicable)],
+            Cores = [.. sys.Cores.Select(c => new CpuCore(c.Index, c.Label, 0, each * families.Count, 0, 0, CpuSummary.Clean))],
+        };
+        foreach (var g in r.Gpus!)
+        {
+            var plan = GpuPlan.Build(360, true);
+            (g.Session, g.Seed, g.TransferBytes) = ("demo", 42, g.RoundTrips * 2 * (64L << 20));
+            // Partie tard : le calibrage a eu lieu, puis le calcul a occupé tout le temps restant.
+            double start = plan.Windows[0].Seconds;
+            g.Phases = [.. plan.Windows.Select((w, i) => new GpuPhaseResult(GpuPlan.PhaseName(w.Phase), w.Seconds, i == 0 ? start : g.Elapsed - start, 1000, 0, GpuSummary.Clean))];
+            g.Families = [new("Charge soutenue (work-v2, référence processeur)", 2000, GpuSummary.Clean)];
+        }
+        r.Ram!.Session = "demo"; r.Ram.Seed = 42;
+        return r;
+    }
+
+    /// Profil « Standard · 8 min » mené à son terme sur cette carte : phases du vrai plan, une passe sur la mémoire laissée libre par Windows.
+    static GpuSummary FullGpu(GpuDevice card)
+    {
+        var plan = GpuPlan.Build(480, false);
+        const long chunk = 512L << 20, target = 26 * chunk;
+        return new()
+        {
+            Engine = GpuTest.EngineName, Session = "demo", Seed = 42, Target = card, Mode = "full", Profile = plan.Name, Planned = 480, Elapsed = 480, Complete = true, Credit = 480, End = GpuSummary.Done, RoundTrips = 400, TransferBytes = 400 * 2 * (64L << 20),
+            Memory = new() { TargetBytes = target, PeakBytes = target, DistinctBytes = target, CheckedBytes = target * 16, CpuCheckedBytes = 64L << 20, Passes = plan.MemoryPasses, BitPositions = 1, ChunkBytes = chunk, Buffers = 26, Budget = "mémoire libre fictive" },
+            Phases = [.. plan.Windows.Select(w => new GpuPhaseResult(GpuPlan.PhaseName(w.Phase), w.Seconds, w.Seconds, 1000, 0, GpuSummary.Clean))],
+        };
+    }
 
     /// at : heure de lecture simulée ; tout le reste en découle.
     internal static List<Case> Cases(DateTime at)
@@ -104,15 +175,13 @@ public static class DemoReports
         var cpu = new TestResult
         {
             Id = "cpu", Key = "cpu", Title = "Processeur", Profile = "Standard · 12 min", Status = TestStatus.Errors, Start = T0, Seconds = 720, Planned = 720, Credit = 0,
-            Errors = [new("cpu", "Cœur 5 (P) : entiers 64 bits, attendu 2CE354E216967B81, obtenu 2CE354E216947B81", 5)],
+            Errors = [new("cpu", "Cœur 5 : entiers 64 bits, attendu 2CE354E216967B81, obtenu 2CE354E216947B81", 5)],
         };
-        var worn = new SystemInfo { Disks = [sys.Disks[0], sys.Disks[1] with { Nvme = new Native.NvmeHealth(4, 48, 3, 10, 41, 12, 0, 9000) }] };
-        worn.Cpu = sys.Cpu; worn.Board = sys.Board; worn.Bios = sys.Bios; worn.Ram = sys.Ram; worn.Windows = sys.Windows;
+        var worn = Machine();
+        worn.Disks[1] = worn.Disks[1] with { Nvme = new Native.NvmeHealth(5, 48, 3, 10, 41, 12, 0, 9000) }; // réserve sous le seuil et fiabilité dégradée
         all.Add(new("3-double-panne-possible.html", "Double panne possible : deux alertes indépendantes, gardées séparées.", worn, [], [cpu], Period.Empty, at));
 
-        // Pages suivantes : disque B sans erreur d'intégrité, pour que chaque page ne montre que son sujet.
-        sys = Machine();
-        sys.Disks[1] = sys.Disks[1] with { Nvme = new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 0, 3100) { Returned = 512 } };
+        sys = Healthy();
         // 4. SSD : consultation de l'état du support, sans écriture.
         var nvme = sys.Disks[0];
         var state = new TestResult { Id = nvme.Key, Key = nvme.Key, Title = $"Disque {nvme.Title} · état du support", Profile = "état", Status = TestStatus.Inventory, Start = at.AddMinutes(-20), Seconds = 1, Credit = 0,
@@ -122,21 +191,22 @@ public static class DemoReports
         // 5. SSD : test d'intégrité sur fichier temporaire, complet, puis un écart relu.
         LatencyStat L(string op, int size, int depth, int count, double med, double p95, double p99, double max, double mbps) =>
             new() { Op = op, Size = size, Depth = depth, Count = count, Bytes = (long)count * size, Seconds = (double)count * size / 1e6 / mbps, MedianMs = med, P95Ms = p95, P99Ms = p99, MaxMs = max };
-        var full = new DiskSummary
+        DiskSummary Full(string target, Native.NvmeHealth health) => new()
         {
-            Target = @"C:\", Mode = "full", Pattern = "v2", Seed = 0x5EED5EED5EED5EED, Profile = "Standard", LogicalSector = 512, PhysicalSector = 4096, IoMode = "sans cache de Windows, écriture immédiate ; le cache interne du SSD n'est pas contourné",
-            Budget = 8L << 30, Planned = 8L << 30, WritesPlanned = 1024, Submitted = 8L << 30, Written = 8L << 30, Verified = 8L << 30, ReadTotal = 56L << 30, Passes = 7, End = DiskSummary.Done, Complete = true,
-            Latency = [L("écriture séquentielle", 8 << 20, 1, 1024, 4.1, 6.3, 9.8, 41, 1950), L("lecture séquentielle", 8 << 20, 1, 7168, 2.6, 3.4, 5.1, 18, 3100), L("lecture aléatoire", 4096, 1, 41000, 0.07, 0.11, 0.19, 2.4, 58), L("lecture aléatoire", 4096, 4, 52000, 0.09, 0.15, 0.31, 3.1, 170)],
-            Before = nvme.Nvme, After = nvme.Nvme! with { DataUnitsWritten = 16_800 }, MaxTempC = 52, Limits = ["les relectures peuvent venir du cache interne du SSD"],
+            Target = target, Mode = "full", Pattern = "v2", Seed = 0x5EED5EED5EED5EED, Profile = "Standard", LogicalSector = 512, PhysicalSector = 4096, IoMode = "sans cache de Windows, écriture immédiate ; le cache interne du SSD n'est pas contourné",
+            Budget = 8L << 30, Planned = 8L << 30, WritesPlanned = 1024, Submitted = 8L << 30, Written = 8L << 30, Verified = 8L << 30, ReadTotal = (56L << 30) + 41_000L * 4096 + 41_200L * (64 << 10), Passes = 7, End = DiskSummary.Done, Complete = true,
+            Latency = [L("écriture séquentielle", 8 << 20, 1, 1024, 4.1, 6.3, 9.8, 41, 1950), L("lecture séquentielle", 8 << 20, 1, 7168, 2.6, 3.4, 5.1, 18, 3100), L("lecture aléatoire", 4096, 1, 41000, 0.07, 0.11, 0.19, 2.4, 58), L("lecture aléatoire", 64 << 10, 1, 41200, 0.09, 0.15, 0.31, 3.1, 620)],
+            Before = health, After = health with { DataUnitsWritten = health.DataUnitsWritten + 16_800 }, MaxTempC = 52, Limits = ["les relectures peuvent venir du cache interne du SSD"],
         };
-        var okDisk = new TestResult { Id = nvme.Key, Key = nvme.Key, Title = "Disque " + nvme.Title, Profile = "Standard", Status = TestStatus.Ok, Start = at.AddHours(-3), Seconds = 180, Planned = 180, Credit = 180, Disk = full };
+        var okDisk = new TestResult { Id = nvme.Key, Key = nvme.Key, Title = "Disque " + nvme.Title, Profile = "Standard", Status = TestStatus.Ok, Start = at.AddHours(-3), Seconds = 180, Planned = 180, Credit = 180, Disk = Full(@"C:\", nvme.Nvme!) };
         Page("5-ssd-test-integrite.html", "SSD : test d'intégrité complet sur fichier temporaire, couverture réelle et latences (données fictives).", [], [okDisk], Period.Empty, at);
         var fault = new DiskFault { Id = 1, Kind = DiskFault.Data, Target = @"D:\", Offset = 3L << 30, Block = 384, Requested = 8 << 20, Received = 8 << 20, Pattern = "v2", Seed = 0x5EED5EED5EED5EED,
             ByteOffset = (3L << 30) + 1_234_567, Expected = 0x9C, Read = 0x1C, BitsDiffering = 1, BytesDiffering = 1, FoundBlock = -1, Reread = "identique : écart persistant" };
         var bad = new TestResult { Id = sys.Disks[1].Key, Key = sys.Disks[1].Key, Title = "Disque " + sys.Disks[1].Title, Profile = "Standard", Status = TestStatus.Errors, Start = at.AddHours(-1), Seconds = 64, Planned = 180, Credit = 0,
             Errors = [new(sys.Disks[1].Key, DiskText.Fault(fault)) { Kind = DiskFault.Data, Disk = fault }],
             Disk = new DiskSummary { Target = @"D:\", Mode = "full", Pattern = "v2", Seed = 0x5EED5EED5EED5EED, Profile = "Standard", LogicalSector = 512, PhysicalSector = 4096, Budget = 8L << 30, Planned = 8L << 30, WritesPlanned = 1024,
-                Submitted = 4L << 30, Written = 4L << 30, Verified = 3L << 30, ReadTotal = 3L << 30, Passes = 0, Complete = false, End = DiskSummary.Integrity, DataFaults = 1, Missing = ["arrêt après une donnée fausse : écritures de test arrêtées"] } };
+                Submitted = 8L << 30, Written = 8L << 30, Verified = 3L << 30, ReadTotal = (3L << 30) + 2 * fault.Requested, Passes = 0, Complete = false, End = DiskSummary.Integrity, DataFaults = 1, // le bloc faux a été lu deux fois
+                Missing = ["arrêt après une donnée fausse : écritures de test arrêtées", $"première relecture complète non terminée : {DiskSummary.Size(3L << 30)} vérifiés sur {DiskSummary.Size(8L << 30)} écrits"] } };
         Page("5b-ssd-donnee-fausse.html", "SSD : donnée relue différente, écritures arrêtées, sauvegarde conseillée (données fictives).", [], [bad], Period.Empty, at);
 
         // 6 et 7. Carte mère et interconnexions : inventaire passif, puis parcours de 8 min simulé.
@@ -167,23 +237,27 @@ public static class DemoReports
             [App(1, "jeu-fictif.exe", "jeu-fictif.exe", "a10"), App(3, "navigateur-fictif.exe", "ntdll.dll", "b20"), App(5, "tableur-fictif.exe", "unknown", "1"), App(8, "musique-fictive.exe", "ucrtbase.dll", "c30"), App(9, "photo-fictive.exe", "coreclr.dll", "d40"),
              App(2, "meteo-fictive.exe", "meteo.dll", "e50"), App(4, "meteo-fictive.exe", "meteo.dll", "e50"), App(6, "meteo-fictive.exe", "meteo.dll", "e50")], [], Period.Empty, at);
         // 10 à 13. Couverture partielle, écart vu par un seul cœur, carte partie tard, disque remplacé.
-        var short_ = PartialRam(at.AddHours(-2));
-        Page("10-memoire-test-incomplet.html", "Mémoire vive : zone réservée, mais vérifiée en partie seulement. Aucune durée n'est validée.", [], [short_], Period.Empty, at);
+        all.Add(new("10-memoire-test-incomplet.html", "Mémoire vive : zone réservée, mais vérifiée en partie seulement. Aucune durée n'est validée.", Roomy(), [], [PartialRam(at.AddHours(-2))], Period.Empty, at));
         var cross = RamSelfTest.Passed(12, at.AddHours(-2));
         (cross.Status, cross.Credit) = (TestStatus.Errors, 0);
-        (cross.Ram!.Complete, cross.Ram.Credit, cross.Ram.Faults, cross.Ram.FaultBits) = (false, 0, 1, 1);
-        var seen = new RamFault { Id = 1, Engine = cross.Ram.Engine, Profile = "Standard", Seed = 42, Phase = "Relecture croisée", Motif = "aléatoire", Segment = 3, Word = 25_000_000, Expected = "9C3E51F0A7B2D846", Obtained = "9C3E51F0A7B2D806", Xor = "0000000000000040", Bits = 1,
-            Same = Reread.SameWrong, Witness = Reread.Correct, WitnessWhere = "Cœur 6", Located = true, Core = 2, Where = "Cœur 2" };
+        var cm = cross.Ram!;
+        (cm.Memory.Installed, cm.Memory.Usable) = (32L << 30, 32L << 30);
+        (cm.Session, cm.Seed, cm.Credit, cm.Faults, cm.FaultBits) = ("demo", 42, 0, 1, 1); // tout a été parcouru : le bilan est complet, mais un écart ne donne aucune durée
+        var crossed = cm.Slots[^2];
+        cm.Slots[^2] = crossed with { Faults = 1 };
+        cm.Readers[2] = cm.Readers[2] with { Faults = 1 };
+        var seen = new RamFault { Id = 1, Engine = cm.Engine, Profile = cm.Profile, Session = cm.Session, Seed = cm.Seed, Phase = crossed.Motif, Motif = "aléatoire 2", At = 402.5, Segment = 2, Word = 25_000_000, Expected = "9C3E51F0A7B2D846", Obtained = "9C3E51F0A7B2D806", Xor = "0000000000000040", Bits = 1,
+            Same = Reread.SameWrong, Witness = Reread.Correct, WitnessWhere = "Cœur 6", Located = true, Core = 2, Where = "Cœur 2", Asked = 2, SeenGroup = 0, SeenLogical = 2 };
         cross.Errors = [new("ram", RamText.Fault(seen), 2) { Ram = seen }];
         Page("11-memoire-lecture-croisee.html", "Mémoire vive : un cœur relit une valeur fausse, un autre relit la bonne. Aucune barrette n'est désignée.", [], [cross], Period.Empty, at);
-        var late = new TestResult { Id = "power", Key = "power", Title = "Alimentation et stabilité sous charge combinée", Profile = "Standard", Start = at.AddHours(-1), Seconds = 360, Planned = 360, Load = LoadSummary.Of(LateLoad(), 360, 360, [("cpu", true), ("gpu", true), ("ram", true)], ["u1111aaaa"], ["u1111aaaa"], "", "") };
-        TestRunner.Conclude(new("power", "power", late.Title, "", 360, [("cpu", ""), ("gpu", ""), ("ram", "")]), late, [TestRunner.Outcome.Finished, TestRunner.Outcome.Finished, TestRunner.Outcome.Finished], false, new() { Since = at }, at);
-        Page("12-carte-graphique-partie-tard.html", "Charge combinée : la carte graphique a démarré tard. La durée commune, seule, compte.", [], [late], Period.Empty, at);
+        var equipped = Equipped();
+        all.Add(new("12-carte-graphique-partie-tard.html", "Charge combinée : la carte graphique a démarré tard. La durée commune, seule, compte.", equipped, [], [LateRun(equipped, at.AddHours(-1))], Period.Empty, at));
         var oldDisk = new SystemInfo { Boot = Period.ToUtc(at.AddDays(-20)), Disks = [sys.Disks[0], sys.Disks[1] with { Serial = "DEMO-ANCIEN" }] };
         var newSys = Machine();
         newSys.Boot = Period.ToUtc(at.AddDays(-3));
-        newSys.Disks[1] = sys.Disks[1] with { Serial = "DEMO-NEUF", Model = "NVMe fictif de remplacement", FirstSeen = Period.ToUtc(at.AddDays(-3)) };
-        var gone = new TestResult { Id = "disk:DEMO-ANCIEN", Key = "disk:DEMO-ANCIEN", Title = "Disque NVMe fictif B (D:)", Profile = "Standard", Status = TestStatus.Ok, Start = at.AddDays(-12), Seconds = 180, Planned = 180, Credit = 180, Machine = MachineContext.Of(oldDisk, at.AddDays(-12)) };
+        newSys.Disks[1] = sys.Disks[1] with { Serial = "DEMO-NEUF", Model = "NVMe fictif de remplacement", FirstSeen = Period.ToUtc(at.AddDays(-3)), Nvme = new Native.NvmeHealth(0, 39, 100, 10, 0, 1, 0, 60) { Returned = 512 } };
+        newSys.Devices = [.. newSys.Devices.Select(n => n.Id == newSys.Disks[1].Pnp ? n with { Name = newSys.Disks[1].Model } : n)];
+        var gone = new TestResult { Id = "disk:DEMO-ANCIEN", Key = "disk:DEMO-ANCIEN", Title = "Disque NVMe fictif B (D:)", Profile = "Standard", Status = TestStatus.Ok, Start = at.AddDays(-12), Seconds = 180, Planned = 180, Credit = 180, Machine = MachineContext.Of(oldDisk, at.AddDays(-12)), Disk = Full(@"D:\", sys.Disks[1].Nvme! with { PowerOnHours = 2800 }) };
         all.Add(new("13-disque-remplace.html", "Disque remplacé : ni la réussite ni l'erreur de l'ancien ne passent au nouveau.", newSys, [Ev(at.AddDays(-12.02), "disk", 7, 2, @"\Device\Harddisk1\DR1")], [gone], Period.Empty, at));
         return all;
     }
@@ -192,19 +266,30 @@ public static class DemoReports
     internal static Case Reference(DateTime at)
     {
         var s = Machine();
-        s.Cpu = "Processeur fictif 24 cœurs"; s.Ram = "2 × 32 Go fictifs";
+        Processor(s, 24); s.Ram = "2 × 32 Go fictifs";
         s.Disks.Clear();
-        DiskInfo Disk(int n, string model, char letter) => new(n, model, "1.0", 2_000_000_000_000, letter.ToString(), $@"{letter}:\", n, 0, new Native.NvmeHealth(0, 40, 100, 10, 5, 4, 0, 2100) { Returned = 512 }, "REF-" + letter) { Bus = 17, Media = "SSD" };
+        DiskInfo Disk(int n, string model, char letter) => new(n, model, "1.0", 2_000_000_000_000, letter.ToString(), $@"{letter}:\", n, 0, new Native.NvmeHealth(0, 40, 100, 10, 5, 4, 0, 2100) { Returned = 512 }, "REF-" + letter) { Bus = 17, Media = "SSD", Pnp = $@"SCSI\DISK&VEN_NVME&PROD_{letter}\5&{n}" };
         s.Disks.AddRange([Disk(0, "Samsung SSD 990 PRO 2TB", 'C'), Disk(1, "KINGSTON SNVS2000G", 'D'), Disk(2, "WD_BLACK SN850X HS 2000GB", 'E')]);
+        // Liaisons de cette machine : la racine, un contrôleur par disque, puis les deux cartes.
+        string root = s.Devices[0].Id;
+        s.Devices = [s.Devices[0], .. s.Disks.SelectMany(d => new DevNode[] { new($@"PCI\VEN_1234&DEV_000{d.Number}\4&{d.Number}", root, "SCSIAdapter", $"Contrôleur NVMe fictif {d.Letters}"), new(d.Pnp, $@"PCI\VEN_1234&DEV_000{d.Number}\4&{d.Number}", "DiskDrive", d.Model) }),
+            .. ReferenceCards.Select((c, i) => new DevNode($@"PCI\VEN_1234&DEV_001{i}\4&1{i}", root, "Display", c.Name))];
         return new("reference", "Situation de référence de la préparation (données fictives).", s, [new(at.AddDays(-1), "Ntfs", 140, 3, ["D:"], [], 42000)], [], Period.Empty, at);
     }
-    internal static List<GpuDevice> ReferenceCards => [DemoHost.Card("u3333cccc", "NVIDIA GeForce RTX 5080"), DemoHost.Card("u4444dddd", "Intel(R) UHD Graphics 770")];
+    internal static List<GpuDevice> ReferenceCards => [DemoHost.Card("u3333cccc", "NVIDIA GeForce RTX 5080"), DemoHost.Card("u4444dddd", "Intel(R) UHD Graphics 770", integrated: true)];
+
+    /// Nom et inventaire ensemble : un processeur « 8 cœurs » a toujours 8 cœurs, tous semblables, un processeur logique par cœur.
+    internal static void Processor(SystemInfo s, int cores)
+    {
+        s.Cpu = $"Processeur fictif {cores} cœurs";
+        s.Cores = [.. Enumerable.Range(0, cores).Select(i => new CoreInfo(i, 0, (ushort)(i / 64), 1UL << i % 64))];
+    }
 
     internal static SystemInfo Machine()
     {
         var s = new SystemInfo
         {
-            Disks = [new(0, "NVMe fictif A", "1.0", 1_000_000_000_000, "C", @"C:\", 0, 0, new Native.NvmeHealth(0, 38, 100, 10, 4, 3, 0, 1200) { DataUnitsWritten = 0, Returned = 512 }, "DEMO-A") { Bus = 17, Media = "SSD", Pnp = @"SCSI\DISK&VEN_NVME&PROD_A\5&1" },
+            Disks = [new(0, "NVMe fictif A", "1.0", 1_000_000_000_000, "C", @"C:\", 0, 0, new Native.NvmeHealth(0, 38, 100, 10, 4, 3, 0, 1200) { DataUnitsWritten = 46_875_000, Returned = 512 }, "DEMO-A") { Bus = 17, Media = "SSD", Pnp = @"SCSI\DISK&VEN_NVME&PROD_A\5&1" },
                      new(1, "NVMe fictif B", "1.0", 2_000_000_000_000, "D", @"D:\", 1, 0, new Native.NvmeHealth(0, 41, 100, 10, 7, 9, 2, 3100) { Returned = 512 }, "DEMO-B") { Bus = 17, Media = "SSD", Pnp = @"SCSI\DISK&VEN_NVME&PROD_B\5&2" }],
             Devices =
             [
@@ -220,7 +305,8 @@ public static class DemoReports
                 new(@"PCI\VEN_8086&DEV_7AE0\3&4", @"PCI\VEN_8086&DEV_7A84\3&3", "USB", "Contrôleur hôte USB xHCI fictif"),
             ],
         };
-        s.Cpu = "Processeur fictif 8 cœurs"; s.Board = "Carte mère fictive"; s.Bios = "1.00"; s.Ram = "2 × 16 Go fictifs"; s.Windows = "10.0.26100";
+        Processor(s, 8);
+        s.Board = "Carte mère fictive"; s.Bios = "1.00"; s.Ram = "2 × 16 Go fictifs"; s.Windows = "10.0.26100";
         return s;
     }
 }
