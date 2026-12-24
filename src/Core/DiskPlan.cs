@@ -81,7 +81,7 @@ public static class DiskSafety
         DateTime? bad = null;
         foreach (var r in history.Where(r => since == null || r.Start > since).OrderBy(r => r.Start))
         {
-            if (r.Errors.Any(e => e.Key == key && e.Disk is { Kind: DiskFault.Data, Origin: CpuFault.Divergence }) && r.Disk?.Simulated != true && r.Board?.Simulated != true) bad = r.Start;
+            if (r.Errors.Any(e => e.Key == key && Proofs.Data(e)) && !Proofs.Simulated(r)) bad = r.Start;
             else if (r.Key == key && r.Status == TestStatus.Ok && r.Disk is { Complete: true, Mode: "full", Simulated: false }) bad = null;
         }
         return bad is { } t ? $"l'essai du {t:dd/MM/yyyy à HH:mm} a relu des données fausses sur ce disque : sauvegardez d'abord vos fichiers importants, puis confirmez avant tout nouvel essai" : null;

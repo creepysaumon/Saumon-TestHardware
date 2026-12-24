@@ -101,10 +101,11 @@ public sealed record Targeted(string Id, IReadOnlyList<TestDef> Tests, string La
     public string Unavailable { get; init; } = "";
 
     /// null : rien à lancer pour cette cible sur cette machine.
-    public static Targeted? For(SystemInfo sys, string id, Func<string, string?>? folder = null)
+    public static Targeted? For(SystemInfo sys, string id, Func<string, string?>? folder = null, string? gpuCard = null)
     {
         if (sys.Disks.FirstOrDefault(d => d.Key == id) is { } d) return Disk(sys, d, folder?.Invoke(d.Key) ?? "");
-        var tests = TestDef.Plan(sys, Depth.Deep).Where(t => t.Id == id || id == "gpu" && t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
+        // Charge combinée : la carte choisie à gauche reste la carte testée, ici aussi.
+        var tests = TestDef.Plan(sys, Depth.Deep, gpuCard: id == "power" ? gpuCard : null).Where(t => t.Id == id || id == "gpu" && t.Key.StartsWith("gpu:", StringComparison.Ordinal)).ToList();
         if (tests.Count == 0) return null;
         int each = tests[0].Seconds;
         string time = tests.Count > 1 ? $"{tests.Count} × {PlanText.Length(each)}" : PlanText.Length(each);

@@ -71,16 +71,18 @@ static class GpuSelfTest
         return res;
     }
 
-    public static void Run(Action<string, bool> check)
+    /// part : 0 tout, 1 les scénarios de bout en bout, 2 le reste. Les deux moitiés sont indépendantes et peuvent tourner ensemble.
+    public static void Run(Action<string, bool> check, int part = 0)
     {
         var total = Stopwatch.StartNew();
         void Check(string name, bool ok) => check("GPU · " + name, ok);
 
+        if (part != 2) Scenarios(Check);
+        if (part == 1) return;
         Plans(Check);
         Vectors(Check);
         Inventory(Check);
         Cli(Check);
-        Scenarios(Check);
         Reference(Check);
         Protocol(Check);
         History(Check);
@@ -124,7 +126,9 @@ static class GpuSelfTest
         Check("Profil 30 min proposé dans l'application", TestDef.GpuDurations.SequenceEqual([60, 480, 1800, 3600]));
         Check("Toutes les cartes : une par une, chacune sa carte et son profil", def.Where(t => t.Key.StartsWith("gpu:")).Select(t => TestRunner.Target(t)).SequenceEqual(cards.Select(c => c.Id)));
         Check("Une seule carte choisie : seule elle est testée", TestDef.Plan(sys, Depth.Quick, gpuCard: cards[1].Id).Where(t => t.Key.StartsWith("gpu:")).Select(t => t.Key).SequenceEqual([cards[1].Key]));
-        Check("Alimentation : la carte graphique reste en mode burn", def.First(t => t.Id == "power").Workers.Contains(("gpu", "mode=burn")));
+        // Révisé en 0.2.4 : la ou les cartes sont nommées (était : « mode=burn » seul, donc la première carte trouvée par le processus).
+        Check("Alimentation : la carte graphique reste en mode burn, toutes les cartes ou la seule carte choisie", def.First(t => t.Id == "power").Workers.Contains(("gpu", "mode=burn device=all"))
+            && TestDef.Plan(sys, Depth.Standard, gpuCard: cards[1].Id).First(t => t.Id == "power") is var one && one.Workers.Contains(("gpu", $"mode=burn device={cards[1].Id}")) && one.LoadGpus.SequenceEqual([cards[1].Id]));
     }
 
     // ---------------------------------------------------------------- Vecteurs fixes
@@ -425,15 +429,15 @@ static class GpuSelfTest
         var press = Go(card, clock, 12);
         Check("Pression mémoire en cours de passe : moitié relâchée, la suite continue", press.S.Limits.Any(l => l.Contains("Pression mémoire")) && press.S.Faults == 0 && press.LiveAfter == SimCard.BaseObjects);
 
-        // Cent cycles d'acquisition et de libération.
-        bool clean = true;
-        for (int i = 0; i < 100; i++)
+        // Cent cycles d'acquisition et de libération, chacun avec sa carte et son horloge simulées : quatre à la fois.
+        int clean = 0;
+        Parallel.For(0, 100, new ParallelOptions { MaxDegreeOfParallelism = 4 }, _ =>
         {
-            (card, clock) = Make(1);
-            var cyc = Go(card, clock, 1);
-            clean &= cyc.LiveAfter == SimCard.BaseObjects && cyc.Card.Live == 0;
-        }
-        Check("100 cycles d'acquisition et de libération : aucune ressource oubliée", clean);
+            var (own, time) = Make(1);
+            var cyc = Go(own, time, 1);
+            if (cyc.LiveAfter == SimCard.BaseObjects && cyc.Card.Live == 0) Interlocked.Increment(ref clean);
+        });
+        Check("100 cycles d'acquisition et de libération : aucune ressource oubliée", clean == 100);
 
         // Test de l'alimentation : charge seule, ni grande réservation, ni crédit de santé.
         (card, clock) = Make(8);

@@ -11,7 +11,7 @@ public sealed record Observation
 {
     public int Id { get; init; }
     public ObservationSource Source { get; init; }
-    /// Famille : calcul, arret-pc, reference, test-plante, appli-plantee, ralentissement, erreurs, graphique, stockage, systeme-fichiers,
+    /// Famille : calcul, donnees, arret-pc, reference, test-plante, appli-plantee, ralentissement, erreurs, graphique, stockage, systeme-fichiers,
     /// processeur, memoire, liaison, arret-brutal, ecran-bleu, redemarrage.
     public string Kind { get; init; } = "";
     /// Composant visé, et si cette désignation est sûre. Candidates : composants possibles quand la cible est ambiguë.
@@ -35,7 +35,12 @@ public sealed record Observation
     public bool Proof { get; init; }
     /// Donnée relue différente de celle écrite sur un support de stockage.
     public bool FalseData { get; init; }
+    /// Comparaisons fausses de calcul ou de mémoire vive ; Falsified : données relues fausses sur un support. Deux comptes, jamais mélangés.
     public long Comparisons { get; init; }
+    public long Falsified { get; init; }
+    /// Confirmation la plus forte des écarts de cette observation, et bouton de l'historique qui permet de refaire le cas (vide : aucun).
+    public Confirmation Confirmed { get; init; }
+    public string Replay { get; init; } = "";
     /// Identité incomplète (copie d'une ancienne version, sans source ni numéro) : rapprochement limité à la session.
     public bool Limited { get; init; }
     public string Text { get; init; } = "";
@@ -55,11 +60,14 @@ public sealed class Incident
     public bool Limited => Members.Any(m => m.Limited);
     public bool UnderLoad => Members.Any(m => m.Session != null);
     public long Comparisons => Members.Sum(m => m.Comparisons);
+    public long Falsified => Members.Sum(m => m.Falsified);
     public bool HasProof => Members.Any(m => m.Proof);
+    /// Meilleure confirmation parmi les preuves de l'incident.
+    public Confirmation Confirmed => Members.Where(m => m.Proof).Select(m => m.Confirmed).DefaultIfEmpty(Confirmation.Unknown).Max();
     public IReadOnlyList<string> Targets => Members.Where(m => m.Target != null && m.TargetReliable).Select(m => m.Target!).Distinct().Order(StringComparer.Ordinal).ToList();
 
     /// Solidité de l'attribution, sans pourcentage inventé.
-    public string Attribution => HasProof ? Correlation.Reproduced
+    public string Attribution => HasProof ? Proofs.Solidity(Confirmed, Comparisons + Falsified)
         : Targets.Count == 1 && Members.All(m => m.TargetReliable && m.Kind is not ("arret-pc" or "appli-plantee" or "arret-brutal" or "redemarrage" or "ecran-bleu")) ? Correlation.Lead
         : Correlation.Undetermined;
 
@@ -179,9 +187,8 @@ public static class IncidentText
 {
     public static string Title(Incident i)
     {
-        string what = i.Attribution switch
+        string what = i.HasProof ? "écart vérifié" : i.Attribution switch
         {
-            Correlation.Reproduced => "écart vérifié",
             Correlation.Lead => "piste à vérifier",
             _ => "cause à isoler",
         };
@@ -197,8 +204,7 @@ public static class IncidentText
     /// Ce qu'on sait : ce qui reste solide, et ce qui ne l'est pas.
     public static IEnumerable<string> Known(Incident i, string coverage, Func<string, string>? title = null)
     {
-        yield return i.HasProof
-            ? $"{Diagnosis.Plural((int)Math.Min(i.Comparisons, int.MaxValue), "comparaison fausse vérifiée", "comparaisons fausses vérifiées")} : c'est une observation solide, sur ce chemin de test."
+        yield return i.HasProof ? $"{Verified(i.Comparisons, i.Falsified)} : c'est une observation solide, sur ce chemin de test. {Again(i.Confirmed)}"
             : "Aucun calcul faux n'a été vérifié pendant cet incident : aucun composant n'est désigné par une preuve.";
         int sources = i.Members.Select(m => m.Source).Distinct().Count();
         yield return $"{Diagnosis.Plural(i.Members.Count, "observation", "observations")} de {Diagnosis.Plural(sources, "source", "sources")}, comptées comme un seul incident.";
@@ -209,6 +215,26 @@ public static class IncidentText
         if (i.Limited) yield return "Certaines données n'ont pas d'identité complète (ancienne version) : seul leur rattachement au test est sûr.";
         if (coverage != "") yield return coverage;
     }
+
+    /// Comptes séparés : calculs ou mémoire d'un côté, données relues d'un support de l'autre.
+    public static string Verified(long comparisons, long data)
+    {
+        static int I(long n) => (int)Math.Min(n, int.MaxValue);
+        var l = new List<string>();
+        if (comparisons > 0) l.Add(Diagnosis.Plural(I(comparisons), "comparaison fausse vérifiée", "comparaisons fausses vérifiées"));
+        if (data > 0) l.Add(Diagnosis.Plural(I(data), "donnée relue fausse", "données relues fausses"));
+        return l.Count == 0 ? "0 comparaison fausse vérifiée" : string.Join(" et ", l);
+    }
+
+    /// Ce qui a été fait, ou non, pour retrouver l'écart.
+    static string Again(Confirmation c) => c switch
+    {
+        Confirmation.Independent => "Un contrôle indépendant l'a retrouvé.",
+        Confirmation.Confirmed => "Il a été retrouvé en recommençant.",
+        Confirmation.Negative => "Il n'a pas été retrouvé en recommençant : il est peut-être intermittent.",
+        Confirmation.NotTried => "Personne n'a encore essayé de le retrouver.",
+        _ => "On ne sait pas s'il a été retrouvé.",
+    };
 
     /// Ce que cet incident peut vouloir dire pour les fichiers de l'utilisateur, et le geste utile. Jamais rassurant sans raison.
     public static string Risk(Incident i)
@@ -233,7 +259,11 @@ public static class IncidentText
         if (i.Members.Any(m => m.FalseData)) yield return "Sauvegarder les fichiers importants de ce disque sur un autre support, avant toute nouvelle écriture ou tout nouveau test.";
         if (kinds.Contains("stockage") || kinds.Contains("systeme-fichiers"))
             yield return "Sauvegarder les données importantes, vérifier le câble ou l'emplacement du disque concerné, puis tester ce disque seul.";
-        if (i.HasProof) yield return "Refaire le calcul en écart avec le bouton « Refaire ce calcul » de l'historique, puis tester le composant seul plus longtemps.";
+        // Seulement un bouton qui existe pour cette preuve : une mémoire ou une cible incertaine n'en ont pas. Un disque passe après la sauvegarde.
+        foreach (var m in i.Members.Where(m => m.Proof && !m.FalseData).DistinctBy(m => m.Target))
+            yield return m.Target == "ram" ? "Refaire le test de la mémoire vive seul, réglages XMP/EXPO retirés dans le BIOS, puis comparer les deux résultats."
+                : m.Replay != "" ? $"Refaire le cas en écart avec le bouton « {m.Replay} » de l'historique, puis tester le composant seul plus longtemps." : "Tester seul, plus longtemps, le composant où l'écart est apparu.";
+        if (i.Members.FirstOrDefault(m => m.FalseData && m.Replay != "") is { } d) yield return $"Une fois la sauvegarde faite, refaire l'essai avec le bouton « {d.Replay} » de l'historique.";
         if (kinds.Contains("arret-pc") && session?.Target == "power")
             yield return "Tester chaque composant seul (processeur, mémoire, carte graphique) avant de soupçonner l'alimentation : le test combiné ne désigne pas de cause.";
         else if (kinds.Contains("arret-pc"))

@@ -80,6 +80,8 @@ public sealed class Diagnosis
     public List<Incident> Incidents { get; } = [];
     /// Comptes séparés : comparaisons fausses vérifiées, incidents, sessions de test indépendantes concernées.
     public long FalseComparisons { get; private set; }
+    /// Données relues fausses sur un support : comptées à part des calculs.
+    public long FalseData { get; private set; }
     public int IndependentSessions { get; private set; }
     /// Couverture limitée (journal illisible) : dit avec chaque incident.
     public string Coverage { get; private set; } = "";
@@ -163,27 +165,26 @@ public sealed class Diagnosis
         foreach (var r in results)
         {
             string when = $"{r.Start:dd/MM HH:mm}";
-            if (r.Cpu is { Simulated: true } or { Mode: "replay" }) continue; // simulation ou rejeu : jamais un signe de santé
-            if (r.Gpus?.Any(g => g.Simulated || g.Mode == "replay") == true) continue;
-            if (r.Disk is { Simulated: true } or { Mode: "sim" }) continue; // disque simulé : jamais un signe de santé
+            if (Proofs.Simulated(r)) continue; // simulation ou rejeu : jamais un signe de santé
             // Injection volontaire et écart dû à la référence de l'hôte : jamais imputés au composant testé.
-            foreach (var g in r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection && e.Disk?.Origin is not (CpuFault.Injection or DiskFault.Reference)).GroupBy(e => e.Key))
+            foreach (var g in r.Errors.Where(Proofs.Real).GroupBy(e => e.Key))
                 if (Get(g.Key) is { } c && Counts(c, r.Start))
                 {
                     // Disque figé plus de 3 s : ralentissement, distinct d'une donnée fausse et d'une erreur d'entrée-sortie.
-                    var stalls = g.Where(Stall).ToList();
+                    var stalls = g.Where(Proofs.Stall).ToList();
                     if (stalls.Count > 0)
                         c.Evidence.Add(new(2, $"Test « {r.Name} » du {when} : le disque s'est figé plus de 3 s ({Plural(stalls.Count, "fois", "fois")}). Ralentissement sans donnée fausse ni erreur d'entrée-sortie : à surveiller, ce n'est pas une corruption", r.Start));
                     if (stalls.Count == g.Count()) continue;
                     bool card = g.Key.StartsWith("gpu:", StringComparison.Ordinal);
-                    long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count())
+                    long exact = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, g.Count()) : g.Key == "ram" && r.Ram is { } rs ? Math.Max(rs.Faults, g.Count())
                         : card ? Math.Max(g.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == g.Key).Sum(x => x.Faults) ?? 0) : g.Count();
                     if (!card && g.Key.StartsWith("disk", StringComparison.Ordinal)) exact -= stalls.Count;
                     var data = g.FirstOrDefault(e => e.Disk is { Kind: DiskFault.Data })?.Disk;
-                    bool proof = g.Any(e => e.Fault != null || e.Gpu != null) || data != null; // un écart vérifié reste une preuve, même si le test plante ensuite
-                    c.Evidence.Add(new(r.Status == TestStatus.Crashed && !proof ? 5 : 10,
-                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null && !card ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : proof && card ? GpuText.Conclusion(r) : data != null ? $"Donnée relue différente de celle écrite. {DiskText.Fault(data)} {DiskText.DataFirst}" : g.First(e => !Stall(e)).Text)}", r.Start)
-                        { Solidity = !proof ? "" : data == null || data.Reread.StartsWith("identique", StringComparison.Ordinal) ? "Écart reproduit sur ce chemin de test" : "Écart vérifié une fois, non reproduit à la relecture" });
+                    bool proof = g.Any(Proofs.Verified); // un écart vérifié reste une preuve, même si le test plante ensuite
+                    // Blocage avant tout travail : rien n'a été vérifié, la cause est inconnue. Il pèse moins qu'un arrêt en plein travail.
+                    c.Evidence.Add(new(r.Status == TestStatus.Crashed && !proof ? g.All(e => Proofs.Stall(e) || e.Kind == TestRunner.NeverStarted) ? 2 : 5 : 10,
+                        $"Test « {r.Name} » du {when} : {(exact >= 200 && r.Cpu == null && r.Ram == null && !card ? "au moins 200 erreurs" : Plural((int)Math.Min(exact, int.MaxValue), "erreur"))}. {(proof && g.Key == "cpu" ? CpuText.Conclusion(r) : proof && card ? GpuText.Conclusion(r) : data != null ? $"Donnée relue différente de celle écrite. {DiskText.Fault(data)} {DiskText.DataFirst}" : proof && g.Key == "ram" ? RamText.Conclusion(r) : g.First(e => !Proofs.Stall(e)).Text)}", r.Start)
+                        { Solidity = !proof ? "" : Proofs.Solidity(Proofs.Best(g), exact) });
                     // Carte intégrée : sa mémoire est la mémoire vive. Un écart de mémoire n'invente pas une panne de mémoire vidéo dédiée.
                     if (card && g.Any(e => e.Gpu is { Kind: "mémoire" }) && (r.Gpus?.FirstOrDefault(x => x.Target.Key == g.Key)?.Target.Shared ?? cards.FirstOrDefault(x => x.Key == g.Key)?.Shared) == true && Counts(ram, r.Start))
                         ram.Evidence.Add(new(1, $"Test « {r.Name} » du {when} : écart dans la mémoire d'une carte intégrée, qui utilise la mémoire vive. Piste à vérifier par le test de la mémoire", r.Start) { Solidity = "Piste à vérifier" });
@@ -197,6 +198,12 @@ public sealed class Diagnosis
             // Test du disque : la référence calculée par l'hôte s'est contredite. Le disque n'est pas mis en cause, ses résultats dépendants sont suspendus.
             if (r.Errors.Any(e => e.Disk?.Origin == DiskFault.Reference) && Counts(cpu, r.Start))
                 cpu.Evidence.Add(new(2, $"Pendant le test « {r.Name} » du {when}, le calcul de contrôle fait par le processeur et la mémoire s'est contredit : les écarts relevés ne sont pas attribués au disque et les résultats qui en dépendent sont suspendus", r.Start) { Solidity = "Piste à vérifier" });
+            // Même chose pendant le test de la mémoire : la valeur attendue a changé, l'essai ne juge plus rien.
+            if (r.Ram?.ReferenceFaults > 0 && Counts(cpu, r.Start))
+            {
+                cpu.Evidence.Add(new(2, $"Pendant le test « {r.Name} » du {when}, les calculs de contrôle se sont contredits : verdict de la mémoire suspendu. Piste à vérifier du côté du processeur, sans exclure la mémoire", r.Start) { Solidity = "Piste à vérifier" });
+                if (Counts(ram, r.Start)) ram.Evidence.Add(new(1, $"Verdict suspendu pendant le test « {r.Name} » du {when} : la mémoire vive reste une piste", r.Start) { Solidity = "Piste à vérifier" });
+            }
             // Référence du processeur contredite par lui-même pendant un test de carte : signe contre le processeur, la carte n'est pas en cause.
             if (r.Gpus?.Sum(g => g.CpuDisagreements) is > 0 and var disagree && Counts(cpu, r.Start))
                 cpu.Evidence.Add(new(5, $"Pendant le test « {r.Name} » du {when}, le processeur a donné {Plural((int)Math.Min(disagree, int.MaxValue), "fois")} deux résultats différents pour un même calcul de référence. La carte n'est pas en cause pour ces calculs : signe possible d'un processeur ou d'une mémoire vive instable, à confirmer par le test du processeur", r.Start));
@@ -225,19 +232,8 @@ public sealed class Diagnosis
             bool partial = r.Key == "cpu" && r.Cpu is { Complete: false } or { Mode: "all" };
             if (r.Status == TestStatus.Ok && r.Cpu is not { Technical: true } && !partial && Earned(r) > 0) passes.Add(r);
         }
-        var ramErrors = results.Where(r => r.Id == "ram" && Counts(ram, r.Start) && Counts(cpu, r.Start)).SelectMany(r => r.Errors.Select(e => (r.Start, e))).Where(x => x.e.Key == "ram" && x.e.Core >= 0).ToList();
-        // Un seul lecteur : il ne désigne le processeur que si les erreurs sont variées (plusieurs endroits, plusieurs motifs).
-        // Cinq erreurs au même endroit, lues par le même cœur, peuvent venir d'une seule cellule de mémoire : relecture croisée conseillée.
-        if (ramErrors.Count >= 5 && ramErrors.Select(x => x.e.Core).Distinct().Count() == 1)
-        {
-            int places = ramErrors.Select(x => Regex.Match(x.e.Text, @"position ([0-9.,]+) Go").Groups[1].Value).Distinct().Count();
-            int patterns = ramErrors.Select(x => Regex.Match(x.e.Text, @"^Motif (.+?),").Groups[1].Value).Distinct().Count();
-            int core = ramErrors[0].e.Core;
-            if (places >= 3 && patterns >= 2)
-                cpu.Evidence.Add(new(2, $"Les {ramErrors.Count} erreurs de mémoire, à {places} endroits et sur {patterns} motifs, ont toutes été lues par le même cœur ({core}) : piste à vérifier du côté du processeur. Relancez le test de la mémoire, qui fait relire les zones par d'autres cœurs", ramErrors.Max(x => x.Start)) { Solidity = "Piste à vérifier" });
-            else
-                ram.Evidence.Add(new(0, $"Les erreurs ont toutes été lues par le même cœur ({core}), sans diversité suffisante ({Plural(places, "endroit")}, {Plural(patterns, "motif")}) : cela ne désigne pas le processeur. Une relecture croisée, en relançant le test de la mémoire, départagera"));
-        }
+        foreach (var r in results.Where(r => r.Ram != null && !Proofs.Simulated(r) && Counts(ram, r.Start) && Counts(cpu, r.Start)))
+            if (OneReader(r) is var (weight, target, said) && said != "") (target == "cpu" ? cpu : ram).Evidence.Add(new(weight, $"Test « {r.Name} » du {r.Start:dd/MM HH:mm} : {said}", r.Start) { Solidity = "Piste à vérifier" });
 
         // 2. Journal de Windows, complété par les incidents gardés avec les tests (journal effacé depuis, ou illisible).
         var events = history.Events.ToList();
@@ -262,7 +258,7 @@ public sealed class Diagnosis
 
         // 2 bis. Historique croisé des disques et de leurs emplacements : une même unité sur plusieurs chemins, ou plusieurs unités sur un seul.
         var failures = results.Where(r => r.Disk is { Path: not "", Simulated: false } && Counts(Get(r.Key) ?? platform, r.Start)
-            && r.Errors.Any(e => !Stall(e) && e.Disk?.Origin is not (CpuFault.Injection or DiskFault.Reference))).ToList();
+            && !Proofs.Simulated(r) && r.Errors.Any(e => !Proofs.Stall(e) && Proofs.Real(e))).ToList();
         foreach (var unit in failures.GroupBy(r => r.Key).Where(g => g.Select(r => r.Disk!.Path).Distinct().Count() >= 2))
             Get(unit.Key)?.Evidence.Add(new(1, $"Ce même disque a donné des erreurs à {unit.Select(r => r.Disk!.Path).Distinct().Count()} emplacements différents : ces essais comparables renforcent la piste du disque lui-même, plutôt que celle d'un emplacement ou d'un câble", unit.Max(r => r.Start)) { Solidity = "Piste à vérifier" });
         foreach (var place in failures.GroupBy(r => r.Disk!.Path).Where(g => g.Select(r => r.Key).Distinct().Count() >= 2 && Counts(platform, g.Max(r => r.Start))))
@@ -351,35 +347,39 @@ public sealed class Diagnosis
         var obs = new List<Observation>();
         foreach (var r in results)
         {
-            if (r.Cpu is { Simulated: true } or { Mode: "replay" } || r.Gpus?.Any(g => g.Simulated || g.Mode == "replay") == true) continue;
-            var real = r.Errors.Where(e => e.Fault?.Origin != CpuFault.Injection && e.Gpu?.Origin != CpuFault.Injection).ToList();
-            var proofs = real.Where(e => e.Fault != null || e.Gpu != null).ToList();
-            bool reference = r.Gpus?.Any(g => g.End == GpuSummary.BadReference || g.CpuDisagreements > 0) == true;
-            bool copies = (r.Windows ?? []).Any(e => Counts(Get(EventHistory.Normalize(e).Key), e.Time));
-            string? kind = proofs.Count > 0 ? "calcul" : r.Status == TestStatus.PcCrash ? "arret-pc" : reference ? "reference" : r.Status == TestStatus.AppCrash ? "appli-plantee" : r.Status == TestStatus.Crashed ? "test-plante"
-                : real.Count > 0 && real.All(Stall) ? "ralentissement" : real.Count > 0 ? "erreurs" : copies ? "session" : null;
-            string target = proofs.Count > 0 ? proofs[0].Key : r.Key;
-            if (kind == null || !Counts(Get(target) ?? Get(r.Key), r.Start)) continue;
-            long compared = proofs.Count == 0 ? 0 : target == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, proofs.Count)
-                : target.StartsWith("gpu", StringComparison.Ordinal) ? Math.Max(proofs.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == target).Sum(x => x.Faults) ?? 0) : proofs.Count;
-            obs.Add(new Observation
+            if (Proofs.Simulated(r)) continue;
+            string session = $"{r.Id}@{Period.ToUtc(r.Start):yyyyMMddHHmmssfff}";
+            Observation Seen(string kind, string target, int weight, string text) => new()
             {
-                Source = ObservationSource.Test, Kind = kind, Target = target, TargetReliable = r.Key != "power" || proofs.Count > 0,
-                Time = Period.ToUtc(r.Start), End = Period.ToUtc(r.Start.AddSeconds(r.Seconds)), Session = $"{r.Id}@{Period.ToUtc(r.Start):yyyyMMddHHmmssfff}",
-                Phase = r.LastStep, Boot = r.Boot is { } b ? Period.ToUtc(b) : null, Proof = proofs.Count > 0, Comparisons = compared, FalseData = real.Any(e => e.Disk is { Kind: DiskFault.Data, Origin: not DiskFault.Reference }),
-                Weight = kind switch { "calcul" or "erreurs" => 10, "arret-pc" => r.Key == "power" ? 1 : 5, "reference" or "ralentissement" => 2, _ => 0 },
-                Text = kind switch
+                Source = ObservationSource.Test, Kind = kind, Target = target, TargetReliable = target != "power", Time = Period.ToUtc(r.Start), End = Period.ToUtc(r.Start.AddSeconds(r.Seconds)), Session = session,
+                Phase = r.LastStep, Boot = r.Boot is { } b ? Period.ToUtc(b) : null, Weight = weight, Text = text,
+            };
+            bool Mine(string target) => Counts(Get(target) ?? Get(r.Key), r.Start);
+            int before = obs.Count;
+            // Une observation par composant en écart : la carte graphique ne fait pas oublier le disque, ni l'inverse.
+            foreach (var g in r.Errors.Where(Proofs.Real).GroupBy(e => e.Key).Where(g => Mine(g.Key)))
+            {
+                var proofs = g.Where(Proofs.Verified).ToList();
+                if (proofs.Count > 0)
                 {
-                    "calcul" => $"Test « {r.Name} » : {Plural((int)Math.Min(compared, int.MaxValue), "comparaison fausse", "comparaisons fausses")}",
-                    "arret-pc" => $"Arrêt du PC pendant le test « {r.Name} », à l'étape « {r.LastStep} »",
-                    "reference" => $"Référence du processeur inutilisable ou contredite pendant le test « {r.Name} »",
-                    "test-plante" => $"Le test « {r.Name} » s'est arrêté anormalement (pas une preuve matérielle)",
-                    "appli-plantee" => $"L'application s'est arrêtée pendant le test « {r.Name} », à l'étape « {r.LastStep} » (pas une preuve matérielle)",
-                    "ralentissement" => $"Disque figé plus de 3 s pendant le test « {r.Name} »",
-                    "erreurs" => $"Test « {r.Name} » : {Plural(real.Count, "erreur")}",
-                    _ => $"Test « {r.Name} »",
-                },
-            });
+                    long data = proofs.Count(Proofs.Data), wrong = proofs.Count - data;
+                    if (wrong > 0) wrong = g.Key == "cpu" && r.Cpu is { } s ? Math.Max(s.Faults, wrong) : g.Key == "ram" && r.Ram is { } m ? Math.Max(m.Faults, wrong)
+                        : g.Key.StartsWith("gpu", StringComparison.Ordinal) ? Math.Max(proofs.Sum(e => e.Gpu?.Count ?? 1), r.Gpus?.Where(x => x.Target.Key == g.Key).Sum(x => x.Faults) ?? 0) : wrong;
+                    obs.Add(Seen(wrong > 0 ? "calcul" : "donnees", g.Key, 10, $"Test « {r.Name} » : {string.Join(" et ", new[] { wrong > 0 ? Plural((int)Math.Min(wrong, int.MaxValue), "comparaison fausse", "comparaisons fausses") : "", data > 0 ? Plural((int)data, "donnée relue fausse", "données relues fausses") : "" }.Where(x => x != ""))}")
+                        with { TargetReliable = true, Proof = true, Comparisons = wrong, Falsified = data, FalseData = data > 0, Confirmed = Proofs.Best(proofs), Replay = proofs.Select(Proofs.ReplayLabel).FirstOrDefault(x => x != "") ?? "" });
+                }
+                var rest = g.Where(e => !Proofs.Verified(e) && !Proofs.Halted(e)).ToList();
+                if (rest.Count == 0) continue;
+                obs.Add(rest.All(Proofs.Stall) ? Seen("ralentissement", g.Key, 2, $"Disque figé plus de 3 s pendant le test « {r.Name} »") : Seen("erreurs", g.Key, 10, $"Test « {r.Name} » : {Plural(rest.Count, "erreur")}"));
+            }
+            if (!Mine(r.Key)) continue;
+            // Fin anormale ou référence perdue : dites en plus des écarts, jamais à leur place.
+            bool reference = r.Gpus?.Any(g => g.End == GpuSummary.BadReference || g.CpuDisagreements > 0) == true || r.Ram?.ReferenceFaults > 0;
+            if (r.Status == TestStatus.PcCrash) obs.Add(Seen("arret-pc", r.Key, r.Key == "power" ? 1 : 5, $"Arrêt du PC pendant le test « {r.Name} », à l'étape « {r.LastStep} »"));
+            else if (r.Status == TestStatus.AppCrash) obs.Add(Seen("appli-plantee", r.Key, 0, $"L'application s'est arrêtée pendant le test « {r.Name} », à l'étape « {r.LastStep} » (pas une preuve matérielle)"));
+            else if (r.Status == TestStatus.Crashed) obs.Add(Seen("test-plante", r.Key, 0, $"Le test « {r.Name} » s'est arrêté anormalement (pas une preuve matérielle)"));
+            if (reference) obs.Add(Seen("reference", r.Key, 2, $"Référence du processeur inutilisable ou contredite pendant le test « {r.Name} »"));
+            if (obs.Count == before && (r.Windows ?? []).Any(e => Counts(Get(EventHistory.Normalize(e).Key), e.Time))) obs.Add(Seen("session", r.Key, 0, $"Test « {r.Name} »"));
         }
         foreach (var e in events.Where(e => Counts(Get(e.Key), e.Time)))
             obs.Add(new Observation
@@ -404,6 +404,7 @@ public sealed class Diagnosis
         d.Incidents.AddRange(Correlation.Group(obs));
         d.Coverage = !history.Readable ? "Le journal de Windows était illisible : couverture limitée, des événements peuvent manquer." : !history.ProgramsReadable ? "Les plantages de programmes notés par Windows étaient illisibles : couverture limitée." : "";
         d.FalseComparisons = d.Incidents.Sum(i => i.Comparisons);
+        d.FalseData = d.Incidents.Sum(i => i.Falsified);
         d.IndependentSessions = d.Incidents.SelectMany(i => i.Members.Select(m => m.Session)).OfType<string>().Distinct().Count();
         // Chaque signe est rattaché aux incidents de ses occurrences : même cible (ou cible inconnue) et même heure, ou pendant la session.
         foreach (var c in d.Components)
@@ -520,8 +521,20 @@ public sealed class Diagnosis
             : "État relevé, aucun composant testé";
     }
 
-    /// Disque figé plus de 3 s. Les fichiers d'avant 0.1.3 n'ont pas la nature de l'erreur : on reconnaît alors le texte écrit par le test disque lui-même.
-    static bool Stall(TestError e) => e.Kind == "stall" || e.Kind == null && e.Key.StartsWith("disk", StringComparison.Ordinal) && e.Text.Contains("s'est figé", StringComparison.Ordinal);
+    /// Écarts de mémoire tous lus par le même cœur. Piste du processeur seulement si d'autres lecteurs vérifiés ont eu une occasion comparable, et si l'écart ne reste pas enregistré.
+    static (int Weight, string Target, string Text) OneReader(TestResult r)
+    {
+        var f = r.Errors.Where(e => Proofs.Real(e) && e.Ram != null).Select(e => e.Ram!).ToList();
+        if (f.Count < 5 || f.Any(x => !x.Located) || f.Select(x => x.Core).Distinct().Count() != 1) return (0, "", "");
+        int core = f[0].Core, places = f.Select(x => x.Segment).Distinct().Count(), motifs = f.Select(x => x.Motif).Distinct().Count();
+        long own = r.Ram!.Readers.FirstOrDefault(x => x.Core == core)?.Segments ?? 0;
+        int others = r.Ram.Readers.Count(x => x.Core != core && x.Verified && x.Segments * 2 >= own && x.Faults == 0);
+        // Même valeur fausse revue par un autre cœur : elle est dans la mémoire, quel que soit le lecteur.
+        if (f.Any(x => x.Witness == Reread.SameWrong)) return (0, "", "");
+        return others >= 2 && places >= 3 && motifs >= 2
+            ? (2, "cpu", $"{Plural(f.Count, "écart")} de mémoire, à {Plural(places, "endroit")} et sur {Plural(motifs, "motif")}, tous lus par le même cœur ({f[0].Where}), alors que {Plural(others, "autre cœur a relu", "autres cœurs ont relu")} autant de mémoire sans écart. Piste à vérifier du côté du processeur")
+            : (0, "ram", $"les écarts ont tous été lus par le même cœur ({f[0].Where}), mais {(others < 2 ? "trop peu d'autres cœurs ont eu la même occasion de les voir" : $"ils manquent de diversité ({Plural(places, "endroit")}, {Plural(motifs, "motif")})")} : cela ne désigne pas le processeur");
+    }
 
     /// Passage postérieur à une date ; sans date de référence, tous comptent (y compris un résultat sans date).
     static bool After(TestResult p, DateTime since) => since == DateTime.MinValue || p.Start > since;
@@ -529,10 +542,18 @@ public sealed class Diagnosis
     /// Secondes acquises par un test réussi. Les anciens fichiers ne donnent que la durée écoulée, à quelques secondes de la durée prévue.
     static double Earned(TestResult r) => r.Credit ?? (Math.Round(r.Seconds / 60) * 60 is var whole && Math.Abs(r.Seconds - whole) <= 3 ? whole : r.Seconds);
 
+    /// Passage long dont le contenu est connu et complet.
+    static bool Deep(TestResult p) => p.Key == "ram" ? p.Ram?.Depth == 3 : p.Key != "power" || p.Load is { Complete: true };
+    /// Assez complet pour atténuer un soupçon : un premier tri de la mémoire ne suffit pas, même répété. Un ancien test au contenu inconnu peut seulement atténuer.
+    static bool Eases(TestResult p) => p.Key != "ram" || (p.Ram != null ? p.Ram.Depth >= 2 : p.Seconds >= 700);
+
     static void Judge(ComponentReport c, List<TestResult> passes, DateTime now, Func<DateTime, double>? minutes = null)
     {
         var need = Needs(c.Key);
-        double Minutes(DateTime since) => (minutes?.Invoke(since) ?? passes.Where(p => After(p, since)).Sum(Earned) / 60) + 1e-6; // arrondi binaire seulement
+        double Minutes(DateTime since) => (minutes?.Invoke(since) ?? passes.Where(p => After(p, since) && Eases(p)).Sum(Earned) / 60) + 1e-6; // arrondi binaire seulement
+        // Mémoire et charge combinée : une suite de passages courts ne vaut pas un passage long mené au bout. Seul le plus long, au contenu connu, peut lever un soupçon.
+        bool whole = c.Key is "ram" or "power";
+        double Session(DateTime since) => !whole ? Minutes(since) : passes.Where(p => After(p, since) && Deep(p)).Select(Earned).DefaultIfEmpty(0).Max() / 60 + 1e-6;
         double missing = 0;
         for (int i = 0; i < c.Evidence.Count; i++)
         {
@@ -544,11 +565,11 @@ public sealed class Diagnosis
             string relief = "";
             if (need is { } n)
             {
-                if (done >= n.Clear) { w = failure ? 1 : 0; relief = $"{(failure ? "Atténué" : "Levé")} : {done:F0} min de tests réussis depuis"; }
+                if (Session(last) >= n.Clear) { w = failure ? 1 : 0; relief = $"{(failure ? "Atténué" : "Levé")} : {done:F0} min de tests réussis depuis"; }
                 else
                 {
                     if (done >= n.Ease && w > 1) { w = failure ? 2 : 1; relief = $"Atténué : {done:F0} min de tests réussis depuis"; }
-                    missing = Math.Max(missing, n.Clear - done);
+                    missing = Math.Max(missing, whole ? n.Clear : n.Clear - done);
                 }
             }
             if (!failure && w > 1 && (now - last).TotalDays > StaleDays) { w = 1; relief = $"Atténué : pas de récidive depuis {(now - last).TotalDays:F0} jours"; }
@@ -557,9 +578,9 @@ public sealed class Diagnosis
         c.Evidence.Sort((a, b) => b.Effective != a.Effective ? b.Effective - a.Effective : b.Weight - a.Weight);
 
         int max = c.Evidence.Count == 0 ? 0 : c.Evidence.Max(e => e.Effective);
-        double total = Minutes(DateTime.MinValue);
+        double total = whole ? passes.Sum(Earned) / 60 : Minutes(DateTime.MinValue);
         c.Verdict = max >= 10 ? Verdict.Faulty : max >= 2 ? Verdict.Suspect : max == 1 ? Verdict.Watch : total > 1e-5 ? Verdict.Clean : Verdict.Untested;
-        c.Proven = c.Verdict == Verdict.Clean && need is { } k && total >= k.Clear;
+        c.Proven = c.Verdict == Verdict.Clean && need is { } k && Session(DateTime.MinValue) >= k.Clear;
         foreach (var p in passes) c.Passed.Add($"Test du {p.Start:dd/MM HH:mm} réussi ({Duration(Earned(p))})");
         if (need == null) c.Passed.Add(c.Key == "platform" ? "Non testable directement : déduit des signes de Windows, à localiser par les tests des autres composants" : "Non testable directement : déduit des écrans bleus");
         // Disque : aucune minute de test ne passe avant la sauvegarde.
@@ -569,8 +590,11 @@ public sealed class Diagnosis
         if (c.Since is { } since && since == c.Reset) c.Passed.Add($"Réinitialisation du {since:dd/MM/yyyy à HH:mm} : les signes et les tests antérieurs sont archivés, consultables dans l'historique");
         else if (c.Repaired is { } rep) c.Passed.Add($"Réparé ou remplacé le {rep:dd/MM/yyyy HH:mm} : les signes antérieurs sont ignorés");
 
-        if (max > 0 && missing > 0) c.Next = Later($"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.");
+        if (max > 0 && missing > 0 && whole) c.Next = Later($"Un passage de {missing:F0} min mené au bout, avec toutes ses étapes, est nécessaire pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")} : plusieurs passages courts ne le remplacent pas.");
+        else if (max > 0 && missing > 0) c.Next = Later($"Encore {Math.Ceiling(missing):F0} min de tests réussis pour lever {(max >= 10 ? "l'essentiel du soupçon" : "les soupçons")}. Un nouvel incident remet le compteur à zéro.");
         else if (max > 0 && c.Evidence.Any(e => e.Effective > 0 && e.Weight >= 10)) c.Next = "Ce composant a déjà produit des erreurs : il reste à surveiller tant qu'il n'est pas réparé ou remplacé.";
+        else if (c.Verdict == Verdict.Clean && !c.Proven && whole && need is { } w0) c.Next = $"Un passage de {w0.Clear:F0} min mené au bout est le repère le plus complet pour {(c.Key == "ram" ? "la mémoire" : "la charge combinée")} : plusieurs passages courts ne le remplacent pas."
+            + (passes.Any(p => c.Key == "ram" ? p.Ram == null : p.Load == null) ? " Les tests d'une version précédente ne disent pas ce qu'ils ont vérifié." : "");
         else if (c.Verdict == Verdict.Clean && !c.Proven && need is { } m) c.Next = $"Encore {Math.Ceiling(m.Clear - total):F0} min de tests réussis pour {(c.Key == "cpu" ? $"atteindre le repère de {m.Clear:F0} min cumulées" : "le considérer comme sain")}.";
     }
 

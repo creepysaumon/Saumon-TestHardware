@@ -398,7 +398,10 @@ static class CpuSelfTest
         List<TestResult> told = [quiet, blind, whea, apart];
         string sheet = System.Net.WebUtility.HtmlDecode(Report.Html(new SystemInfo(), Diagnosis.Build(new SystemInfo(), new(), told), told));
         check("Limites : mêmes constats dans le rapport", told.All(r => sheet.Contains(CpuText.Incidents(r)) && sheet.Contains(Report.StatusText(r))) && sheet.Contains(CpuText.NoTemperature) && sheet.Contains("Incidents Windows non vérifiables pour 1 test réussi."));
-        check("Verdict : test combiné, crédit à l'alimentation seulement", End(def.First(t => t.Id == "power"), TestRunner.Outcome.Finished, false, H()) is { Key: "power", Status: TestStatus.Ok, Credit: 360 });
+        // Révisé en 0.2.4 : la seule fin des processus ne suffit plus, il faut un travail simultané mesuré (était : 360 s acquises sans aucune mesure).
+        var power = def.First(t => t.Id == "power");
+        check("Verdict : test combiné, crédit à l'alimentation seulement, et seulement avec un recouvrement mesuré", End(power, TestRunner.Outcome.Finished, false, H(), r => r.Load = new() { Planned = 360, Complete = true }) is { Key: "power", Status: TestStatus.Ok, Credit: 360 }
+            && End(power, TestRunner.Outcome.Finished, false, H()) is { Status: TestStatus.Skipped, Credit: 0 });
     }
 
     // ---- Historique et état de santé.

@@ -28,6 +28,8 @@ public sealed class Msg
     public List<GpuDevice>? Inventory { get; set; } // pour inventory : cartes vues
     public DiskSummary? Disk { get; set; }       // pour done : bilan du test disque
     public DiskFault? DiskFault { get; set; }    // pour error et replay : preuve d'un écart du test disque
+    public RamSummary? Ram { get; set; }         // pour done : bilan du test de la mémoire vive
+    public RamFault? RamFault { get; set; }      // pour error et replay : preuve d'un écart de mémoire
     /// Pour progress : travail réellement terminé. Le minuteur peut continuer alors qu'un appel au pilote reste bloqué.
     public long Beat { get; set; }
     /// Pour progress : relectures séquentielles complètes du disque, ou échanges vérifiés avec la carte graphique, et temps passé dans ces seuls accès.
@@ -134,10 +136,10 @@ public sealed class WorkerContext : IDisposable
     public void Step(string text) => Send(new Msg { T = "step", Text = text });
     public void Note(string text) => Send(new Msg { T = "note", Text = text });
     public void Core(int core, string state) => Send(new Msg { T = "core", Core = core, State = state });
-    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null, string? kind = null, DiskFault? disk = null)
+    public void Error(string component, string text, int core = -1, CpuFault? fault = null, GpuFault? gpu = null, string? kind = null, DiskFault? disk = null, RamFault? ram = null)
     {
         if (Interlocked.Increment(ref _errors) <= MaxReported)
-            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu, Kind = kind, DiskFault = disk });
+            Send(new Msg { T = "error", Component = component, Text = text, Core = core, Fault = fault, Gpu = gpu, Kind = kind, DiskFault = disk, RamFault = ram });
     }
 }
 
@@ -166,12 +168,13 @@ public static class WorkerHost
         CpuSummary? cpu = null;
         List<GpuSummary>? gpus = null;
         DiskSummary? disk = null;
+        RamSummary? ram = null;
         try
         {
             switch (kind)
             {
                 case "cpu": cpu = CpuTest.Run(ctx); break;
-                case "ram": MemoryTest.Run(ctx); break;
+                case "ram": ram = MemoryTest.Run(ctx); break;
                 case "gpu": gpus = GpuTest.Run(ctx); break;
                 case "disk": disk = DiskTest.Run(ctx); break;
                 default: throw new NotSupportedException($"Test inconnu : {kind}");
@@ -186,14 +189,17 @@ public static class WorkerHost
         if (cpu is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = "Test processeur incomplet. " + string.Join(". ", cpu.Missing) });
         if (kind == "gpu" && ctx.Arg("mode", "full") == "list") { ctx.Send(new Msg { T = "done" }); return 0; }
         if (disk is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = $"Test disque incomplet : {string.Join(" ; ", disk.Missing)}" });
-        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu, Gpus = gpus, Disk = disk });
+        if (ram is { Complete: false } && !ctx.Stop) ctx.Send(new Msg { T = "skip", Text = $"Test de la mémoire incomplet : {string.Join(" ; ", ram.Missing.Count > 0 ? ram.Missing : [ram.End])}" });
+        ctx.Send(new Msg { T = "done", P = ctx.Errors, Cpu = cpu, Gpus = gpus, Disk = disk, Ram = ram });
         // Carte graphique : 0 seulement si chaque carte demandée a terminé son plan. Un rejeu n'est jamais un plan complet.
-        return Code(ctx.Errors, cpu, gpus, disk);
+        return Code(ctx.Errors, cpu, gpus, disk, ram);
     }
 
     /// 0 : plan demandé complet sans écart ; 2 : écarts détectés ; 3 : essai impossible, incohérent ou incomplet. Un rejeu terminé sans écart vaut 0.
-    public static int Code(int errors, CpuSummary? cpu, List<GpuSummary>? gpus, DiskSummary? disk = null)
+    public static int Code(int errors, CpuSummary? cpu, List<GpuSummary>? gpus, DiskSummary? disk = null, RamSummary? ram = null)
     {
+        // Mémoire : une erreur volontaire vaut 2 comme un vrai écart ; une référence contredite rend l'essai non concluant.
+        if (ram != null) return ram.Faults + ram.Injected > 0 ? 2 : ram.Complete ? 0 : 3;
         bool gpuIncomplete = gpus != null && (gpus.Count == 0 || gpus.Any(g => g.Mode == "replay" ? g.End != GpuSummary.Done : !g.Complete));
         // Disque : un écart observé avec une référence de l'hôte douteuse n'est pas une erreur démontrée du disque.
         int real = errors - (disk?.ReferenceFaults ?? 0);
