@@ -17,15 +17,19 @@ namespace Saumon;
 /// Machine fictive derrière la vraie fenêtre : aucun composant lu, aucun journal lu, aucun moteur réel, aucun disque ouvert.
 internal sealed class DemoHost(DemoReports.Case c, string dir) : RunnerHost
 {
-    public List<GpuDevice> Cards { get; init; } = [Card("u1111aaaa", "Carte graphique fictive A"), Card("u2222bbbb", "Carte graphique fictive B")];
-    public int CoreCount { get; init; } = 8;
+    /// Cartes vues par OpenCL : celles de la situation si elle les donne, deux cartes fictives sinon.
+    public List<GpuDevice> Cards { get; init; } = c.Sys.GpuCards ?? [Card("u1111aaaa", "Carte graphique fictive A"), Card("u2222bbbb", "Carte graphique fictive B")];
+    /// Autre nombre de cœurs que celui de la situation ; null : le sien.
+    public int? CoreCount { get; init; }
     public double SecondsPerTest { get; init; } = 3600;
 
-    public static GpuDevice Card(string id, string name) => new() { Id = id, Name = name, Vendor = "Fictif", Driver = "1.0", OpenCl = "OpenCL 3.0", ComputeUnits = 32, GlobalBytes = 16L << 30, MaxAllocBytes = 4L << 30, Shared = false, Kind = "dédiée", Reliable = true, Available = true };
+    public static GpuDevice Card(string id, string name, bool integrated = false) => new() { Id = id, Name = name, Vendor = "Fictif", Driver = "1.0", OpenCl = "OpenCL 3.0", ComputeUnits = 32, GlobalBytes = 16L << 30, MaxAllocBytes = 4L << 30, Shared = integrated, Kind = integrated ? "intégrée" : "dédiée", Reliable = true, Available = true };
 
     public override SystemInfo ReadSystem()
     {
-        c.Sys.Cores = [.. Enumerable.Range(0, CoreCount).Select(i => new CoreInfo(i, 0, (ushort)(i / 64), 1UL << i % 64))];
+        if (CoreCount is { } n) DemoReports.Processor(c.Sys, n);
+        // Chaque carte a sa place dans les liaisons ; relire l'inventaire n'en ajoute pas d'autre.
+        for (int i = c.Sys.Devices.Count(d => d.Class == "Display"); i < Cards.Count; i++) c.Sys.Devices.Add(new($@"PCI\VEN_1234&DEV_002{i}\4&2{i}", c.Sys.Devices.FirstOrDefault()?.Id, "Display", Cards[i].Name));
         return c.Sys;
     }
     public override Task<(List<GpuDevice> Cards, string Note)> CardsAsync() => Task.FromResult((Cards, Cards.Count == 0 ? "OpenCL ne voit aucune carte graphique." : ""));
@@ -77,7 +81,7 @@ public static class WindowShots
         Wait(() => t.IsCompleted);
     }
 
-    static MainWindow Open(DemoReports.Case c, string dir, double width, double height, int cores = 8)
+    static MainWindow Open(DemoReports.Case c, string dir, double width, double height, int? cores = null)
     {
         Environment.SetEnvironmentVariable("SAUMON_DATA", Path.Combine(dir, "donnees-" + Guid.NewGuid().ToString("N")[..8]));
         Store.SaveResults(c.Results);
@@ -124,7 +128,7 @@ public static class WindowShots
         var now = DateTime.Now;
         // Fenêtre habituelle, puis écran 1 366 × 768 à 150 % moins la barre des tâches, puis 3 840 × 2 160 à 200 %.
         (string Tag, double W, double H, double Scale)[] sizes = [("normal", 1180, 800, 1), ("petit-150", 911, 464, 1.5), ("grand-200", 1920, 1032, 2)];
-        void Shot(string name, string page, Action<MainWindow>? act = null, string tags = "normal,petit-150", int cores = 8)
+        void Shot(string name, string page, Action<MainWindow>? act = null, string tags = "normal,petit-150", int? cores = null)
         {
             foreach (var s in sizes.Where(s => tags.Contains(s.Tag)))
             {
@@ -233,7 +237,7 @@ public static class WindowShots
                 string home = Directory.CreateDirectory(Path.Combine(root, "ref-" + Guid.NewGuid().ToString("N")[..8])).FullName;
                 Core.Updates.UpdateService? u = question ? new UpdateSelfTest.Site(home).Service() : null; // GitHub simulé
                 Environment.SetEnvironmentVariable("SAUMON_DATA", Path.Combine(home, "vide"));
-                var w = new MainWindow(new DemoHost(DemoReports.Reference(DateTime.Now), home) { Cards = DemoReports.ReferenceCards, CoreCount = 24 }, _ => Answer.Yes, _ => false, u)
+                var w = new MainWindow(new DemoHost(DemoReports.Reference(DateTime.Now), home) { Cards = DemoReports.ReferenceCards }, _ => Answer.Yes, _ => false, u)
                 { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowInTaskbar = false, ShowActivated = false };
                 w.Show();
                 w.Width = z.W; w.Height = z.H;
@@ -254,7 +258,7 @@ public static class WindowShots
     }
 
     /// États propres à cette version.
-    static void Extra(Action<string, string, Action<MainWindow>?, string, int> shot)
+    static void Extra(Action<string, string, Action<MainWindow>?, string, int?> shot)
     {
         const string both = "normal,petit-150";
         static void Press(Button b) => b.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
