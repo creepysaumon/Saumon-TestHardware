@@ -9,7 +9,7 @@ using Period = Saumon.Core.Period;
 namespace Saumon;
 
 /// Recette des guides : prochain essai proposé, comparaison de deux campagnes, barrettes, fiche de réception, disque à plateaux et relectures par phase.
-public static class GuideSelfTest
+public static partial class GuideSelfTest
 {
     static readonly DateTime Now = DateTime.Now;
 
@@ -44,6 +44,8 @@ public static class GuideSelfTest
         ReceptionLoad(C);
         ReceptionPassive(C);
         ReceptionHistory(C);
+        Together(C);
+        Credited(C);
         Chronology(C);
         Storage(C);
     }

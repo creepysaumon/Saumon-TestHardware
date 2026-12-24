@@ -94,7 +94,7 @@ public static class GpuText
     }
 
     public static string Times(TestResult r) => r.Gpus?.FirstOrDefault() is not { } s ? "" :
-        $"Charge prévue {Diagnosis.Duration(s.Planned)}, réelle {Exact(s.Elapsed)}, comptée {(s.Mode == "full" && r.Key.StartsWith("gpu", StringComparison.Ordinal) ? Diagnosis.Duration(r.Credit ?? 0) : "pour rien")}. " +
+        $"Charge prévue {Diagnosis.Duration(s.Planned)}, réelle {Exact(s.Elapsed)}, comptée {(s.Mode == "full" && r.Key.StartsWith("gpu", StringComparison.Ordinal) ? Diagnosis.Duration(Diagnosis.Counted(r)) : "pour rien")}. " +
         $"À part : détection {Exact(s.Detect)}, compilation {Exact(s.Compile)}, fermeture {Exact(s.Close)}" + (s.StopLatency is { } l ? $", arrêt pris en compte en {Exact(l)}" : "") + ".";
 
     public static string Coverage(GpuSummary s)

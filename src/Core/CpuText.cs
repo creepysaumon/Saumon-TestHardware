@@ -87,7 +87,7 @@ public static class CpuText
     static bool Observed(TestResult r) => r.Cpu != null || r.Key == "cpu";
 
     public static string Times(TestResult r) => r.Cpu is not { } s ? "" :
-        $"Durée prévue {Diagnosis.Duration(s.Planned)}, réelle {Exact(s.Elapsed)}, comptée {(r.Key == "cpu" ? Diagnosis.Duration(r.Credit ?? 0) : "pour l'alimentation seulement")}.";
+        $"Durée prévue {Diagnosis.Duration(s.Planned)}, réelle {Exact(s.Elapsed)}, comptée {(r.Key == "cpu" ? Diagnosis.Duration(Diagnosis.Counted(r)) : "pour l'alimentation seulement")}.";
     static string Exact(double s) => s < 90 ? s.ToString("0.0", Fr) + " s" : $"{(int)s / 60} min {(int)s % 60:D2} s";
 
     public static string Coverage(CpuSummary s)

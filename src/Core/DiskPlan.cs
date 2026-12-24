@@ -95,7 +95,8 @@ public static class DiskSafety
     }
 
     static bool After(DateTime t, DateTime? since) => since is not { } s || Period.ToUtc(t) > Period.ToUtc(s);
-    static bool Cleared(TestResult r, string key) => r.Key == key && r.Status == TestStatus.Ok && r.Disk is { Complete: true, Mode: "full", Simulated: false };
+    /// Plus strict qu'un essai qui compte : le bilan doit être là, pas seulement ne rien contredire.
+    static bool Cleared(TestResult r, string key) => r.Key == key && r.Disk is { Complete: true, Mode: "full", Simulated: false } && Diagnosis.Earned(r) > 0;
 
     /// Pourquoi demander d'abord la confirmation des sauvegardes, ou null : un écart connu, ou un historique dont une partie est illisible depuis lost.
     /// Un doute ne lève jamais la question ; une réparation déclarée ou un essai complet réussi depuis, si.

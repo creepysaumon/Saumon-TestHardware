@@ -136,7 +136,7 @@ public static class Isolation
         if (last == null) return x;
         var state = last.Errors.Any(Proofs.Verified) ? StepState.Fault
             : last.Status is TestStatus.PcCrash or TestStatus.Crashed or TestStatus.Errors || last.Windows is { Count: > 0 } ? StepState.Incident
-            : last.Status == TestStatus.Ok && last.Seconds >= Seconds * 0.9 && (Pair(x.Id) ? last.Load is { Complete: true } : last.Credit > 0) ? StepState.Clean : StepState.Partial;
+            : last.Status == TestStatus.Ok && last.Seconds >= Seconds * 0.9 && (Pair(x.Id) ? last is { Errors.Count: 0, Load: { Complete: true, Format: LoadSummary.Version, Halt: "" } } : Diagnosis.Counted(last) > 0) ? StepState.Clean : StepState.Partial;
         return x with { State = state, Last = last };
     }
 
