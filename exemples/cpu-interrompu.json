@@ -2,7 +2,7 @@
   "format": "saumon-testhardware-report",
   "schemaVersion": 1,
   "reportId": "20261105-191500-e0000002",
-  "appVersion": "0.2.6",
+  "appVersion": "0.3.0",
   "generatedAtUtc": "2026-11-05T19:15:00.000Z",
   "demonstration": true,
   "language": "fr",

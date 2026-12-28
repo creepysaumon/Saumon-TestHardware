@@ -1,4 +1,4 @@
-# Validation terrain de la 0.2.6
+# Validation terrain de la 0.3.0
 
 Essais réels que les contrôles automatiques ne remplacent pas. **Aucun n'a été exécuté.** Cochez vous-même, un essai à la fois.
 
@@ -73,7 +73,7 @@ Contrôle de lecture seulement, **pas un essai de mise à jour**. Il n'utilise q
 - [ ] Non conforme ou arrêté, motif :
 
 1. Fermez l'application. Copiez le dossier `%LOCALAPPDATA%\Saumon-TestHardware` dans un dossier neuf, par exemple `D:\Essai-023\donnees`.
-2. Dans PowerShell, ouvrez la 0.2.6 sur cette copie :
+2. Dans PowerShell, ouvrez la 0.3.0 sur cette copie :
 
    ```powershell
    $env:SAUMON_DATA = 'D:\Essai-023\donnees'; & 'D:\Essai-023\Saumon-TestHardware.exe'
@@ -94,6 +94,28 @@ Une vraie mise à jour depuis la 0.2.3 (« Mises à jour », puis « Vérifier m
 - [x] Non exécuté
 - [ ] Conforme
 - [ ] Non conforme, motif :
+
+## 4. Rapport et mode sans interface
+
+Essai réel du processeur, 30 min, seulement si 1b est conforme. Enregistrez votre travail avant.
+
+- [x] Non exécuté
+- [ ] Conforme
+- [ ] Non conforme ou arrêté, motif :
+
+1. Copiez `exemples\cpu-30min.json` dans un dossier neuf.
+2. Lancez-le avec `--dry-run`, puis avec `--run`, comme dans [sans-interface.md](../sans-interface.md).
+
+| Mesure | Attendu | Observé |
+|---|---|---|
+| Plan de `--dry-run` | Un seul test, processeur, 1 800 s ; rien de lancé, aucun fichier créé | |
+| Fenêtre pendant `--run` | Aucune | |
+| Code de sortie | 0 sans écart ; 1 si un écart est vérifié | |
+| Rapports | Une page web et un JSON, même identifiant | |
+| Durée validée | 30 min si tout est vérifié, sinon moins, et la raison | |
+| Historique dans la fenêtre | Le même test, la même conclusion | |
+
+La reprise après un arrêt brutal ne s'essaie pas exprès sur un vrai PC : ne provoquez ni écran bleu, ni coupure. Si un arrêt arrive pendant un essai, rouvrez l'application et notez ce qu'elle retrouve.
 
 ## Bilan
 
