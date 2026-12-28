@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/creepysaumon/Saumon-TestHardware/blob/main/schemas/config.schema.json",
+  "title": "Campagne Saumon-TestHardware sans interface, version 1",
+  "description": "Fichier donné à --no-gui --config. Toute clé inconnue ou répétée est refusée, avant toute charge.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string", "description": "Facultatif : aide à la saisie dans un éditeur. Jamais ouvert par l'application." },
+    "schemaVersion": { "const": 1 },
+    "tests": {
+      "type": "array", "minItems": 1, "maxItems": 32,
+      "description": "Lancés dans cet ordre, l'un après l'autre.",
+      "items": {
+        "anyOf": [
+          { "$ref": "#/$defs/cpu" }, { "$ref": "#/$defs/ram" }, { "$ref": "#/$defs/gpu" }, { "$ref": "#/$defs/diskState" }, { "$ref": "#/$defs/diskWrite" },
+          { "$ref": "#/$defs/boardInventory" }, { "$ref": "#/$defs/board" }, { "$ref": "#/$defs/combinedLoad" }
+        ]
+      }
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "stopOnVerifiedError": { "type": "boolean", "default": true, "description": "true : un écart vérifié met fin au test en cours, une fois ses relectures faites. false : le test va au bout de sa durée. Dans les deux cas, les protections restent actives et aucun test plus lourd n'est enchaîné après un écart." },
+        "timeoutSeconds": { "type": "integer", "minimum": 60, "maximum": 172800, "description": "Durée maximale de la campagne en secondes, préparation comprise. L'arrêt des processus et l'écriture du rapport viennent après. Doit couvrir au moins la durée prévue des tests. Absent : durée prévue plus un quart, plus 300 s." }
+      },
+      "additionalProperties": false
+    },
+    "safety": {
+      "type": "object",
+      "description": "Tout est interdit par défaut.",
+      "properties": {
+        "allowDiskTestWrites": { "type": "boolean", "default": false, "description": "Nécessaire, mais jamais suffisant : chaque écriture demande aussi sa cible, son volume et son nombre d'octets dans le test." },
+        "allowCombinedLoad": { "type": "boolean", "default": false, "description": "Autorise les tests qui chargent plusieurs composants à la fois : combined-load et board." }
+      },
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": {
+        "scope": { "enum": ["session", "full"], "default": "session", "description": "session : les seuls tests de cette campagne. full : tout l'historique gardé par l'application." },
+        "formats": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["html", "json"] }, "default": ["html", "json"] },
+        "directory": { "type": "string", "minLength": 1, "maxLength": 1000, "default": "./rapports", "description": "Un chemin relatif part du dossier de ce fichier JSON. Un ancien rapport n'est jamais remplacé." }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["schemaVersion", "tests"],
+  "additionalProperties": false,
+  "$defs": {
+    "cpu": {
+      "type": "object", "description": "Processeur. Durées : quick 120 s, standard 720 s, extended 1 800 s, deep 3 600 s.",
+      "properties": { "kind": { "const": "cpu" }, "profile": { "enum": ["quick", "standard", "extended", "deep"] } },
+      "required": ["kind", "profile"], "additionalProperties": false
+    },
+    "ram": {
+      "type": "object", "description": "Mémoire vive. Durées : quick 60 s, standard 720 s, deep 5 400 s.",
+      "properties": { "kind": { "const": "ram" }, "profile": { "enum": ["quick", "standard", "deep"] } },
+      "required": ["kind", "profile"], "additionalProperties": false
+    },
+    "gpu": {
+      "type": "object", "description": "Carte graphique. Durées par carte : quick 60 s, standard 480 s, extended 1 800 s, deep 3 600 s.",
+      "properties": { "kind": { "const": "gpu" }, "profile": { "enum": ["quick", "standard", "extended", "deep"] }, "target": { "$ref": "#/$defs/gpuTarget" } },
+      "required": ["kind", "profile", "target"], "additionalProperties": false
+    },
+    "diskState": {
+      "type": "object", "description": "État annoncé par un disque. Aucune écriture.",
+      "properties": { "kind": { "const": "disk-state" }, "target": { "type": "string", "pattern": "^(all|disk-[0-9a-f]{10})$", "description": "« all » : tous les disques. Sinon le repère donné par --dry-run." } },
+      "required": ["kind", "target"], "additionalProperties": false
+    },
+    "diskWrite": {
+      "type": "object", "description": "Fichier temporaire écrit, relu et comparé. Demande aussi safety.allowDiskTestWrites. Durées : quick 60 s, standard 180 s, deep 720 s, extended 1 800 s, long 3 600 s.",
+      "properties": { "kind": { "const": "disk-write" }, "profile": { "enum": ["quick", "standard", "deep", "extended", "long"] }, "write": { "$ref": "#/$defs/write" } },
+      "required": ["kind", "profile", "write"], "additionalProperties": false
+    },
+    "boardInventory": {
+      "type": "object", "description": "Contrôleurs et liaisons de la carte mère, lus sans charge.",
+      "properties": { "kind": { "const": "board-inventory" } },
+      "required": ["kind"], "additionalProperties": false
+    },
+    "board": {
+      "type": "object", "description": "Parcours de la carte mère : chemins sollicités séparément, puis ensemble. Demande safety.allowCombinedLoad. Durées : quick 120 s, standard 480 s, extended 1 800 s, deep 3 600 s.",
+      "properties": {
+        "kind": { "const": "board" }, "profile": { "enum": ["quick", "standard", "extended", "deep"] },
+        "gpuTarget": { "$ref": "#/$defs/gpuTarget" },
+        "write": { "$ref": "#/$defs/write" }
+      },
+      "required": ["kind", "profile"], "additionalProperties": false
+    },
+    "combinedLoad": {
+      "type": "object", "description": "Processeur, mémoire et carte graphique ensemble. Demande safety.allowCombinedLoad. Durées : quick 60 s, standard 360 s, deep 1 800 s.",
+      "properties": { "kind": { "const": "combined-load" }, "profile": { "enum": ["quick", "standard", "deep"] }, "gpuTarget": { "$ref": "#/$defs/gpuTarget" } },
+      "required": ["kind", "profile"], "additionalProperties": false
+    },
+    "gpuTarget": { "type": "string", "pattern": "^(all|gpu-[un][0-9a-f]{10})$", "description": "« all » : toutes les cartes, l'une après l'autre. Sinon le repère donné par --dry-run. Une carte absente n'est jamais remplacée par une autre." },
+    "write": {
+      "type": "object",
+      "description": "Autorisation d'écrire un fichier temporaire. Ne vaut que pour ce disque, ce volume et ce nombre d'octets. Vos fichiers ne servent jamais de jeu d'essai.",
+      "properties": {
+        "target": { "type": "string", "pattern": "^disk-[0-9a-f]{10}$", "description": "Repère du disque donné par --dry-run." },
+        "volume": { "type": "string", "pattern": "^[A-Z]:$", "description": "Lettre attendue de ce disque. Refusé si elle désigne un autre disque." },
+        "maxBytes": { "type": "integer", "minimum": 268435456, "maximum": 25769803776, "description": "Nombre d'octets à ne jamais dépasser, toutes écritures comprises. Le plafond du profil et l'espace libre peuvent le réduire, jamais l'augmenter." },
+        "folder": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Dossier existant de ce volume, en chemin complet, si la racine est refusée." }
+      },
+      "required": ["target", "volume", "maxBytes"], "additionalProperties": false
+    }
+  }
+}

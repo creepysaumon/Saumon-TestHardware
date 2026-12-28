@@ -42,6 +42,9 @@ public enum Answer { No, Yes, Cancel }
 /// Question posée à l'utilisateur. Cap : octets affichés dans Text, et rien d'autre ; 0 si la question ne porte pas sur une écriture.
 public sealed record Ask(AskKind Kind, string Title, string Text, string Disk = "", long Cap = 0);
 
+/// Écriture déclarée dans un fichier de campagne : ce disque, ce volume, cet emplacement et ce nombre d'octets, rien d'autre.
+public sealed record DeclaredWrite(string Disk, string Root, long MaxBytes, string Folder);
+
 /// Décision de campagne, commune à la fenêtre et à la recette : une question par support, une limite calculée une seule fois en octets.
 public static class WriteApproval
 {
@@ -81,12 +84,7 @@ public static class WriteApproval
 
             string folder = (ssd ?? board)!.Folder;
             // Une cible douteuse n'est jamais proposée : rien à accepter, la raison est donnée dans le résultat.
-            var volume = host.DiskOfVolume(d.TestPath);
-            string? tag = host.VolumeTag(d.TestPath);
-            string? why = !d.Testable ? d.Untestable : DiskSafety.Moved(d, volume, host.DiskOfPhysical(d.Number)) ?? (tag == null ? $"le volume {d.TestPath} n'est pas identifiable" : null);
-            long profile = ProfileCap(ssd), reserve = host.Reserve(d.TestPath), cap = 0;
-            long? free = host.Free(d.TestPath);
-            if (why == null) (cap, why) = Limit(profile, free, reserve);
+            var (volume, tag, cap, reserve, why) = Examine(d, ssd, host);
             if (why != null) { refused[d.Key] = why; NoBoard(why); continue; }
 
             string what = DiskSafety.Announce(d, cap, ssd != null ? Diagnosis.Duration(ssd.Seconds) : "préparation du parcours carte mère", reserve, folder)
@@ -112,6 +110,53 @@ public static class WriteApproval
             consents[d.Key] = new WriteConsent(id, d.Key, DiskSafety.Tag(volume!), tag!, d.TestPath, folder, ssd != null, board != null, cap, backup, DateTime.Now);
         }
         return tests.Count == 0 ? null : new CampaignPlan { Id = id, Tests = tests, Consents = consents, Refused = refused };
+    }
+
+    /// Contrôles d'un support avant toute autorisation, communs à la fenêtre et au mode sans interface. Rien n'est écrit ici. Why null : une écriture peut être autorisée, jusqu'à Cap octets.
+    static (Native.DiskId? Volume, string? Tag, long Cap, long Reserve, string? Why) Examine(DiskInfo d, TestDef? ssd, RunnerHost host)
+    {
+        var volume = host.DiskOfVolume(d.TestPath);
+        string? tag = host.VolumeTag(d.TestPath);
+        string? why = !d.Testable ? d.Untestable : DiskSafety.Moved(d, volume, host.DiskOfPhysical(d.Number)) ?? (tag == null ? $"le volume {d.TestPath} n'est pas identifiable" : null);
+        long reserve = host.Reserve(d.TestPath), cap = 0;
+        if (why == null) (cap, why) = Limit(ProfileCap(ssd), host.Free(d.TestPath), reserve);
+        return (volume, tag, cap, reserve, why);
+    }
+
+    /// Campagne sans interface : chaque écriture a été écrite d'avance par l'utilisateur, avec son disque, son volume et ses octets. Aucune question n'est posée, et aucune réponse n'est supposée :
+    /// ce qui demanderait une confirmation (vos sauvegardes, après une donnée fausse) est refusé. Un seul refus empêche tout le lancement. Rien n'est écrit ici.
+    public static (CampaignPlan? Plan, List<(string Disk, string Why)> Refused) Declare(IReadOnlyList<TestDef> tests, IReadOnlyList<DiskInfo> disks, IReadOnlyList<TestResult> history, Func<string, DateTime?> since, RunnerHost host, IReadOnlyList<DeclaredWrite> declared)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        var consents = new Dictionary<string, WriteConsent>();
+        var refused = new List<(string, string)>();
+        foreach (string key in tests.Where(IsSsd).Select(t => t.Key).Concat(tests.Where(IsActiveBoard).Select(t => t.BoardDisk).OfType<string>()).Distinct())
+        {
+            var ssd = tests.FirstOrDefault(t => IsSsd(t) && t.Key == key);
+            var board = tests.FirstOrDefault(t => IsActiveBoard(t) && t.BoardDisk == key);
+            var d = disks.FirstOrDefault(x => x.Key == key);
+            // Un même disque visé deux fois : une seule limite, la plus petite des deux.
+            var asked = declared.Where(w => w.Disk == key).ToList();
+            string? Refusal(out WriteConsent? ok)
+            {
+                ok = null;
+                if (d == null) return "ce disque n'est pas présent";
+                if (!d.Stable) return "ce disque n'a pas de numéro de série : il ne peut pas être reconnu avec certitude sans la fenêtre";
+                if (asked.Count == 0 || asked.Any(w => w.Root != d.TestPath || w.Folder != asked[0].Folder)) return "l'autorisation déclarée ne désigne pas ce volume, ou deux emplacements différents";
+                if (new[] { ssd, board }.OfType<TestDef>().Any(t => t.Folder != asked[0].Folder)) return "l'emplacement du fichier d'essai n'est pas celui déclaré";
+                var (volume, tag, cap, _, why) = Examine(d, ssd, host);
+                if (why != null) return why;
+                if (asked[0].Folder != "" && host.CheckFolder(d.TestPath, asked[0].Folder) is { } folder) return folder;
+                if (DiskSafety.WriteBlock(d, host.Health(d) ?? d.Nvme, d.Nvme) is { } risk) return risk;
+                if (DiskSafety.BackupFirst(history, key, since(key), host.HistoryLost) is { } bad) return $"{bad}. Il faut d'abord confirmer dans la fenêtre que vos fichiers sont sauvegardés ailleurs : un fichier de campagne ne peut pas le faire à votre place";
+                cap = Math.Min(cap, asked.Min(w => w.MaxBytes)) / WriteBudget.Block * WriteBudget.Block;
+                if (cap < DiskTest.MinBytes * (ssd != null && board != null ? 2 : 1)) return "la limite d'écriture est trop petite pour les essais demandés sur ce disque";
+                ok = new WriteConsent(id, key, DiskSafety.Tag(volume!), tag!, d.TestPath, asked[0].Folder, ssd != null, board != null, cap, false, DateTime.Now);
+                return null;
+            }
+            if (Refusal(out var consent) is { } no) refused.Add((key, no)); else consents[key] = consent!;
+        }
+        return refused.Count > 0 ? (null, refused) : (new CampaignPlan { Id = id, Tests = tests, Consents = consents }, refused);
     }
 
     /// Rejeu d'un motif : autorisation neuve et limitée à 256 Mio. Un écart déjà relevé demande aussi la confirmation des sauvegardes.

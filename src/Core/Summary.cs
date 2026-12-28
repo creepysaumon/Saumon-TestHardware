@@ -7,7 +7,11 @@ using Saumon.Workers;
 namespace Saumon.Core;
 
 /// Un fait établi et la première précaution qu'il appelle. Disk : clé du disque dont les fichiers sont à sauvegarder d'abord.
-public sealed record Finding(int Rank, string Component, string Fact, string Detail, string First, DateTime? At = null, string? Disk = null);
+public sealed record Finding(int Rank, string Component, string Fact, string Detail, string First, DateTime? At = null, string? Disk = null)
+{
+    /// At est la dernière activité connue d'un essai coupé, pas l'heure du fait lui-même.
+    public bool Last { get; init; }
+}
 
 /// Tête de résultat, commune à la fenêtre et au rapport : le fait le plus important, l'action prioritaire, puis ce qui a tourné, ce qui a été couvert et ce qui est prouvé.
 /// Ce n'est pas un second diagnostic : tout vient des verdicts, signes et incidents déjà retenus par Diagnosis.
@@ -24,7 +28,7 @@ public sealed class Summary
     public required string Coverage { get; init; }
     public required string Proof { get; init; }
     /// Tests et événements réellement pris en compte, avec leurs dates.
-    public required string Scope { get; init; }
+    public required string Scope { get; set; }
     public bool Urgent => Top?.Disk != null;
 
     public const string Backup = "En premier, sauvegardez vos fichiers importants avant de relancer des tests.";
@@ -37,7 +41,7 @@ public sealed class Summary
         var also = all.Skip(1).DistinctBy(f => f.Component).Where(f => f.Component != top!.Component && f.Fact != top.Fact).Select(f => f.Fact).ToList();
         var said = all.Select(f => f.Component).ToHashSet();
         also.AddRange(d.Components.Where(c => c.Verdict >= Verdict.Suspect && !said.Contains(c.Key)).Select(c => $"{c.Title} : {c.VerdictText.ToLowerInvariant()}, piste à vérifier."));
-        string when = top?.At is { } at ? d.Live == null ? $"Relevé le {at:dd/MM/yyyy à HH:mm}. " : $"À {at:HH:mm}. " : "";
+        string when = top?.At is { } at ? d.Live == null ? $"{(top.Last ? "Dernière activité enregistrée" : "Relevé")} le {at:dd/MM/yyyy à HH:mm}. " : top.Last ? $"Dernière activité enregistrée à {at:HH:mm}. " : $"À {at:HH:mm}. " : "";
         return new Summary
         {
             Fact = top?.Fact ?? d.Headline, Detail = top == null ? "" : when + top.Detail, First = top?.First ?? "", Top = top, Also = also,
@@ -68,8 +72,8 @@ public sealed class Summary
                 {
                     var state = Proofs.Best(bad.Errors.Where(e => Data(e, c.Key)));
                     yield return new(0, c.Key, $"Sur {Name(disk)}, la donnée relue diffère de celle écrite dans le fichier de test.",
-                        (state switch { Confirmation.Confirmed or Confirmation.Independent => "Une seconde lecture a confirmé l'écart.", Confirmation.Negative => "La seconde lecture n'a pas retrouvé l'écart : il a été vérifié une fois.", _ => "L'écart a été vérifié une fois ; aucune seconde lecture n'a pu être faite." }) + (bad.Disk?.End == DiskSummary.Integrity ? " Les écritures de test ont été arrêtées." : ""),
-                        "Sauvegardez vos fichiers importants avant de solliciter à nouveau ce disque.", bad.Start.AddSeconds(bad.Seconds), c.Key);
+                        (state switch { Confirmation.Confirmed or Confirmation.Independent => "Une seconde lecture a confirmé l'écart.", Confirmation.Negative => "La seconde lecture n'a pas retrouvé l'écart : il a été vérifié une fois.", _ => "L'écart a été vérifié une fois ; aucune seconde lecture n'a pu être faite." }) + (bad.Disk?.End == DiskSummary.Integrity ? " Les écritures de test ont été arrêtées." : "") + After(bad),
+                        "Sauvegardez vos fichiers importants avant de solliciter à nouveau ce disque.", RecoveredText.At(bad, bad.Errors.First(e => Data(e, c.Key))), c.Key);
                     continue;
                 }
                 if (strong.FirstOrDefault(e => e.Last == null && e.Effective >= 3) is { } sign0)
@@ -78,7 +82,7 @@ public sealed class Summary
                 else if (Seen(d, c.Key, "systeme-fichiers") is { } lost)
                     yield return new(1, c.Key, $"Windows signale un problème d'écriture sur {Name(disk)}. La cause reste à vérifier.", $"{Plain(lost.Text)} L'incident relevé ne suffit pas à identifier une pièce défectueuse.", Backup, Local(lost), c.Key);
                 else if (c.Verdict == Verdict.Faulty && mine.LastOrDefault(r => r.Errors.Any(e => e.Key == c.Key)) is { } io)
-                    yield return new(1, c.Key, $"Des erreurs ont été relevées en testant {Name(disk)}.", Plain(io.Errors.First(e => e.Key == c.Key).Text), Backup, io.Start.AddSeconds(io.Seconds), c.Key);
+                    yield return new(1, c.Key, $"Des erreurs ont été relevées en testant {Name(disk)}.", Plain(io.Errors.First(e => e.Key == c.Key).Text) + After(io), Backup, RecoveredText.At(io), c.Key);
                 else if (Seen(d, c.Key, "stockage") is { } reset)
                 {
                     bool mute = reset.Text.Contains("réinitialisé", StringComparison.Ordinal);
@@ -98,9 +102,9 @@ public sealed class Summary
                         "ram" => "Cet écart oriente vers la mémoire : une barrette, son emplacement, un réglage XMP/EXPO ou le processeur restent possibles.",
                         "gpu" => "Cet écart oriente vers cette carte : un overclocking, son alimentation ou sa température restent possibles.",
                         _ => "Cet écart a été mesuré sur ce test : il ne suffit pas à identifier une pièce défectueuse.",
-                    },
+                    } + After(wrong),
                     family == "gpu" ? "Enregistrez votre travail, retirez tout overclocking, puis refaites le test de cette carte seule."
-                        : "Gardez une sauvegarde à jour, remettez les réglages d'origine du BIOS, puis refaites ce test seul.", wrong.Start.AddSeconds(wrong.Seconds));
+                        : "Gardez une sauvegarde à jour, remettez les réglages d'origine du BIOS, puis refaites ce test seul.", RecoveredText.At(wrong, wrong.Errors.First(e => e.Key == c.Key)));
                 continue;
             }
             if (mine.LastOrDefault(r => r.Key == c.Key && r.Status == TestStatus.PcCrash) is { } stop) { yield return PcStop(stop, c.Key); continue; }
@@ -127,12 +131,15 @@ public sealed class Summary
         // Charge combinée interrompue : le signe reste faible, le fait non.
         if (results.LastOrDefault(r => r.Status == TestStatus.PcCrash) is { } last && d.Components.FirstOrDefault(c => c.Key == last.Key) is { Verdict: Verdict.Watch }) yield return PcStop(last, last.Key);
         if (d.Live != null && results.LastOrDefault() is { Status: TestStatus.AppCrash } app)
-            yield return new(8, app.Key, $"L'application s'est arrêtée pendant le test « {app.Name} », à l'étape « {app.LastStep} ».", "Windows n'a pas redémarré. Cela ne désigne aucun composant, et le résultat de ce test reste inconnu.",
-                "Refaites le même test : un nouvel arrêt à la même étape est à signaler.", app.Start.AddSeconds(app.Seconds));
+            yield return new(8, app.Key, $"{RecoveredText.Fact(app)}.", $"{(app.Cut?.Cause == Interruption.Unknown ? "On ne sait pas si Windows a redémarré." : "Windows n'a pas redémarré.")} Cela ne désigne aucun composant, et le résultat de ce test reste inconnu.",
+                "Refaites le même test : un nouvel arrêt à la même étape est à signaler.", RecoveredText.At(app)) { Last = true };
     }
 
-    static Finding PcStop(TestResult r, string key) => new(4, key, $"Le PC s'est arrêté pendant le test « {r.Name} », à l'étape « {r.LastStep} ».", "Aucun calcul faux n'a été vérifié : cet arrêt ne désigne pas la pièce en cause.",
-        key == "power" ? "Vérifiez vos derniers fichiers modifiés, puis testez chaque composant seul avant de soupçonner l'alimentation." : "Vérifiez vos derniers fichiers modifiés, puis refaites ce test seul, plus court, en surveillant les températures.", r.Start.AddSeconds(r.Seconds));
+    static Finding PcStop(TestResult r, string key) => new(4, key, $"{RecoveredText.Fact(r)}.", (r.Errors.Any(Proofs.Verified) ? "Des écarts ont été relevés avant cet arrêt : ils sont décrits à part." : "Aucun écart n'était enregistré.") + " Cet arrêt ne dit ni sa cause, ni la pièce en cause.",
+        key == "power" ? "Vérifiez vos derniers fichiers modifiés, puis testez chaque composant seul avant de soupçonner l'alimentation." : "Vérifiez vos derniers fichiers modifiés, puis refaites ce test seul, plus court, en surveillant les températures.", RecoveredText.At(r)) { Last = true };
+
+    /// Essai coupé après l'écart : les deux faits restent séparés.
+    static string After(TestResult r) => RecoveredText.Cut(r) ? $" Le test a ensuite été coupé, il n'est pas allé au bout{(r.Status == TestStatus.PcCrash ? ", et Windows a redémarré depuis" : "")}. Dernière activité enregistrée {RecoveredText.After(r.Seconds)} après son début." : "";
 
     static string Next(ComponentReport c, string family, bool programs) => family switch
     {

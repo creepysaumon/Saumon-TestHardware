@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Text;
+using Saumon.Core.Reports;
 
 namespace Saumon.Core;
 
@@ -13,7 +14,7 @@ public static class Report
         TestStatus.Ok => "Réussi",
         TestStatus.Errors => "Erreurs",
         TestStatus.Crashed => "Test planté",
-        TestStatus.PcCrash => "Arrêt du PC",
+        TestStatus.PcCrash => "Coupé, puis Windows a redémarré",
         TestStatus.AppCrash => "Application arrêtée",
         TestStatus.Skipped => "Non concluant",
         TestStatus.Inventory => "État relevé, sans test",
@@ -25,34 +26,55 @@ public static class Report
         ? $"{(r.Disk == null && r.Board == null ? "Calculs réussis" : "Réussi")} · incidents Windows non vérifiables" : StatusText(r.Status);
     /// Même texte à l'intérieur d'une phrase.
     public static string StatusInline(TestResult r) => StatusText(r) is var t ? char.ToLowerInvariant(t[0]) + t[1..] : "";
+    /// Durée affichée avec un essai : la dernière activité connue pour un essai coupé, jamais l'heure de l'arrêt.
+    public static string Length(TestResult r) => RecoveredText.Cut(r) ? $"coupé, dernière activité connue à {RecoveredText.After(r.Seconds)}" : Diagnosis.Duration(r.Seconds);
 
     /// Comptes séparés : incidents, comparaisons fausses vérifiées, sessions de test indépendantes.
     public static string Counts(Diagnosis d) => $"{Diagnosis.Plural(d.Incidents.Count, "incident")} · {IncidentText.Verified(d.FalseComparisons, d.FalseData)} · {Diagnosis.Plural(d.IndependentSessions, "session de test concernée", "sessions de test concernées")}";
 
+    /// Ce que la page abrège, et où le lire en entier.
+    public static string More(int n, string one, string many) => $"Et {Diagnosis.Plural(n, one, many)}, en détail dans le rapport JSON qui porte le même identifiant.";
+
     /// demo : rapport de démonstration, sur données fictives, marqué comme tel en tête de page.
-    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null, string missing = "")
+    public static string Html(SystemInfo sys, Diagnosis d, List<TestResult> results, string? demo = null, string missing = "") => Html(ReportSnapshot.Take(sys, d, results, d.Live == null, missing, demo));
+
+    /// Page seule, lisible hors ligne et imprimable. Elle part de la même photo que le JSON : aucune lecture de Windows ici.
+    public static string Html(ReportSnapshot s)
     {
+        var (d, results, top, demo, missing) = (s.D, s.Results, s.Top, s.Demo, s.Missing);
         var b = new StringBuilder();
         static string E(string s) => WebUtility.HtmlEncode(s);
         b.Append("""
-            <!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Saumon-TestHardware, rapport</title><style>
+            <!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Saumon-TestHardware, rapport</title><style>
             body{font:16px/1.5 "Segoe UI",sans-serif;max-width:860px;margin:40px auto;padding:0 20px;color:#22262b;background:#fff}
             h1{font-size:26px;margin:0}h2{font-size:20px;margin:36px 0 12px}h3{font-size:17px;margin:0}section{border-top:1px solid #d9dde2;padding:16px 0}
             .v{font-weight:600}.Faulty{color:#b3261e}.Suspect{color:#9a5b00}.Watch{color:#6b6200}.Clean{color:#1d6b3a}.Untested{color:#5b6570}
             table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:6px 12px 6px 0;border-bottom:1px solid #e6e9ec}ul{margin:8px 0;padding-left:22px}h4{margin:16px 0 4px}p{margin:6px 0}
-            .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}.f{border-left:3px solid #9a5b00;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}
+            .i{border-left:3px solid #b3261e;padding:4px 12px;margin:12px 0}.f{border-left:3px solid #9a5b00;padding:4px 12px;margin:12px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f3f5f7;padding:8px;margin:6px 0}summary{cursor:pointer;margin:8px 0}.m{color:#5b6570}td{overflow-wrap:anywhere}
+            @media print{body{max-width:none;margin:0;padding:0;font-size:11pt}tr,.i,.f{break-inside:avoid}h2,h3,h4{break-after:avoid}details::details-content{content-visibility:visible!important;block-size:auto!important}}
             </style></head><body>
             """);
         if (demo != null) b.Append($"<p class=i><b>Démonstration</b> · {E(demo)} Données fictives : aucun matériel réel n'est décrit.</p>");
         if (missing != "") b.Append($"<p class=f><b>Rapport incomplet.</b> {E(missing)}</p>");
+        if (s.TraceNote != "") b.Append($"<p class=f><b>{(s.Trace == TraceState.Active ? "Test en cours." : s.Trace == TraceState.Interrupted ? "Test interrompu." : "Test à l'état incertain.")}</b> {E(s.TraceNote)}</p>");
         // Même tête de résultat que la fenêtre : fait, première précaution, limites. Puis le bilan et le détail.
-        var top = Summary.Of(d, sys, results);
         b.Append($"<h1>{E(top.Fact)}</h1>");
         if (top.Detail != "") b.Append($"<p>{E(top.Detail)}</p>");
         if (top.First != "") b.Append($"<p class=f><b>{E(top.First)}</b></p>");
         if (top.Also.Count > 0) b.Append("<p>À garder à l'œil aussi :</p><ul>").Append(string.Concat(top.Also.Select(a => $"<li>{E(a)}</li>"))).Append("</ul>");
         b.Append($"<table><tr><th>Exécution</th><td>{E(top.Execution)}</td></tr><tr><th>Couverture</th><td>{E(top.Coverage)}</td></tr><tr><th>Preuve</th><td>{E(top.Proof)}</td></tr><tr><th>Portée</th><td>{E(top.Scope)}</td></tr></table>");
-        b.Append($"<p class=m>{(top.Fact == d.Headline ? "" : E($"Bilan : {d.Headline}. "))}Saumon-TestHardware, rapport du {DateTime.Now:dd/MM/yyyy HH:mm}.</p>");
+        b.Append($"<p class=m>{(top.Fact == d.Headline ? "" : E($"Bilan : {d.Headline}. "))}Saumon-TestHardware {E(s.App)}, rapport du {s.Utc.ToLocalTime():dd/MM/yyyy HH:mm}. Périmètre : {E(s.ScopeText)}{(s.FromUtc is { } from ? $", depuis le {from.ToLocalTime():dd/MM/yyyy HH:mm}" : "")}, {E(Diagnosis.Plural(results.Count, "test"))}. Identifiant du rapport : {E(s.Id)}, le même dans le rapport JSON du même export.</p>");
+        if (s.Plan is { } plan) Applied(b, s, plan);
+        // Test coupé : ce qui est sûr, ce qui est retrouvé et ce qui manque, avant tout le reste.
+        var broken = s.Cut.ToList();
+        foreach (var r in broken.Take(3))
+        {
+            var found = r.Errors.Where(Proofs.Verified).ToList();
+            b.Append($"<section class=f><h2>Test interrompu : {E(r.Name)}, lancé le {r.Start:dd/MM/yyyy à HH:mm}</h2><p>{E(RecoveredText.Fact(r))}.</p><ul>").Append(string.Concat(RecoveredText.Lines(r).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
+            if (found.Count > 0) b.Append("<h4>Écarts retrouvés</h4><ul>").Append(string.Concat(found.Take(5).Select(e => $"<li>{E(e.Text)}</li>"))).Append(found.Count > 5 ? $"<li>{E(More(found.Count - 5, "autre écart", "autres écarts"))}</li>" : "").Append("</ul>");
+            b.Append("<p><b>Ce que cela ne dit pas :</b> une coupure ne prouve aucune panne, et un écart conservé ne désigne pas à lui seul la pièce en cause. Aucun test n'est relancé tout seul.</p></section>");
+        }
+        if (broken.Count > 3) b.Append($"<p>{E(More(broken.Count - 3, "autre test interrompu", "autres tests interrompus"))}</p>");
         if (d.ResetAt is { } reset) b.Append($"<p><b>Période active depuis le {reset:dd/MM/yyyy à HH:mm}</b> (réinitialisation des alertes matérielles). {Diagnosis.Plural(d.Archived, "élément antérieur archivé", "éléments antérieurs archivés")} : consultables, sans effet sur ce diagnostic. Les problèmes encore signalés par les composants restent affichés.</p>");
         if (d.PeriodWarning != "") b.Append($"<p class=i>{E(d.PeriodWarning)}</p>");
         // Incidents : observations rapprochées, mêmes textes que la fenêtre (IncidentText), tout échappé.
@@ -91,32 +113,36 @@ public static class Report
         {
             b.Append("<table><tr><th>Date</th><th>Test</th><th>Résultat</th><th>Durée</th><th>Détails</th></tr>");
             foreach (var r in Enumerable.Reverse(results))
-                b.Append($"<tr{(d.ResetAt is { } rs && Period.ToUtc(r.Start) <= Period.ToUtc(rs) ? " class=m" : "")}><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{E(StatusText(r))}{(d.ResetAt is { } ra && Period.ToUtc(r.Start) <= Period.ToUtc(ra) ? " (archivé)" : "")}</td><td>{Diagnosis.Duration(r.Seconds)}</td><td>")
-                 .Append(string.Join("<br>", r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [$"Et {r.Errors.Count(e => e.Gpu == null) - 20} autres"] : []).Concat(CpuText.Notes(r).Select(E)))).Append("</td></tr>");
+                b.Append($"<tr{(d.ResetAt is { } rs && Period.ToUtc(r.Start) <= Period.ToUtc(rs) ? " class=m" : "")}><td>{r.Start:dd/MM HH:mm}</td><td>{E(r.Name)}</td><td>{E(StatusText(r))}{(d.ResetAt is { } ra && Period.ToUtc(r.Start) <= Period.ToUtc(ra) ? " (archivé)" : "")}</td><td>{E(Length(r))}</td><td>")
+                 .Append(string.Join("<br>", RecoveredText.Lines(r).Select(E).Concat(r.Errors.Where(e => e.Gpu == null).Take(20).Select(e => E(e.Text)).Concat(r.Errors.Count(e => e.Gpu != null) is var ng and > 0 ? [$"{ng} preuve(s) de carte graphique, détaillées plus bas"] : []).Concat(r.Errors.Count(e => e.Gpu == null) > 20 ? [E(More(r.Errors.Count(e => e.Gpu == null) - 20, "autre erreur", "autres erreurs"))] : []).Concat(CpuText.Notes(r).Select(E))))).Append("</td></tr>");
             b.Append("</table>");
         }
-        var cpu = results.Where(r => r.Cpu != null || r.Errors.Any(e => e.Fault != null)).TakeLast(10).Reverse().ToList();
-        if (cpu.Count > 0) b.Append("<h2>Détail des tests du processeur</h2>");
+        // Les derniers essais de chaque sorte ; le nombre de ceux qui restent est toujours dit.
+        List<TestResult> Latest(Func<TestResult, bool> of, string title, int most = 10)
+        {
+            var all = results.Where(of).ToList();
+            if (all.Count > 0) b.Append($"<h2>{E(title)}</h2>");
+            if (all.Count > most) b.Append($"<p class=m>Les {most} derniers tests. {E(More(all.Count - most, "test plus ancien", "tests plus anciens"))}</p>");
+            return [.. all.TakeLast(most).Reverse()];
+        }
+        var cpu = Latest(r => r.Cpu != null || r.Errors.Any(e => e.Fault != null), "Détail des tests du processeur");
         foreach (var r in cpu) CpuText.Html(b, r);
-        var gpu = results.Where(r => r.Gpus != null || r.Errors.Any(e => e.Gpu != null)).TakeLast(10).Reverse().ToList();
-        if (gpu.Count > 0) b.Append("<h2>Détail des tests des cartes graphiques</h2>");
+        var gpu = Latest(r => r.Gpus != null || r.Errors.Any(e => e.Gpu != null), "Détail des tests des cartes graphiques");
         foreach (var r in gpu) GpuText.Html(b, r);
-        var ram = results.Where(r => r.Ram != null || r.Errors.Any(e => e.Ram != null)).TakeLast(10).Reverse().ToList();
-        if (ram.Count > 0) b.Append("<h2>Détail des tests de la mémoire vive</h2>");
+        var ram = Latest(r => r.Ram != null || r.Errors.Any(e => e.Ram != null), "Détail des tests de la mémoire vive");
         foreach (var r in ram) RamText.Html(b, r);
-        var load = results.Where(r => r.Load != null).TakeLast(10).Reverse().ToList();
-        if (load.Count > 0) b.Append("<h2>Détail des charges combinées</h2>");
+        var load = Latest(r => r.Load != null, "Détail des charges combinées");
         foreach (var r in load) b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>").Append(string.Concat(LoadText.Lines(r).Select(l => $"<li>{E(l)}</li>"))).Append("</ul>");
-        var disk = results.Where(r => r.Disk != null || r.Errors.Any(e => e.Disk != null)).TakeLast(10).Reverse().ToList();
-        if (disk.Count > 0) b.Append("<h2>Détail des supports de stockage</h2>");
+        var disk = Latest(r => r.Disk != null || r.Errors.Any(e => e.Disk != null), "Détail des supports de stockage");
         foreach (var r in disk)
         {
             b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>");
             foreach (var l in DiskText.Lines(r)) b.Append($"<li>{E(l)}</li>");
+            if (r.Errors.Count(e => e.Disk != null) is var nd and > 5) b.Append($"<li>{E(More(nd - 5, "autre écart", "autres écarts"))}</li>");
             b.Append("</ul>");
         }
-        var board = results.Where(r => r.Board != null).TakeLast(5).Reverse().ToList();
-        if (board.Count > 0) b.Append("<h2>Carte mère et interconnexions</h2><p class=m>Aucune mesure de tension, d'étage d'alimentation ou de piste : seuls les chemins observables par le système sont décrits ou sollicités.</p>");
+        var board = Latest(r => r.Board != null, "Carte mère et interconnexions", 5);
+        if (board.Count > 0) b.Append("<p class=m>Aucune mesure de tension, d'étage d'alimentation ou de piste : seuls les chemins observables par le système sont décrits ou sollicités.</p>");
         foreach (var r in board)
         {
             b.Append($"<h3>{E(r.Name)} · {r.Start:dd/MM HH:mm} · {E(StatusText(r))}</h3><ul>");
@@ -124,9 +150,19 @@ public static class Report
             b.Append("</ul>");
         }
         b.Append("<h2>Configuration</h2><table>");
-        foreach (var (k, v) in Config(sys)) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
+        foreach (var (k, v) in s.Config) b.Append($"<tr><td>{E(k)}</td><td>{E(v)}</td></tr>");
         b.Append("</table><p class=m>Un test réussi ne prouve pas qu'un composant est sain : certaines pannes n'apparaissent qu'après des heures ou dans des conditions précises.</p></body></html>");
         return Mask.Paths(b.ToString());
+    }
+
+    /// Campagne lancée sans interface : plan réellement appliqué, et ce qui n'a pas été lancé.
+    static void Applied(StringBuilder b, ReportSnapshot s, AppliedPlan plan)
+    {
+        static string E(string t) => WebUtility.HtmlEncode(t);
+        b.Append($"<section><h2>Campagne demandée</h2><p>{E(plan.EndingText)}</p><table><tr><th>Test</th><th>Durée prévue</th><th>Résultat</th></tr>");
+        foreach (var x in plan.Steps)
+            b.Append($"<tr><td>{E(x.Title)}{((x.Label == "" ? x.Profile : x.Label) is { Length: > 0 } name ? $" ({E(name)})" : "")}</td><td>{E(Diagnosis.Duration(x.Seconds))}</td><td>{E(x.Run != null && s.Results.FirstOrDefault(r => r.Run == x.Run) is { } r ? $"{StatusText(r)}, {Length(r)}" : $"Non lancé{(x.Why == "" ? "" : $" : {x.Why}")}")}</td></tr>");
+        b.Append($"</table><p class=m>Durée maximale de la campagne : {E(Diagnosis.Duration(plan.TimeoutSeconds))}. Écritures de test sur un disque : {(plan.DiskWrites ? "autorisées" : "interdites")}. Charge combinée : {(plan.CombinedLoad ? "autorisée" : "interdite")}. Arrêt au premier écart vérifié : {(plan.StopOnVerified ? "oui" : "non")}.</p></section>");
     }
 
     public static List<(string, string)> Config(SystemInfo s)

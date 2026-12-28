@@ -66,6 +66,8 @@ public static unsafe partial class Native
     private static partial int DeviceIoControl(SafeFileHandle h, uint code, void* inBuf, int inLen, void* outBuf, int outLen, int* ret, nint ov);
     [LibraryImport("kernel32")] public static partial uint SetErrorMode(uint mode);
     [LibraryImport("kernel32")] public static partial uint SetThreadExecutionState(uint flags);
+    /// Console du programme parent (-1), pour recevoir son Ctrl+C. 0 : il n'en a pas.
+    [LibraryImport("kernel32")] public static partial int AttachConsole(int pid);
 
     public static MEMORYSTATUSEX Memory()
     {

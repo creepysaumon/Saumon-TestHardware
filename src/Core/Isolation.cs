@@ -97,7 +97,7 @@ public static class Isolation
         // 2. Arrêt du PC ou incident grave récent pendant un essai : jamais une charge plus forte dans la foulée.
         var crash = valid.LastOrDefault(r => r.Status == TestStatus.PcCrash);
         bool shaken = crash != null && !valid.Any(r => r.Start > crash.Start && r.Status == TestStatus.Ok);
-        if (shaken) facts.Add($"Le PC s'est arrêté pendant « {crash!.Name} » le {crash.Start:dd/MM à HH:mm}. Laissez-le refroidir, vérifiez les câbles d'alimentation PC éteint, et enregistrez votre travail avant tout nouvel essai.");
+        if (shaken) facts.Add($"L'essai « {crash!.Name} » du {crash.Start:dd/MM à HH:mm} a été coupé, puis Windows a redémarré. Laissez le PC refroidir, vérifiez les câbles d'alimentation PC éteint, et enregistrez votre travail avant tout nouvel essai.");
         // 3. Un écart établi suffit : l'essai suivant ne le rendrait pas plus vrai.
         if (list.FirstOrDefault(x => x.State == StepState.Fault && !Pair(x.Id)) is { } bad)
         {

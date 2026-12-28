@@ -1,0 +1,502 @@
+{
+  "format": "saumon-testhardware-report",
+  "schemaVersion": 1,
+  "reportId": "20261105-191500-e0000001",
+  "appVersion": "0.2.6",
+  "generatedAtUtc": "2026-11-05T19:15:00.000Z",
+  "demonstration": true,
+  "language": "fr",
+  "scope": {
+    "code": "full",
+    "label": "historique complet",
+    "fromUtc": "2026-11-05T18:35:00.000Z",
+    "toUtc": "2026-11-05T19:15:00.000Z",
+    "activePeriodFromUtc": null,
+    "archivedItemCount": 0
+  },
+  "completeness": {
+    "complete": false,
+    "runningTest": "none",
+    "unavailableSources": [
+      {
+        "code": "not-read",
+        "source": "gpu-inventory",
+        "label": "Inventaire des cartes graphiques non reçu"
+      }
+    ],
+    "missing": [],
+    "truncations": [],
+    "testsWithoutWindowsLog": []
+  },
+  "summary": {
+    "headline": "Aucun signe d\u0027instabilité pour l\u0027instant, il reste des composants à tester",
+    "detail": null,
+    "alsoWatch": [],
+    "execution": "1 test terminé sans erreur.",
+    "coverage": "test mené au bout : Processeur ; pas testé : Mémoire vive, Disque NVMe fictif A (C:), Disque NVMe fictif B (D:), Alimentation et stabilité sous charge combinée.",
+    "proof": "aucun écart relevé. Cela ne prouve pas que les pièces sont saines.",
+    "scope": "Journal de Windows lu depuis le 06/09/2026 ; 1 test conservé depuis le 05/11/2026.",
+    "testCount": 1,
+    "interruptedTestCount": 0,
+    "mismatchedComparisons": 0,
+    "falseDataBlocks": 0,
+    "incidentCount": 0,
+    "proofCount": 0,
+    "conclusions": [
+      {
+        "code": "test-passed",
+        "nature": "measured",
+        "label": "Aucun écart sur la partie réellement testée.",
+        "testIds": [
+          "test-1"
+        ],
+        "componentIds": [
+          "cpu"
+        ],
+        "proofIds": []
+      }
+    ],
+    "limits": [
+      "Un test réussi ne prouve pas qu\u0027un composant est sain : certaines pannes n\u0027apparaissent qu\u0027après des heures ou dans des conditions précises."
+    ]
+  },
+  "hardware": {
+    "processor": {
+      "componentId": "cpu",
+      "name": "Processeur fictif 8 cœurs",
+      "coreCount": 8,
+      "family": null,
+      "model": null,
+      "microcode": null
+    },
+    "memory": {
+      "componentId": "ram",
+      "usableBytes": null,
+      "modules": "2 × 16 Go fictifs"
+    },
+    "board": {
+      "componentId": "board",
+      "name": "Carte mère fictive",
+      "bios": "1.00"
+    },
+    "graphicsCards": null,
+    "disks": [
+      {
+        "componentId": "disk-1",
+        "model": "NVMe fictif A",
+        "firmware": "1.0",
+        "sizeBytes": 1000000000000,
+        "letters": [
+          "C:"
+        ],
+        "bus": "NVMe",
+        "media": "ssd",
+        "testable": true,
+        "reason": null,
+        "identityReliable": true,
+        "health": {
+          "criticalWarnings": [],
+          "temperatureCelsius": 38,
+          "usedPercent": 4,
+          "sparePercent": 100,
+          "spareThresholdPercent": 10,
+          "mediaErrors": 0,
+          "unsafeShutdowns": 3,
+          "powerOnHours": 1200,
+          "bytesWritten": 24000000000000,
+          "bytesRead": null
+        },
+        "healthNote": null
+      },
+      {
+        "componentId": "disk-2",
+        "model": "NVMe fictif B",
+        "firmware": "1.0",
+        "sizeBytes": 2000000000000,
+        "letters": [
+          "D:"
+        ],
+        "bus": "NVMe",
+        "media": "ssd",
+        "testable": true,
+        "reason": null,
+        "identityReliable": true,
+        "health": {
+          "criticalWarnings": [],
+          "temperatureCelsius": 41,
+          "usedPercent": 7,
+          "sparePercent": 100,
+          "spareThresholdPercent": 10,
+          "mediaErrors": 0,
+          "unsafeShutdowns": 9,
+          "powerOnHours": 3100,
+          "bytesWritten": null,
+          "bytesRead": null
+        },
+        "healthNote": null
+      }
+    ],
+    "windowsVersion": "10.0.26100",
+    "notes": [
+      "Carte graphique fictive (carte graphique) : PCIe Gen4 x16 (maximum Gen4 x16), derrière « Port racine PCIe 1 (fictif) »",
+      "Contrôleur NVMe fictif A (contrôleur de stockage) : PCIe Gen3 x4 (maximum Gen4 x4) ; liaison négociée en dessous du maximum, ce qui n\u0027est pas une panne (économie d\u0027énergie, emplacement ou carte), derrière « Port racine PCIe 2 (fictif) »",
+      "Contrôleur NVMe fictif B (contrôleur de stockage) : PCIe Gen4 x4 (maximum Gen4 x4), derrière « Pont du chipset (fictif) »",
+      "Contrôleur hôte USB xHCI fictif (contrôleur USB) : liaison non renseignée, derrière « Pont du chipset (fictif) » ; observé passivement, non exercé",
+      "Disque NVMe fictif A (C:) : Contrôleur NVMe fictif A (derrière « Port racine PCIe 2 (fictif) »)",
+      "Disque NVMe fictif B (D:) : Contrôleur NVMe fictif B (derrière « Pont du chipset (fictif) »)",
+      "Liaison entre Carte graphique fictive et Contrôleur NVMe fictif A (derrière « Port racine PCIe 2 (fictif) ») non identifiée (ancêtre commun lointain : Complexe racine PCI Express fictif, ce qui ne prouve aucune dépendance)",
+      "Liaison entre Carte graphique fictive et Contrôleur NVMe fictif B (derrière « Pont du chipset (fictif) ») non identifiée (ancêtre commun lointain : Complexe racine PCI Express fictif, ce qui ne prouve aucune dépendance)"
+    ]
+  },
+  "components": [
+    {
+      "id": "cpu",
+      "kind": "cpu",
+      "label": "Processeur",
+      "verdict": {
+        "code": "no-error-found",
+        "label": "Aucune erreur trouvée"
+      },
+      "signs": [],
+      "coverageNotes": [
+        "30 min validées au total en 1 test, plus longue session complète 30 min",
+        "Phases, vérifié : Un cœur à la fois · Un fil par cœur · Tous les fils · Caches, échanges et charges mixtes · Transitions entre charge et repos · Retour à un seul cœur",
+        "Cœurs : 8 sur 8 vérifiés seuls, 8 sur 8 en charge commune, 8 sur 8 revus seuls après la charge",
+        "Calculs, vérifié : Entiers scalaires · Entiers vectoriels (avx2) ; non testé : Virgule flottante (avx-fma) · Virgule flottante (avx) · Virgule flottante (sse2) · Virgule flottante (scalaire) · Entiers vectoriels (sse2) · Produit de matrices (avx-fma) · Produit de matrices (avx) · Produit de matrices (sse2) · Compression zlib · SHA-256 · Tri et branchements · Parcours mémoire · Échanges entre cœurs",
+        "Test du 05/11 19:35 réussi (30 min)"
+      ],
+      "ignoredBeforeUtc": null,
+      "nextStep": "Encore 30 min de tests réussis pour atteindre le repère de 60 min cumulées.",
+      "adviceIds": []
+    },
+    {
+      "id": "ram",
+      "kind": "ram",
+      "label": "Mémoire vive",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "gpu",
+      "kind": "gpu",
+      "label": "Carte graphique",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "disk-1",
+      "kind": "disk",
+      "label": "Disque NVMe fictif A (C:)",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "disk-2",
+      "kind": "disk",
+      "label": "Disque NVMe fictif B (D:)",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "combined-load",
+      "kind": "combined-load",
+      "label": "Alimentation et stabilité sous charge combinée",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    }
+  ],
+  "campaigns": [
+    {
+      "id": "campaign-1",
+      "startedAtUtc": "2026-11-05T18:35:00.000Z",
+      "testIds": [
+        "test-1"
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "id": "test-1",
+      "campaignId": "campaign-1",
+      "kind": "cpu",
+      "componentId": "cpu",
+      "title": "Processeur",
+      "profile": "Étendu · 30 min",
+      "startedAtUtc": "2026-11-05T18:35:00.000Z",
+      "archived": false,
+      "simulated": false,
+      "plannedSeconds": 1800,
+      "observedSeconds": 1800.4,
+      "validatedSeconds": 1800,
+      "execution": {
+        "status": {
+          "code": "passed",
+          "label": "Réussi"
+        },
+        "endCause": "completed",
+        "lastStep": "Retour à un seul cœur",
+        "windowsRestartedAfter": false
+      },
+      "proofIds": [],
+      "errors": [],
+      "notes": [],
+      "windowsLogReadable": true,
+      "windowsEvents": [],
+      "cpu": {
+        "engine": "cpu-2",
+        "mode": "full",
+        "seed": "0xFEDCBA9876543210",
+        "complete": true,
+        "technical": false,
+        "simulated": false,
+        "end": {
+          "code": "completed",
+          "label": "plan terminé"
+        },
+        "plannedSeconds": 1800,
+        "elapsedSeconds": 1800.4,
+        "validatedSeconds": 1800,
+        "verifiedBlocks": 840000,
+        "mismatches": 0,
+        "mismatchesWithoutDetail": 0,
+        "cycles": 12,
+        "bufferBytes": 268435456,
+        "peakProcessBytes": 429916160,
+        "phases": [
+          {
+            "label": "Un cœur à la fois",
+            "plannedSeconds": 450,
+            "actualSeconds": 450,
+            "verifiedBlocks": 120000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Un fil par cœur",
+            "plannedSeconds": 210,
+            "actualSeconds": 210,
+            "verifiedBlocks": 80000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Tous les fils",
+            "plannedSeconds": 480,
+            "actualSeconds": 480,
+            "verifiedBlocks": 80000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Caches, échanges et charges mixtes",
+            "plannedSeconds": 180,
+            "actualSeconds": 180,
+            "verifiedBlocks": 160000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Transitions entre charge et repos",
+            "plannedSeconds": 300,
+            "actualSeconds": 300,
+            "verifiedBlocks": 360000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Retour à un seul cœur",
+            "plannedSeconds": 172,
+            "actualSeconds": 172,
+            "verifiedBlocks": 40000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          }
+        ],
+        "calculations": [
+          {
+            "label": "Entiers scalaires",
+            "verifiedBlocks": 160000,
+            "codePaths": "scalaire",
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "label": "Entiers vectoriels",
+            "verifiedBlocks": 680000,
+            "codePaths": "avx2",
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          }
+        ],
+        "cores": [
+          {
+            "index": 0,
+            "label": "Cœur 0",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 1,
+            "label": "Cœur 1",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 2,
+            "label": "Cœur 2",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 3,
+            "label": "Cœur 3",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 4,
+            "label": "Cœur 4",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 5,
+            "label": "Cœur 5",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 6,
+            "label": "Cœur 6",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          },
+          {
+            "index": 7,
+            "label": "Cœur 7",
+            "aloneBlocks": 15000,
+            "togetherBlocks": 50000,
+            "afterLoadBlocks": 5000,
+            "mismatches": 0,
+            "state": {
+              "code": "clean",
+              "label": "exécuté sans écart"
+            }
+          }
+        ],
+        "missing": [],
+        "limits": [
+          "Exemple fictif : aucun processeur n\u0027a été testé."
+        ]
+      }
+    }
+  ],
+  "proofs": [],
+  "incidents": [],
+  "warnings": [
+    {
+      "code": "demonstration",
+      "label": "Données fictives : aucun matériel réel n\u0027est décrit."
+    }
+  ],
+  "recommendations": []
+}

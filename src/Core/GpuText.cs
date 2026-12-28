@@ -73,8 +73,7 @@ public static class GpuText
             return r.Status switch
             {
                 TestStatus.Ok => "Test d'une version précédente : réussi, mais son périmètre exact n'est pas connu.",
-                TestStatus.PcCrash => $"Le PC s'est arrêté pendant ce test, à l'étape « {r.LastStep} ».",
-                TestStatus.AppCrash => $"L'application s'est arrêtée pendant ce test, à l'étape « {r.LastStep} ». Rien n'est compté.",
+                TestStatus.PcCrash or TestStatus.AppCrash => $"{RecoveredText.Fact(r)}. Rien n'est compté.",
                 TestStatus.Crashed => $"Le processus de test s'est arrêté anormalement pendant « {r.LastStep} », sans résultat faux observé.",
                 TestStatus.Stopped => "Test arrêté avant la fin : rien n'est compté.",
                 _ => "Test non concluant : aucun bilan de la carte n'a été reçu.",
@@ -85,7 +84,7 @@ public static class GpuText
             TestStatus.Ok => $"Aucun écart : tout ce que prévoyait le profil a été vérifié sur cette carte, sur {Size(s.Memory.DistinctBytes)} de mémoire logique distincte.",
             TestStatus.Stopped => $"Test arrêté pendant « {s.LastStep} » : rien n'est compté.",
             TestStatus.Crashed => $"Le processus de test s'est arrêté anormalement pendant « {r.LastStep} », sans résultat faux observé. Test non concluant.",
-            TestStatus.PcCrash => $"Le PC s'est arrêté pendant ce test, à l'étape « {r.LastStep} ».",
+            TestStatus.PcCrash => $"{RecoveredText.Fact(r)}.",
             _ when s.End == GpuSummary.Lost || graphics => $"Aucun résultat faux n'a été observé, mais {(graphics ? "Windows signale un incident du système graphique pendant le test (réinitialisation du pilote ?)" : "la carte ou son pilote a cessé de répondre")}. Incident du système graphique : test non concluant.",
             _ when s.Mode == "burn" => "Charge de calcul pour le test d'alimentation : elle ne compte pas pour la carte.",
             _ when s.Mode == "link" => "Transferts et calcul pour le parcours carte mère : ils ne comptent pas pour la carte.",
@@ -154,9 +153,9 @@ public static class GpuText
         foreach (var f in faults.Take(20))
         {
             b.Append("<div class=i>").Append(string.Join("<br>", Incident(f).Select(E)));
-            b.Append(f.Command == "" ? "<br>Données insuffisantes : pas de commande de rejeu." : $"<br>Pour refaire ce {(f.Kind == "mémoire" ? "motif" : f.Kind is "transfert" or "copie" ? "transfert" : "calcul")} :<pre>{E(f.Command)}</pre>").Append("</div>");
+            b.Append(f.Replay.Length == 0 ? "<br>Données insuffisantes : ce cas ne peut pas être refait à l'identique." : $"<br>Pour refaire ce cas : bouton « {E(Proofs.GpuReplay(f))} » dans l'onglet « Historique » de l'application.").Append("</div>");
         }
-        if (faults.Count > 20) b.Append($"<p>Et {faults.Count - 20} autres preuves détaillées dans le fichier de résultats.</p>");
+        if (faults.Count > 20) b.Append($"<p>{E(Report.More(faults.Count - 20, "autre preuve", "autres preuves"))}</p>");
         if (faults.Count > 0) b.Append("<p class=m>Un rejeu reproduit les entrées logiques et la séquence utile dans une nouvelle allocation. Il ne garantit ni les mêmes cellules physiques, ni la même unité de calcul, ni la température ou l'état électrique d'origine. Un rejeu réussi n'efface rien.</p>");
         if (r.Gpus is { Count: > 0 } all)
             foreach (var s in all)

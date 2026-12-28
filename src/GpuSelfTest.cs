@@ -757,7 +757,7 @@ static class GpuSelfTest
             Check($"Écart vérifié puis référence impossible : preuve gardée, code 2, aucun crédit ({Seen(o, r.WorkCalls)}, statut {res.Status})",
                 o.S is { Faults: 1, Credit: 0, Complete: false, End: GpuSummary.BadReference } && o.Code == 2 && res.Status == TestStatus.Errors && res.Credit == 0
                 && o.Faults.Single() is { Block: 200, Bits: 1 } && d.Components.First(c => c.Key == o.S.Target.Key).Verdict == Verdict.Faulty);
-            Check("… conclusion et rapport : la suite du test est signalée incomplète", GpuText.Conclusion(res).Contains("incomplet") && html.Contains("Pour refaire ce calcul") && html.Contains("n&#39;est pas mise en cause"));
+            Check("… conclusion et rapport : la suite du test est signalée incomplète", GpuText.Conclusion(res).Contains("incomplet") && html.Contains("Pour refaire ce cas : bouton") && html.Contains("n&#39;est pas mise en cause"));
         }
 
         // Profil complet de 60 s : un désaccord résolu ne retire pas le crédit.

@@ -7,7 +7,7 @@ namespace Saumon.Core.Updates;
 /// Chaque occupation est un objet nommé du noyau : il disparaît avec le processus qui le tient, même après un plantage. Rien n'est laissé sur le disque.
 public sealed class UpdateGate(string key)
 {
-    const string Test = "essai", Update = "maj", Work = "travail", Helper = "auxiliaire";
+    const string Test = "essai", Update = "maj", Work = "travail", Helper = "auxiliaire", Campaign = "campagne";
 
     /// Installation désignée par son vrai emplacement : une lettre substituée ou une jonction ne crée pas une deuxième installation.
     public static UpdateGate For(string dir)
@@ -62,6 +62,10 @@ public sealed class UpdateGate(string key)
     /// Dossier de travail : un seul téléchargement ou nettoyage à la fois.
     public IDisposable? EnterWork() => Enter(Work, Work);
     public IDisposable? EnterHelper() => Enter(Helper, Helper);
+
+    /// Dossier des données, et non de l'installation : un seul programme à la fois écrit un même historique.
+    public IDisposable? EnterCampaign() => Enter(Campaign, Campaign);
+    public bool CampaignActive => Exists(Campaign);
 
     public bool TestActive => Exists(Test);
     public bool UpdateActive => Exists(Update);

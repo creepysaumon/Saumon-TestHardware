@@ -52,6 +52,10 @@ public sealed class FakeScript
     public string StdErr { get; set; } = "";
     /// Dernier message, envoyé tel quel à la place du bilan vide.
     public string Final { get; set; } = "";
+    /// Code de sortie qui accompagne ce dernier message.
+    public int EndCode { get; set; }
+    /// Conclut dès qu'on lui demande de confirmer un écart, comme le vrai test du processeur.
+    public bool Confirms { get; set; }
 }
 
 /// Processus de test factice : vrais arguments, vrai protocole, vrai moteur de test, mais support simulé. Aucun lecteur n'est ouvert.
@@ -74,7 +78,7 @@ public static class FakeWorker
         object gate = new();
         var input = new Thread(() =>
         {
-            while (Console.In.ReadLine() is { } line) { if (line == "stop") break; if (line == "read") paused = false; else if (line == "rest") paused = true; }
+            while (Console.In.ReadLine() is { } line) { if (line == "stop" || line == "confirm" && s.Confirms) break; if (line == "read") paused = false; else if (line == "rest") paused = true; }
             Volatile.Write(ref stop, true);
         }) { IsBackground = true };
         input.Start();
@@ -104,7 +108,7 @@ public static class FakeWorker
         Thread.Sleep((int)(s.StopDelay * 1000));
         if (s.LateError) { Send(new Msg { T = "error", Component = kind, Text = "dernier écart", Fault = new CpuFault() }.ToJson()); Send(new Msg { T = "done", P = 1 }.ToJson()); return 2; }
         if (!s.Mute) Send(s.Final != "" ? s.Final : new Msg { T = "done" }.ToJson());
-        return 0;
+        return s.EndCode;
     }
 
     /// Vrai test disque sur le support simulé. listen : arrêt demandé par l'entrée standard, comme un vrai processus.

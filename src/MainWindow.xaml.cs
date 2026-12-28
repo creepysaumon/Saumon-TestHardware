@@ -42,6 +42,7 @@ public partial class MainWindow : Window
         _host = host ?? RunnerHost.Real;
         _ask = ask ?? ShowAsk;
         _confirm = confirm ?? (c => ConfirmWindow.Ask(this, c));
+        AskExport = a => ExportWindow.Ask(this, a);
         Theme.Apply(Application.Current.Resources, SystemParameters.HighContrast);
         InitializeComponent();
         Fit(SystemParameters.WorkArea.Size);
@@ -125,15 +126,18 @@ public partial class MainWindow : Window
 
     // ---- Messages
 
+    /// Bouton d'un message : consulter ou enregistrer, jamais modifier l'historique. Il reste utilisable pendant un test.
+    internal sealed record NoticeAction(string Label, string Id, Action Do);
+
     /// Again : ce que « Réessayer » relance ; null, pas de bouton.
-    sealed record Notice(string Topic, bool Alert, string Text, Action? Again = null);
+    sealed record Notice(string Topic, bool Alert, string Text, Action? Again = null, IReadOnlyList<NoticeAction>? Actions = null);
     readonly List<Notice> _notices = [];
 
     /// Un message par sujet : le suivant du même sujet le remplace, jamais celui d'un autre. Les alertes restent en tête et ne prennent pas le focus.
-    void Say(string text, string topic = "action", bool alert = false, Action? again = null)
+    void Say(string text, string topic = "action", bool alert = false, Action? again = null, IReadOnlyList<NoticeAction>? actions = null)
     {
         _notices.RemoveAll(n => n.Topic == topic);
-        var fresh = new Notice(topic, alert, text, again);
+        var fresh = new Notice(topic, alert, text, again, actions);
         _notices.Add(fresh);
         ShowNotices(fresh);
     }
@@ -163,7 +167,16 @@ public partial class MainWindow : Window
                 DockPanel.SetDock(retry, Dock.Right);
                 dock.Children.Add(retry);
             }
-            dock.Children.Add(text);
+            if (n.Actions is { Count: > 0 } actions)
+            {
+                var row = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+                foreach (var a in actions) row.Children.Add(Ui.Button(a.Label, a.Label, a.Id, a.Do));
+                var body = new StackPanel();
+                body.Children.Add(text);
+                body.Children.Add(row);
+                dock.Children.Add(body);
+            }
+            else dock.Children.Add(text);
             var box = new Border { Child = dock, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), Padding = new Thickness(14, 8, 8, 8), Margin = new Thickness(0, 0, 0, 6) };
             box.SetResourceReference(Border.BackgroundProperty, n.Alert ? "AlertBg" : "Panel");
             box.SetResourceReference(Border.BorderBrushProperty, n.Alert ? "Suspect" : "Line");
@@ -190,14 +203,7 @@ public partial class MainWindow : Window
         _notes = Store.LoadNotes();
         _period = Store.LoadPeriod();
         WarnUnread();
-        var recovery = Store.RecoverInterrupted(_results);
-        if (recovery.Added is { } crash)
-        {
-            if (crash.Status is TestStatus.AppCrash or TestStatus.PcCrash) interrupted = crash;
-            Say(Recovered(crash) + (recovery.Problem == null ? " La trace est gardée dans l'historique." : ""), "reprise", interrupted != null);
-        }
-        if (recovery.Problem is { } lost)
-            Say($"La trace du dernier essai n'a pas encore pu être enregistrée dans l'historique ({lost.TrimEnd('.')}). Elle est conservée à part. Libérez de l'espace ou rendez l'accès au dossier de l'application, puis relancez un test : l'enregistrement est retenté d'abord. Tant qu'il échoue, aucun test ne démarre, pour ne pas l'écraser.", "trace", true);
+        using (var seat = CampaignPlace.Enter()) interrupted = seat == null ? Elsewhere() : Recover();
         SubHeadline.Text = "Étape 2 sur 3 : lecture des composants, des disques et des cartes graphiques…";
         var inventory = _host.CardsAsync(); // processus séparé, borné : un pilote bloqué ne fige pas l'interface
         // Nettoyage par le seul registre des sessions : aucun lecteur n'est parcouru, rien de douteux n'est supprimé.
@@ -222,6 +228,50 @@ public partial class MainWindow : Window
         await OpenUpdatesAsync();
     }
 
+    /// Test interrompu retrouvé et rangé dans l'historique, avec tout ce qui manque. À appeler avec la place : jamais pendant un test. Ne lance rien.
+    TestResult? Recover()
+    {
+        Store.Join(_results);
+        var recovery = Store.RecoverInterrupted(_results);
+        _missing = Store.ResultsNote;
+        bool cut = recovery.Added != null && RecoveredText.Cut(recovery.Added);
+        if (recovery.Added is { } found) Say(Recovered(found) + (recovery.Problem == null ? " Le résultat est gardé dans l'historique." : ""), "reprise", cut || found.Errors.Count > 0, actions: [new("Enregistrer le rapport (page web et JSON)", "RecoveryReport", () => _ = SaveReport(!cut, true))]);
+        if (recovery.Warning != "") Say(recovery.Warning, "trace-abimee", true);
+        if (recovery.Problem is { } lost)
+            Say($"La trace du dernier essai n'a pas encore pu être enregistrée dans l'historique ({lost.TrimEnd('.')}). Elle est conservée à part. Libérez de l'espace ou rendez l'accès au dossier de l'application, puis cliquez sur « Réessayer » : aucun test n'est lancé. Tant que l'enregistrement échoue, aucun test ne démarre, pour ne pas l'écraser.", "trace", true, RetryRecovery);
+        else Hush("trace");
+        return cut ? recovery.Added : null;
+    }
+
+    /// Un test tourne ailleurs : ce n'est pas une coupure, et sa trace n'est pas touchée.
+    TestResult? Elsewhere()
+    {
+        Say("Un test tourne en ce moment avec le même historique, dans une autre session de Windows ou en ligne de commande. Il n'est ni arrêté, ni pris pour un test interrompu. Son résultat pourra être affiché ici une fois le test fini.", "place", false, RetryRecovery);
+        return null;
+    }
+
+    async void RetryRecovery()
+    {
+        TestResult? interrupted;
+        using (var seat = Seat(RetryRecovery))
+        {
+            if (seat == null) return;
+            interrupted = Recover();
+        }
+        // Le test retrouvé fait partie de ce qui se passe maintenant, comme à l'ouverture.
+        if (interrupted != null && Session.Open(DateTime.UtcNow, _sys!.Disks, interrupted) is var back && back.StartUtc < _session.StartUtc) _session = _session with { StartUtc = back.StartUtc };
+        WarnUnread();
+        await Diagnose();
+    }
+
+    /// Place prise le temps de changer l'historique, et essais ajoutés ailleurs entre-temps. Null : un test tourne ailleurs, et c'est dit.
+    IDisposable? Seat(Action again)
+    {
+        if (CampaignPlace.Enter() is { } seat) { Hush("place"); Store.Join(_results); return seat; }
+        Say($"Rien n'a changé : {CampaignPlace.Taken}. Attendez la fin de ses tests, puis réessayez.", "place", true, again);
+        return null;
+    }
+
     /// Fichiers illisibles, lus en partie ou refusés par Windows : dit une fois chacun. Un refus d'accès peut n'être que passager : il se réessaie d'un clic.
     void WarnUnread()
     {
@@ -229,6 +279,9 @@ public partial class MainWindow : Window
         foreach (var (topic, state, text) in new[] { ("historique", Store.ResultsState, Store.ResultsWarning), ("reparations", Store.RepairsState, Store.RepairsWarning), ("carnet", Store.NotesState, Store.NotesWarning) })
             if (text == "") Hush(topic); else Say(text, topic, true, state == FileState.Denied ? Reread : null);
     }
+
+    /// Tests du diagnostic affiché : un export part d'eux, pas d'une liste qu'un test en cours a pu allonger depuis.
+    List<TestResult> _shown = [];
 
     /// Ce qui manque à l'historique affiché, rappelé dans les rapports de cette session.
     string _missing = "";
@@ -246,8 +299,9 @@ public partial class MainWindow : Window
     /// Ce que l'ouverture a retrouvé, la dernière étape connue, ce qui reste inconnu et ce qui est possible. Aucun composant n'est jamais désigné.
     static string Recovered(TestResult r) => (r.Status switch
     {
-        TestStatus.AppCrash => $"L'application s'est arrêtée pendant le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}, à l'étape « {r.LastStep} ». Windows n'a pas redémarré. Cela ne désigne aucun composant, et le résultat de ce test reste inconnu. Rien n'est relancé : vous pouvez refaire ce test quand vous le souhaitez.",
-        TestStatus.PcCrash => $"Le PC s'est arrêté le {r.Start.AddSeconds(r.Seconds):dd/MM à HH:mm} pendant le test « {r.Name} », à l'étape « {r.LastStep} ». La cause reste inconnue : aucun composant n'est désigné. Rien n'est relancé. Vérifiez d'abord vos derniers fichiers, puis refaites ce test seul pour voir si l'arrêt se reproduit.",
+        TestStatus.AppCrash or TestStatus.PcCrash => $"{RecoveredText.Fact(r, $" lancé le {r.Start:dd/MM à HH:mm}")}. {string.Join(" ", RecoveredText.Lines(r))} Cette coupure ne désigne aucun composant. Rien n'est relancé. "
+            + (r.Status == TestStatus.PcCrash ? "Vérifiez d'abord vos derniers fichiers, puis refaites ce test seul pour voir si l'arrêt se reproduit." : "Vous pouvez refaire ce test quand vous le souhaitez."),
+        _ when r.Cut != null => $"{string.Join(" ", RecoveredText.Lines(r))} Test « {r.Name} », lancé le {r.Start:dd/MM à HH:mm}. Rien n'est relancé.",
         _ => $"L'application s'est fermée juste après le test « {r.Name} » lancé le {r.Start:dd/MM à HH:mm}. Son résultat a été retrouvé : {Report.StatusInline(r)}.",
     }) + (r.Status is TestStatus.AppCrash or TestStatus.PcCrash ? string.Concat(r.Notes.Select(n => " " + n)) : "");
 
@@ -277,6 +331,7 @@ public partial class MainWindow : Window
         if (!_guard.IsCurrent(generation)) return;
         _diag = diag;
         _now = live;
+        _shown = results;
         ShowPast(results);
         ShowNow(session.Of(results));
         ShowGuides();

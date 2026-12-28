@@ -14,7 +14,8 @@ public sealed partial class TestRunner
     TestResult RunBoard(TestDef test, TestResult res, List<TestResult> history, CancellationToken stop)
     {
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Préparation", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
-        Begin(running);
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var trace = Begin(running, guard);
         var nodes = Host.Devices();
         var disk = test.BoardDisk is { } key ? disks.FirstOrDefault(d => d.Key == key) : null;
         string? diskWhy = test.BoardDiskWhy == "" ? null : test.BoardDiskWhy, diskArgs = null;
@@ -28,7 +29,11 @@ public sealed partial class TestRunner
             else diskArgs = BoardDiskArgs(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume);
         }
         var phases = BoardPlan.Build(test.Seconds, test.BoardGpu == null ? test.BoardGpuWhy : null, diskArgs == null ? diskWhy ?? "SSD non exercé" : null);
-        using var launcher = Host.BoardLauncher(m => Message?.Invoke(test, m));
+        using var launcher = Host.BoardLauncher(m =>
+        {
+            trace.See(m.From, Proofs.Where(m.From, m, test.BoardDisk), m);
+            Message?.Invoke(test, m);
+        });
         var watchClock = Stopwatch.StartNew();
         var devices = new BoardWatch(nodes);
         double nextCheck = 10;
@@ -50,11 +55,11 @@ public sealed partial class TestRunner
             if (!Host.Present(disk.TestPath)) return "le support de stockage a disparu";
             return Host.Health(disk) is { CriticalWarning: not 0 } h ? $"alerte critique du SSD pendant le parcours ({string.Join(", ", h.Warnings)})" : null;
         }
-        var campaign = new BoardCampaign(launcher, Host.BoardClock(stop))
+        var campaign = new BoardCampaign(launcher, Host.BoardClock(guard.Token))
         {
             StallSeconds = StallSeconds, CpuCores = HalfCores(), GpuDevice = test.BoardGpu, DiskArgs = diskArgs, Watch = Watch,
-            Entering = phase => { running.Step = phase; Mark(running); Message?.Invoke(test, new Msg { T = "phase", Text = phase }); _log.Add("phase commencée", why: phase); },
-            Finished = phase => { running.Done.Add($"{phase.Name} ({phase.State})"); Mark(running); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
+            Entering = phase => { trace.Enter(phase, sure: true); Message?.Invoke(test, new Msg { T = "phase", Text = phase }); _log.Add("phase commencée", why: phase); },
+            Finished = phase => { trace.Enter(trace.Step, $"{phase.Name} ({phase.State})"); _log.Add("phase finie", why: $"{phase.Name}, {phase.State}"); },
             Trace = t => _log.Add(t.What, t.Path, t.Pid, t.Mode, t.Why, t.Code),
             Loaded = _ => devices.See(Host.Devices(), true),
         };
@@ -72,7 +77,7 @@ public sealed partial class TestRunner
         res.Board = sum;
         foreach (var log in sum.CrashLogs) res.Notes.Add($"Dernières lignes écrites par le processus avant son arrêt : {log}");
         res.Seconds = (DateTime.Now - res.Start).TotalSeconds;
-        res.LastStep = running.Step;
+        res.LastStep = trace.Step;
         Thread.Sleep(Host.JournalDelayMs);
         BoardConclude(res, campaign.Errors, disk?.Key, Host.Events(res.Start, disks), DateTime.Now);
         return res;
@@ -108,8 +113,7 @@ public sealed partial class TestRunner
     {
         foreach (var (path, m) in errors)
         {
-            string where = path == "disk" ? diskKey ?? "platform" : path == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : path;
-            res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault, Ram = m.RamFault });
+            res.Errors.Add(Proofs.Read(Proofs.Where(path, m, diskKey), m));
         }
         // Tous les signes de Windows comptent ici, même corrigés : ils empêchent le meilleur constat, sans désigner de composant.
         var events = seen.Events.Where(e => e.Weight >= 1 && e.Time >= res.Start && e.Time <= end).ToList();
@@ -279,6 +283,7 @@ public sealed partial class TestRunner
                     while (_p.StandardOutput.ReadLine() is { } line)
                     {
                         if (Msg.Parse(line) is not { } m) continue;
+                        m.From = kind;
                         _feed.Handle(m);
                         if (m.T == "done" && m.Disk != null) diskDone(m.Disk);
                         forward(m);

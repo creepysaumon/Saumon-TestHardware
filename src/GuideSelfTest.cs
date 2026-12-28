@@ -67,7 +67,7 @@ public static partial class GuideSelfTest
         C("erreurs de mémoire : le contraste utile est le processeur seul", P(Symptom.RamErrors, D("ram", 5, TestStatus.Errors, Wrong("ram"), Wrong("ram"))) is { Next.Id: "cpu" } m && m.Conclusion.Contains("un seul cœur lecteur"));
         C("tout est passé : pas de promesse, intérêt de refaire expliqué", P(Symptom.SharedGpu, D("ram", 5), D(Card, 4), D(TestDef.RamGpu, 3)) is { Next: null } t && t.Conclusion.Contains("ne prouve pas"));
         var crash = D("cpu", 1, TestStatus.PcCrash);
-        C("PC arrêté pendant un essai : ni le même essai, ni une charge combinée", P(Symptom.Reboot, crash) is { Next: { } n } c1 && n.Id != "cpu" && !Isolation.Pair(n.Id) && c1.Facts.Any(x => x.Contains("s'est arrêté")));
+        C("PC arrêté pendant un essai : ni le même essai, ni une charge combinée", P(Symptom.Reboot, crash) is { Next: { } n } c1 && n.Id != "cpu" && !Isolation.Pair(n.Id) && c1.Facts.Any(x => x.Contains("a été coupé, puis Windows a redémarré")));
         C("PC arrêté pendant la charge combinée : elle n'est pas reproposée", P(Symptom.Reboot, D("cpu", 5), D(Card, 4), D("ram", 3), D(TestDef.CpuGpu, 1, TestStatus.PcCrash)).Next == null);
         var data = D(sys.Disks[0].Key, 2, TestStatus.Errors, new TestError(sys.Disks[0].Key, "donnée") { Kind = DiskFault.Data, Disk = new() { Kind = DiskFault.Data } });
         C("donnée de disque fausse : aucune charge pour aucun symptôme, sauvegarde d'abord", Enum.GetValues<Symptom>().All(s => P(s, data) is { Next: null } x && x.Conclusion.Contains("auvegard")));

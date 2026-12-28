@@ -314,7 +314,7 @@ public static partial class WindowSelfTest
         w.HistoryTab.IsSelected = true;
         Pump();
         C("historique : les faits passés portent leur date et leur portée", Texts(w.PastSummary).Contains($"Relevé le {DateTime.Now.AddDays(-1):dd/MM/yyyy}") && Texts(w.PastSummary).Contains("2 tests conservés"));
-        C("réinitialiser, exporter et supprimer : trois zones, effet écrit à côté, suppression en dernier", w.ResetNote.Text.Contains("Annulable") && w.ReportNote.Text.Contains("jamais envoyée") && w.ClearNote.Text.Contains("2 résultats de test") && w.ClearNote.Text.Contains("sans retour possible")
+        C("réinitialiser, exporter et supprimer : trois zones, effet écrit à côté, suppression en dernier", w.ResetNote.Text.Contains("Annulable") && w.ReportNote.Text.Contains("jamais envoyés") && w.ClearNote.Text.Contains("2 résultats de test") && w.ClearNote.Text.Contains("sans retour possible")
             && w.ClearPanel.TranslatePoint(new(), w.PastCards).Y > 0 && w.ResetButton.TranslatePoint(new(), w.PastCards).Y < 0);
         Click(w.ResetButton);
         C("réinitialisation annulée : rien ne change", asked.Count == 1 && w.PeriodPanel.Visibility == Visibility.Collapsed);
@@ -385,7 +385,7 @@ public static partial class WindowSelfTest
         }
         foreach (var (page, fact, first, also) in new[]
         {
-            ("2-", "Un risque est signalé sur le disque D:", "sauvegardez", "Le PC s'est arrêté pendant le test"), ("3-", "disque", "sauvegardez", "Processeur"), ("5b", "la donnée relue diffère", "Sauvegardez vos fichiers importants avant de solliciter", ""),
+            ("2-", "Un risque est signalé sur le disque D:", "sauvegardez", "a été coupé à l'étape"), ("3-", "disque", "sauvegardez", "Processeur"), ("5b", "la donnée relue diffère", "Sauvegardez vos fichiers importants avant de solliciter", ""),
             ("8", "Le disque C: a cessé de répondre. La cause reste à vérifier.", "sauvegardez vos fichiers importants avant de relancer des tests", "graphique"), ("9", "ont planté", "Mettez à jour", ""),
         })
         {

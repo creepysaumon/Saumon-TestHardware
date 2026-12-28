@@ -230,17 +230,17 @@ public sealed class Diagnosis
             // Le PC s'est arrêté avec d'autres pièces, ou rien ne dit que c'étaient celles-ci : l'arrêt reste écrit, la pièce d'aujourd'hui n'est pas soupçonnée.
             if (r.Status == TestStatus.PcCrash && Identity.Of(r, r.Key, sys) is Fit.Other or Fit.Unknown)
             {
-                own.Evidence.Add(new(0, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} ». {Identity.Reason(r, r.Key, sys)} : cet arrêt n'est pas attribué", r.Start.AddSeconds(r.Seconds)) { Solidity = "Attribution incertaine" });
+                own.Evidence.Add(new(0, $"{RecoveredText.Fact(r, $" du {when}")}. {Identity.Reason(r, r.Key, sys)} : cet arrêt n'est pas attribué", RecoveredText.At(r)) { Solidity = "Attribution incertaine" });
                 continue;
             }
             // Charge combinée : le nom du test (« Alimentation ») n'est pas une cause. Un seul composant chargé : piste à vérifier, sans preuve de calcul faux.
             if (r.Status == TestStatus.PcCrash && own == power)
-                own.Evidence.Add(new(1, $"Le PC s'est arrêté pendant la charge combinée « {r.Name} » du {when}, à l'étape « {r.LastStep} » : instabilité sous charge combinée, cause à isoler (processeur, mémoire, carte graphique ou alimentation)", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
+                own.Evidence.Add(new(1, $"{RecoveredText.Fact(r, $" du {when}")} : instabilité possible sous charge combinée, cause à isoler (processeur, mémoire, carte graphique ou alimentation)", RecoveredText.At(r)) { Solidity = "Cause indéterminée" });
             else if (r.Status == TestStatus.PcCrash)
-                own.Evidence.Add(new(5, $"Le PC s'est arrêté pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} » : piste à vérifier, aucun calcul faux n'a été vérifié", r.Start.AddSeconds(r.Seconds)) { Solidity = "Piste à vérifier" });
+                own.Evidence.Add(new(5, $"{RecoveredText.Fact(r, $" du {when}")} : piste à vérifier, {(r.Errors.Any(Proofs.Verified) ? "en plus de l'écart relevé avant cet arrêt" : "aucun écart n'était enregistré")}", RecoveredText.At(r)) { Solidity = "Piste à vérifier" });
             // L'application elle-même s'est arrêtée : observation sans poids, un défaut du programme, un pilote ou une fermeture forcée l'expliquent aussi.
             else if (r.Status == TestStatus.AppCrash)
-                own.Evidence.Add(new(0, $"L'application s'est arrêtée pendant le test « {r.Name} » du {when}, à l'étape « {r.LastStep} », sans redémarrage de Windows. Cela ne désigne aucun composant. Refaites le même test : un nouvel arrêt à la même étape est à signaler", r.Start.AddSeconds(r.Seconds)) { Solidity = "Cause indéterminée" });
+                own.Evidence.Add(new(0, $"{RecoveredText.Fact(r, $" du {when}")}{(r.Cut?.Cause == Interruption.Unknown ? "" : ", sans redémarrage de Windows")}. Cet arrêt ne désigne aucun composant. Refaites le même test : un nouvel arrêt à la même étape est à signaler", RecoveredText.At(r)) { Solidity = "Cause indéterminée" });
             // Une entrée réussie sans durée acquise (essai, rejeu, protocole incomplet) n'influence aucun verdict, même par sa seule présence.
             if (Earned(r) > 0)
             {
@@ -392,8 +392,8 @@ public sealed class Diagnosis
             if (!Mine(r.Key)) continue;
             // Fin anormale ou référence perdue : dites en plus des écarts, jamais à leur place.
             bool reference = r.Gpus?.Any(g => g.End == GpuSummary.BadReference || g.CpuDisagreements > 0) == true || r.Ram?.ReferenceFaults > 0;
-            if (r.Status == TestStatus.PcCrash) obs.Add(Seen("arret-pc", r.Key, r.Key == "power" ? 1 : 5, $"Arrêt du PC pendant le test « {r.Name} », à l'étape « {r.LastStep} »"));
-            else if (r.Status == TestStatus.AppCrash) obs.Add(Seen("appli-plantee", r.Key, 0, $"L'application s'est arrêtée pendant le test « {r.Name} », à l'étape « {r.LastStep} » (pas une preuve matérielle)"));
+            if (r.Status == TestStatus.PcCrash) obs.Add(Seen("arret-pc", r.Key, r.Key == "power" ? 1 : 5, RecoveredText.Fact(r)));
+            else if (r.Status == TestStatus.AppCrash) obs.Add(Seen("appli-plantee", r.Key, 0, $"{RecoveredText.Fact(r)} (pas une preuve matérielle)"));
             else if (r.Status == TestStatus.Crashed) obs.Add(Seen("test-plante", r.Key, 0, $"Le test « {r.Name} » s'est arrêté anormalement (pas une preuve matérielle)"));
             if (reference) obs.Add(Seen("reference", r.Key, 2, $"Référence du processeur inutilisable ou contredite pendant le test « {r.Name} »"));
             if (obs.Count == before && (r.Windows ?? []).Any(e => Counts(Get(EventHistory.Normalize(e).Key), e.Time))) obs.Add(Seen("session", r.Key, 0, $"Test « {r.Name} »"));

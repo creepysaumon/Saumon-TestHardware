@@ -35,6 +35,8 @@ public sealed class Msg
     /// Pour progress : relectures séquentielles complètes du disque, ou échanges vérifiés avec la carte graphique, et temps passé dans ces seuls accès.
     public long? ReadBytes { get; set; }
     public double? ReadSeconds { get; set; }
+    /// Processus d'où vient ce message ; posé par l'application qui le lit, jamais transmis.
+    [JsonIgnore] public string From { get; set; } = "";
 
     static readonly JsonSerializerOptions Opt = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public string ToJson() => JsonSerializer.Serialize(this, Opt);
@@ -78,6 +80,9 @@ public sealed class WorkerContext : IDisposable
             try { _halt.Set(); } catch (ObjectDisposedException) { }
         }
     }
+    /// Conclure maintenant : les écarts déjà relevés sont rejoués, puis le bilan est rendu. Sans effet sur un test sans rejeu.
+    public bool Conclude { get => _conclude; set => _conclude |= value; }
+    volatile bool _conclude;
     /// Instant de la première demande d'arrêt, pour mesurer le délai de prise en compte.
     public double? StopRequested => _stopAt >= 0 ? _stopAt : null;
     /// Signale une opération terminée : les attentes du pilote ne font pas avancer ce compteur.
@@ -160,7 +165,7 @@ public static class WorkerHost
             new Thread(() =>
             {
                 using var r = new StreamReader(Console.OpenStandardInput());
-                r.ReadLine();
+                while (r.ReadLine() == "confirm") ctx.Conclude = true;
                 ctx.Stop = true;
             }) { IsBackground = true }.Start();
 

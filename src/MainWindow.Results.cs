@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using Saumon.Core;
+using Saumon.Core.Reports;
 using Saumon.Workers;
 using Period = Saumon.Core.Period;
 
@@ -152,8 +153,8 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(PastFact.Focus, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Ui.Sign(Ui.Of(r.Status))} {Report.StatusText(r)}, {Diagnosis.Duration(r.Seconds)}{suffix}", Ui.Brush(Ui.Of(r.Status)),
-        LoadText.Lines(r).Concat(CpuText.Lines(r)).Concat(RamText.Lines(r)).Concat(r.Gpus != null ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null && e.Ram == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(CpuText.Notes(r)).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
+    Border TestRow(TestResult r, string suffix, string? action) => HistoryRow(r.Name, r.Start, $"{Ui.Sign(Ui.Of(r.Status))} {Report.StatusText(r)}, {Report.Length(r)}{suffix}", Ui.Brush(Ui.Of(r.Status)),
+        RecoveredText.Lines(r).Concat(LoadText.Lines(r)).Concat(CpuText.Lines(r)).Concat(RamText.Lines(r)).Concat(r.Gpus != null || r.Errors.Any(e => e.Gpu != null) ? GpuText.Lines(r) : []).Concat(DiskText.Lines(r)).Concat(r.Board != null ? BoardText.Lines(r.Board) : []).Concat(r.Errors.Where(e => (r.Cpu == null || e.Fault == null) && e.Gpu == null && e.Disk == null && e.Ram == null).Take(5).Select(x => x.Text)).Concat(r.Errors.Count > 5 ? [$"Et {r.Errors.Count - 5} autres erreurs"] : []).Concat(CpuText.Notes(r)).Concat(r.Status is TestStatus.PcCrash or TestStatus.AppCrash ? [$"Étape en cours : {r.LastStep}"] : []),
         action, () =>
         {
             if (!_confirm(new("Supprimer un test", $"Supprimer définitivement le résultat « {r.Name} » du {r.Start:dd/MM/yyyy à HH:mm} ?", ["Ses preuves détaillées seront perdues.", "Le journal de Windows n'est pas modifié."], "Supprimer ce test"))) return false;
@@ -178,7 +179,7 @@ public partial class MainWindow
         PastSub.Text = (_diag.History.Readable ? "D'après le journal de Windows" : "L'historique de Windows est illisible")
             + (tests == 0 ? ", aucun test effectué pour l'instant" : $" et {Diagnosis.Plural(tests, "test effectué", "tests effectués")}") + ". Ce bilan ne change rien à l'onglet « Maintenant ».";
         if (_diag.Incidents.Count > 0) PastSub.Text += $" {Report.Counts(_diag)}.";
-        ReportNote.Text = $"Une page web enregistrée sur ce PC, jamais envoyée. {s.Scope}";
+        ReportNote.Text = $"Une page web, un fichier JSON pour les outils et les IA, ou les deux : enregistrés sur ce PC, jamais envoyés. {s.Scope}";
         ClearPanel.Visibility = tests + _repairs.Count > 0 || Store.HasTraces ? Visibility.Visible : Visibility.Collapsed;
         ClearNote.Text = tests + _repairs.Count == 0 ? "Efface ce qui reste des essais supprimés : la trace du dernier essai et la chronologie technique." : $"Efface {Diagnosis.Plural(tests, "résultat de test", "résultats de test")} et {Diagnosis.Plural(_repairs.Count, "réparation déclarée", "réparations déclarées")}, sans retour possible. Le journal de Windows{(_period.Latest != null ? " et la réinitialisation en cours restent" : " reste")} en place. Pour repartir de zéro sans rien perdre, utilisez plutôt « Réinitialiser toutes les alertes matérielles ».";
 
@@ -338,6 +339,8 @@ public partial class MainWindow
 
     async Task Remove(TestResult r)
     {
+        using var seat = Seat(() => _ = Remove(r));
+        if (seat == null) return;
         var next = _results.Where(x => x != r).ToList();
         string about = $"test-{r.Start:yyyyMMddHHmmss}-{Short(r.Key)}", what = $"La suppression du test « {r.Name} » du {r.Start:dd/MM à HH:mm}";
         if (!Kept(Store.SaveResults(next), about, what, () => _ = Remove(r))) return;
@@ -361,6 +364,16 @@ public partial class MainWindow
         if (!_confirm(new("Supprimer les tests et réparations", "Supprimer définitivement tous les tests et les réparations déclarées ?", details, "Supprimer définitivement",
             "Pour repartir de zéro sans rien supprimer, utilisez plutôt « Réinitialiser toutes les alertes matérielles ».")))
             return;
+        int shown = _results.Count;
+        using var seat = Seat(() => Clear_Click(this, new()));
+        if (seat == null) return;
+        if (_results.Count != shown)
+        {
+            // Ce qui n'a jamais été montré n'est pas supprimé.
+            Say("Rien n'a été supprimé : d'autres tests viennent d'être ajoutés à l'historique. Ils sont maintenant affichés ; recommencez si vous voulez aussi les supprimer.", "enregistrement-tout", true);
+            await Diagnose();
+            return;
+        }
         // Une étape après l'autre : la première refusée arrête tout, et la fenêtre montre ce qui est vraiment sur le disque.
         // La trace du dernier essai part après l'historique : tant qu'une étape échoue, elle reste récupérable.
         (string Name, Func<string?> Do, Action Done)[] steps =
@@ -382,23 +395,45 @@ public partial class MainWindow
 
     // ---- Rapports
 
-    void Report_Click(object sender, RoutedEventArgs e) { if (_now != null) SaveReport(false); }
-    void FullReport_Click(object sender, RoutedEventArgs e) { if (_diag != null) SaveReport(true); }
+    async void Report_Click(object sender, RoutedEventArgs e) => await SaveReport(false);
+    async void FullReport_Click(object sender, RoutedEventArgs e) => await SaveReport(true);
 
-    /// Mêmes données et mêmes règles que l'onglet affiché.
-    internal string Compose(bool full) => full ? Report.Html(_sys!, _diag!, _results, missing: _missing) : Report.Html(_sys!, _now!, _session.Of(_results));
+    /// Remplacé par la recette : aucune boîte de dialogue n'y est ouverte.
+    internal Func<ExportAsk, ExportChoice?> AskExport { get; set; }
 
-    void SaveReport(bool full)
+    /// Photo de ce que l'onglet montre : mêmes tests, même diagnostic, sans relire Windows. Un test en cours est signalé, jamais pris pour une coupure.
+    internal ReportSnapshot Shot(bool full)
     {
-        var dlg = new Microsoft.Win32.SaveFileDialog { FileName = $"{(full ? "Rapport complet" : "Rapport de session")} Saumon {DateTime.Now:yyyy-MM-dd HH-mm}.html", Filter = "Page web|*.html" };
-        if (dlg.ShowDialog(this) != true) return;
-        try
+        var (state, note) = _guard.Campaign ? (TraceState.Active, "Une campagne est en cours. Le test qui tourne ne figure pas encore dans ce rapport.") : ReportCommand.Look(_shown, add: false);
+        return ReportSnapshot.Take(_sys!, full ? _diag! : _now!, full ? _shown : _session.Of(_shown), full, full ? _missing : "", trace: state, note: note);
+    }
+    internal string Compose(bool full) => Report.Html(Shot(full));
+
+    /// Rapport enregistré là où l'utilisateur l'a demandé. Rien n'est ouvert sans un clic, et un échec d'ouverture n'est jamais dit comme un échec d'enregistrement.
+    async Task SaveReport(bool full, bool direct = false)
+    {
+        if (_now == null || _diag == null) { Say("La lecture du PC n'est pas encore finie. Réessayez dans un instant.", "rapport", false, () => _ = SaveReport(full, direct)); return; }
+        string name = full ? "Rapport complet" : "Rapport de session";
+        if (AskExport(new(full ? "Exporter le rapport complet" : "Exporter la session", full ? "Ce rapport contient tout l'historique gardé par l'application." : "Ce rapport contient la session en cours : les tests lancés depuis l'ouverture, et le test interrompu s'il vient d'être retrouvé.",
+            $"{name} Saumon {DateTime.Now:yyyy-MM-dd HH-mm}", direct)) is not { } to) return;
+        var shot = Shot(full);
+        var saved = await Task.Run(() => to.Formats == ReportFormats.Both ? ReportFiles.SavePair(shot, to.Path) : ReportFiles.SaveOne(shot, to.Path, to.Formats));
+        if (!saved.Ok)
         {
-            File.WriteAllText(dlg.FileName, Compose(full));
-            _host.Open(new ProcessStartInfo(dlg.FileName) { UseShellExecute = true });
+            Say($"Le rapport n'a pas été enregistré ({saved.Problem}). Rien n'a été créé, et vos anciens rapports sont intacts. Choisissez un autre dossier, par exemple Documents.", "rapport", true, () => _ = SaveReport(full, direct));
+            return;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
-        { Say($"Le rapport n'a pas pu être enregistré ou ouvert : {ex.Message} Choisissez un autre dossier, par exemple Documents."); }
+        var open = new List<NoticeAction>();
+        if (saved.Html is { } page) open.Add(new("Ouvrir la page", "ReportOpenPage", () => Show(page, "la page")));
+        open.Add(new("Ouvrir le dossier", "ReportOpenFolder", () => Show(saved.Folder!, "le dossier")));
+        Say($"Rapport enregistré : {string.Join(" et ", saved.Files)}. Identifiant : {shot.Id}.", "rapport", actions: open);
+
+        void Show(string path, string what)
+        {
+            try { _host.Open(new ProcessStartInfo(path) { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+            { Say($"Le rapport est bien enregistré, mais {what} n'a pas pu s'ouvrir ({ex.Message.TrimEnd('.')}). Emplacement : {path}", "rapport-ouverture"); }
+        }
     }
 
     // ---- Fiches

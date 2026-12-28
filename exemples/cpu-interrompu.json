@@ -1,0 +1,551 @@
+{
+  "format": "saumon-testhardware-report",
+  "schemaVersion": 1,
+  "reportId": "20261105-191500-e0000002",
+  "appVersion": "0.2.6",
+  "generatedAtUtc": "2026-11-05T19:15:00.000Z",
+  "demonstration": true,
+  "language": "fr",
+  "scope": {
+    "code": "full",
+    "label": "historique complet",
+    "fromUtc": "2026-11-05T18:35:00.000Z",
+    "toUtc": "2026-11-05T19:15:00.000Z",
+    "activePeriodFromUtc": null,
+    "archivedItemCount": 0
+  },
+  "completeness": {
+    "complete": false,
+    "runningTest": "none",
+    "unavailableSources": [
+      {
+        "code": "not-read",
+        "source": "gpu-inventory",
+        "label": "Inventaire des cartes graphiques non reçu"
+      }
+    ],
+    "missing": [
+      {
+        "code": "lost-before-interruption",
+        "label": "Ce qui s\u0027est passé entre la dernière écriture et la coupure d\u0027un essai est inconnu."
+      }
+    ],
+    "truncations": [],
+    "testsWithoutWindowsLog": [
+      "test-1"
+    ]
+  },
+  "summary": {
+    "headline": "Le test « Processeur (Étendu · 30 min) » a donné des résultats faux.",
+    "detail": "Relevé le 05/11/2026 à 19:47. Cet écart oriente vers le processeur, mais la mémoire, l\u0027alimentation ou un réglage du BIOS peuvent donner le même effet. Le test a ensuite été coupé, il n\u0027est pas allé au bout, et Windows a redémarré depuis. Dernière activité enregistrée 12 min 08 s après son début.",
+    "alsoWatch": [],
+    "execution": "1 test coupé par un arrêt anormal.",
+    "coverage": "test incomplet ou en erreur : Processeur ; pas testé : Mémoire vive, Disque NVMe fictif A (C:), Disque NVMe fictif B (D:), Alimentation et stabilité sous charge combinée.",
+    "proof": "1 comparaison fausse vérifiée. L\u0027écart est réel sur ce chemin de test ; il ne dit pas à lui seul quelle pièce changer.",
+    "scope": "Journal de Windows lu depuis le 06/09/2026 ; 1 test conservé depuis le 05/11/2026.",
+    "testCount": 1,
+    "interruptedTestCount": 1,
+    "mismatchedComparisons": 1,
+    "falseDataBlocks": 0,
+    "incidentCount": 1,
+    "proofCount": 1,
+    "conclusions": [
+      {
+        "code": "wrong-calculation",
+        "nature": "measured",
+        "label": "Un calcul ou un contenu de mémoire différent de la valeur attendue a été vérifié.",
+        "testIds": [
+          "test-1"
+        ],
+        "componentIds": [
+          "cpu"
+        ],
+        "proofIds": [
+          "proof-1"
+        ]
+      },
+      {
+        "code": "interrupted-test",
+        "nature": "measured",
+        "label": "Un test a été coupé avant sa fin. Cela ne désigne aucune cause.",
+        "testIds": [
+          "test-1"
+        ],
+        "componentIds": [
+          "cpu"
+        ],
+        "proofIds": []
+      }
+    ],
+    "limits": [
+      "Un test réussi ne prouve pas qu\u0027un composant est sain : certaines pannes n\u0027apparaissent qu\u0027après des heures ou dans des conditions précises.",
+      "Une coupure seule ne prouve aucune panne matérielle, et un écart de calcul conservé ne désigne pas à lui seul la pièce en cause."
+    ]
+  },
+  "hardware": {
+    "processor": {
+      "componentId": "cpu",
+      "name": "Processeur fictif 8 cœurs",
+      "coreCount": 8,
+      "family": null,
+      "model": null,
+      "microcode": null
+    },
+    "memory": {
+      "componentId": "ram",
+      "usableBytes": null,
+      "modules": "2 × 16 Go fictifs"
+    },
+    "board": {
+      "componentId": "board",
+      "name": "Carte mère fictive",
+      "bios": "1.00"
+    },
+    "graphicsCards": null,
+    "disks": [
+      {
+        "componentId": "disk-1",
+        "model": "NVMe fictif A",
+        "firmware": "1.0",
+        "sizeBytes": 1000000000000,
+        "letters": [
+          "C:"
+        ],
+        "bus": "NVMe",
+        "media": "ssd",
+        "testable": true,
+        "reason": null,
+        "identityReliable": true,
+        "health": {
+          "criticalWarnings": [],
+          "temperatureCelsius": 38,
+          "usedPercent": 4,
+          "sparePercent": 100,
+          "spareThresholdPercent": 10,
+          "mediaErrors": 0,
+          "unsafeShutdowns": 3,
+          "powerOnHours": 1200,
+          "bytesWritten": 24000000000000,
+          "bytesRead": null
+        },
+        "healthNote": null
+      },
+      {
+        "componentId": "disk-2",
+        "model": "NVMe fictif B",
+        "firmware": "1.0",
+        "sizeBytes": 2000000000000,
+        "letters": [
+          "D:"
+        ],
+        "bus": "NVMe",
+        "media": "ssd",
+        "testable": true,
+        "reason": null,
+        "identityReliable": true,
+        "health": {
+          "criticalWarnings": [],
+          "temperatureCelsius": 41,
+          "usedPercent": 7,
+          "sparePercent": 100,
+          "spareThresholdPercent": 10,
+          "mediaErrors": 0,
+          "unsafeShutdowns": 9,
+          "powerOnHours": 3100,
+          "bytesWritten": null,
+          "bytesRead": null
+        },
+        "healthNote": null
+      }
+    ],
+    "windowsVersion": "10.0.26100",
+    "notes": [
+      "Carte graphique fictive (carte graphique) : PCIe Gen4 x16 (maximum Gen4 x16), derrière « Port racine PCIe 1 (fictif) »",
+      "Contrôleur NVMe fictif A (contrôleur de stockage) : PCIe Gen3 x4 (maximum Gen4 x4) ; liaison négociée en dessous du maximum, ce qui n\u0027est pas une panne (économie d\u0027énergie, emplacement ou carte), derrière « Port racine PCIe 2 (fictif) »",
+      "Contrôleur NVMe fictif B (contrôleur de stockage) : PCIe Gen4 x4 (maximum Gen4 x4), derrière « Pont du chipset (fictif) »",
+      "Contrôleur hôte USB xHCI fictif (contrôleur USB) : liaison non renseignée, derrière « Pont du chipset (fictif) » ; observé passivement, non exercé",
+      "Disque NVMe fictif A (C:) : Contrôleur NVMe fictif A (derrière « Port racine PCIe 2 (fictif) »)",
+      "Disque NVMe fictif B (D:) : Contrôleur NVMe fictif B (derrière « Pont du chipset (fictif) »)",
+      "Liaison entre Carte graphique fictive et Contrôleur NVMe fictif A (derrière « Port racine PCIe 2 (fictif) ») non identifiée (ancêtre commun lointain : Complexe racine PCI Express fictif, ce qui ne prouve aucune dépendance)",
+      "Liaison entre Carte graphique fictive et Contrôleur NVMe fictif B (derrière « Pont du chipset (fictif) ») non identifiée (ancêtre commun lointain : Complexe racine PCI Express fictif, ce qui ne prouve aucune dépendance)"
+    ]
+  },
+  "components": [
+    {
+      "id": "cpu",
+      "kind": "cpu",
+      "label": "Processeur",
+      "verdict": {
+        "code": "errors-found",
+        "label": "Erreurs constatées"
+      },
+      "signs": [
+        {
+          "label": "Test « Processeur (Étendu · 30 min) » du 05/11 19:35 : 1 erreur. Une erreur de calcul a été observée sur le cœur 3, pendant la charge de tous les cœurs. Le calcul n\u0027a pas pu être refait. Ce résultat seul ne permet pas d\u0027isoler la cause matérielle.",
+          "nature": "measured",
+          "confidence": {
+            "code": "verified-unconfirmed",
+            "label": "Écart vérifié, confirmation non tentée"
+          },
+          "severity": 10,
+          "effectiveSeverity": 10,
+          "reliefReason": null,
+          "lastSeenAtUtc": "2026-11-05T18:35:00.000Z",
+          "incidentIds": [
+            "incident-1"
+          ]
+        },
+        {
+          "label": "Le test « Processeur (Étendu · 30 min) » du 05/11 19:35 a été coupé à l\u0027étape « Tous les fils », puis Windows a redémarré : piste à vérifier, en plus de l\u0027écart relevé avant cet arrêt",
+          "nature": "hypothesis",
+          "confidence": {
+            "code": "lead",
+            "label": "Piste à vérifier"
+          },
+          "severity": 5,
+          "effectiveSeverity": 5,
+          "reliefReason": null,
+          "lastSeenAtUtc": "2026-11-05T18:47:08.399Z",
+          "incidentIds": [
+            "incident-1"
+          ]
+        }
+      ],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": "Encore 60 min de tests réussis pour lever l\u0027essentiel du soupçon. Un nouvel incident remet le compteur à zéro.",
+      "adviceIds": [
+        "advice-4",
+        "advice-5",
+        "advice-6"
+      ]
+    },
+    {
+      "id": "ram",
+      "kind": "ram",
+      "label": "Mémoire vive",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "gpu",
+      "kind": "gpu",
+      "label": "Carte graphique",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "disk-1",
+      "kind": "disk",
+      "label": "Disque NVMe fictif A (C:)",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "disk-2",
+      "kind": "disk",
+      "label": "Disque NVMe fictif B (D:)",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    },
+    {
+      "id": "combined-load",
+      "kind": "combined-load",
+      "label": "Alimentation et stabilité sous charge combinée",
+      "verdict": {
+        "code": "not-tested",
+        "label": "Pas encore testé"
+      },
+      "signs": [],
+      "coverageNotes": [],
+      "ignoredBeforeUtc": null,
+      "nextStep": null,
+      "adviceIds": []
+    }
+  ],
+  "campaigns": [
+    {
+      "id": "campaign-1",
+      "startedAtUtc": "2026-11-05T18:35:00.000Z",
+      "testIds": [
+        "test-1"
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "id": "test-1",
+      "campaignId": "campaign-1",
+      "kind": "cpu",
+      "componentId": "cpu",
+      "title": "Processeur",
+      "profile": "Étendu · 30 min",
+      "startedAtUtc": "2026-11-05T18:35:00.000Z",
+      "archived": false,
+      "simulated": false,
+      "plannedSeconds": 1800,
+      "observedSeconds": 728.4,
+      "validatedSeconds": 0,
+      "execution": {
+        "status": {
+          "code": "interrupted",
+          "label": "Coupé, puis Windows a redémarré"
+        },
+        "endCause": "restart-observed",
+        "lastStep": "Tous les fils",
+        "windowsRestartedAfter": true
+      },
+      "interruption": {
+        "label": "Windows a redémarré depuis. Cela ne dit pas si c\u0027était un écran bleu, un arrêt brutal ou un redémarrage ordinaire, ni pourquoi.",
+        "hardwareCauseEstablished": false,
+        "lastActivityAtUtc": "2026-11-05T18:47:08.399Z",
+        "lastActivityAfterSeconds": 728.4,
+        "lastActivityWorker": "cpu",
+        "lastStepStartedAtUtc": "2026-11-05T18:46:09.000Z",
+        "lastSavedAtUtc": "2026-11-05T18:47:08.500Z",
+        "saveIntervalSeconds": 5,
+        "reportedMismatches": 1,
+        "mismatchesWithoutDetail": 0,
+        "traceDamaged": false,
+        "clockMovedBack": false,
+        "notStarted": [
+          {
+            "title": "Mémoire vive",
+            "profile": "Standard · 12 min",
+            "plannedSeconds": 720
+          }
+        ]
+      },
+      "proofIds": [
+        "proof-1"
+      ],
+      "errors": [],
+      "notes": [],
+      "windowsLogReadable": null,
+      "windowsEvents": []
+    }
+  ],
+  "proofs": [
+    {
+      "id": "proof-1",
+      "testId": "test-1",
+      "componentId": "cpu",
+      "kind": "calculation",
+      "origin": "observed",
+      "verifiedMismatch": true,
+      "label": "Cœur 3 : calcul divergent, entiers scalaires",
+      "confirmation": {
+        "code": "not-attempted",
+        "label": "confirmation non tentée"
+      },
+      "engine": "cpu-2",
+      "profile": "Étendu · 30 min",
+      "seed": "0xFEDCBA9876543210",
+      "step": "Tous les fils",
+      "atSeconds": 728,
+      "expected": "0x2CE354E216967B81",
+      "obtained": "0x2CE354E216947B81",
+      "xor": "0x0000000000020000",
+      "location": {
+        "coreVerified": true,
+        "coreIndex": 3,
+        "label": "Cœur 3",
+        "processorGroup": 0,
+        "requestedLogicalProcessor": 3,
+        "observedProcessorGroup": 0,
+        "observedLogicalProcessor": 3,
+        "partnerLogicalProcessor": null
+      },
+      "calculation": {
+        "kernel": "int-v1",
+        "label": "Entiers scalaires",
+        "codePath": "scalaire",
+        "block": 42,
+        "valueType": "entier",
+        "position": "mot 7"
+      },
+      "rereads": [
+        {
+          "by": "same-core",
+          "result": "not-attempted",
+          "label": "non tenté",
+          "where": null
+        },
+        {
+          "by": "other-core",
+          "result": "not-attempted",
+          "label": "non tenté",
+          "where": null
+        }
+      ]
+    }
+  ],
+  "incidents": [
+    {
+      "id": "incident-1",
+      "startedAtUtc": "2026-11-05T18:35:00.000Z",
+      "endedAtUtc": "2026-11-05T18:47:08.399Z",
+      "label": "Le test « Processeur (Étendu · 30 min) » a été coupé à l\u0027étape « Tous les fils », puis Windows a redémarré",
+      "underLoad": true,
+      "attribution": {
+        "code": "verified-unconfirmed",
+        "label": "Écart vérifié, confirmation non tentée"
+      },
+      "nature": "measured",
+      "confirmation": {
+        "code": "not-attempted",
+        "label": "confirmation non tentée"
+      },
+      "mismatchedComparisons": 1,
+      "falseDataBlocks": 0,
+      "componentIds": [
+        "cpu"
+      ],
+      "proofIds": [
+        "proof-1"
+      ],
+      "observations": [
+        {
+          "id": "observation-1",
+          "source": "test",
+          "kind": "test-cut-then-restart",
+          "label": "Le test « Processeur (Étendu · 30 min) » a été coupé à l\u0027étape « Tous les fils », puis Windows a redémarré",
+          "atUtc": "2026-11-05T18:35:00.000Z",
+          "endedAtUtc": "2026-11-05T18:47:08.399Z",
+          "testId": "test-1",
+          "step": "Tous les fils",
+          "componentId": "cpu",
+          "componentCertain": true,
+          "candidateComponentIds": [],
+          "provider": null,
+          "eventCode": null,
+          "eventRecord": null,
+          "stopCode": null,
+          "verifiedMismatch": false,
+          "severity": 5,
+          "possibleSideEffect": false,
+          "limitedIdentity": false
+        },
+        {
+          "id": "observation-2",
+          "source": "test",
+          "kind": "wrong-calculation",
+          "label": "Test « Processeur (Étendu · 30 min) » : 1 comparaison fausse",
+          "atUtc": "2026-11-05T18:35:00.000Z",
+          "endedAtUtc": "2026-11-05T18:47:08.399Z",
+          "testId": "test-1",
+          "step": "Tous les fils",
+          "componentId": "cpu",
+          "componentCertain": true,
+          "candidateComponentIds": [],
+          "provider": null,
+          "eventCode": null,
+          "eventRecord": null,
+          "stopCode": null,
+          "verifiedMismatch": true,
+          "severity": 10,
+          "possibleSideEffect": false,
+          "limitedIdentity": false
+        }
+      ],
+      "groupingReasons": [
+        "Même session de test."
+      ],
+      "dataRisk": "Indirect : un calcul ou une mémoire fautifs peuvent abîmer un fichier au moment où il est écrit. Évitez les grosses copies, et gardez une sauvegarde à jour.",
+      "adviceIds": [
+        "advice-2",
+        "advice-3"
+      ]
+    }
+  ],
+  "warnings": [
+    {
+      "code": "demonstration",
+      "label": "Données fictives : aucun matériel réel n\u0027est décrit."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "advice-1",
+      "label": "Gardez une sauvegarde à jour, remettez les réglages d\u0027origine du BIOS, puis refaites ce test seul.",
+      "first": true,
+      "componentIds": [
+        "cpu"
+      ],
+      "incidentIds": []
+    },
+    {
+      "id": "advice-2",
+      "label": "Refaire le cas en écart avec le bouton « Refaire ce calcul » de l\u0027historique, puis tester le composant seul plus longtemps.",
+      "first": false,
+      "componentIds": [],
+      "incidentIds": [
+        "incident-1"
+      ]
+    },
+    {
+      "id": "advice-3",
+      "label": "Refaire ce test seul, plus court, en surveillant les températures ; puis tester le processeur et la mémoire séparément.",
+      "first": false,
+      "componentIds": [],
+      "incidentIds": [
+        "incident-1"
+      ]
+    },
+    {
+      "id": "advice-4",
+      "label": "Testez longuement le processeur seul : une erreur qui revient sur le même cœur renforce cette piste, sans exclure la mémoire, l\u0027alimentation ou un réglage du BIOS.",
+      "first": false,
+      "componentIds": [
+        "cpu"
+      ],
+      "incidentIds": []
+    },
+    {
+      "id": "advice-5",
+      "label": "Dans le BIOS, revenez aux réglages par défaut (chez Intel : « Intel Default Settings »).",
+      "first": false,
+      "componentIds": [
+        "cpu"
+      ],
+      "incidentIds": []
+    },
+    {
+      "id": "advice-6",
+      "label": "Installez le dernier BIOS de la carte mère.",
+      "first": false,
+      "componentIds": [
+        "cpu"
+      ],
+      "incidentIds": []
+    }
+  ]
+}

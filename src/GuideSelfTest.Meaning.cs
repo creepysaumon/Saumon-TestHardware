@@ -85,7 +85,7 @@ public static partial class GuideSelfTest
         // L'arrêt du PC pendant un essai appartient aux pièces d'alors.
         var crash = Done(With(s => s.Cpu = "Processeur B"), "cpu", 5, TestStatus.PcCrash);
         ComponentReport Part(SystemInfo s, string key, params TestResult[] r) => Diagnosis.Build(s, new(), [.. r]).Components.First(c => c.Key == key);
-        C("arrêt du PC avec l'ancien processeur : écrit, sans soupçonner celui d'aujourd'hui", Part(sys, "cpu", crash) is { Verdict: < Verdict.Suspect } old && old.Evidence.Any(e => e.Text.Contains("s'est arrêté") && e.Text.Contains("différent")));
+        C("arrêt du PC avec l'ancien processeur : écrit, sans soupçonner celui d'aujourd'hui", Part(sys, "cpu", crash) is { Verdict: < Verdict.Suspect } old && old.Evidence.Any(e => e.Text.Contains("a été coupé") && e.Text.Contains("Windows a redémarré") && e.Text.Contains("différent")));
         C("arrêt du PC avec le même processeur : piste gardée", Part(sys, "cpu", Done(sys, "cpu", 5, TestStatus.PcCrash)).Verdict == Verdict.Suspect);
         TestResult Path(SystemInfo on) => new() { Id = "board", Key = "platform", Title = "Parcours", Status = TestStatus.Ok, Credit = 0, Start = Now.AddHours(-3), Seconds = 120, Planned = 120, Machine = MachineContext.Of(on), Board = new BoardSummary { Verdict = BoardSummary.Partial, Paths = [new("Processeur et mémoire", "exercé")], Hypotheses = ["liaison à vérifier"] } };
         var board = Part(sys, "platform", Path(With(s => s.Board = "Carte mère B")));

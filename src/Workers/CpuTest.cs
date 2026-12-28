@@ -31,6 +31,8 @@ public class CpuEnv(WorkerContext ctx)
 public static class CpuTest
 {
     public const string Engine = "cpu-2 (0.1.1)";
+    /// Temps laissé au rejeu quand l'essai est conclu dès le premier écart.
+    public const double ConfirmSeconds = 20;
     static readonly string[] Known = ["seconds", "mode", "inject", "standalone", "seed", "cores"], ReplayOnly = ["group", "logical", "kernel", "path", "block", "partner"];
 
     public static CpuSummary Run(WorkerContext ctx)
@@ -144,7 +146,8 @@ public sealed class CpuEngine
     }
 
     public IReadOnlyList<CpuFault> Faults => _faults;
-    bool Halt => _ctx.Stop || _abort;
+    /// Rejeu demandé avant la fin : les phases s'arrêtent, le rejeu non.
+    bool Halt => _ctx.Stop || _abort || _ctx.Conclude && !_quiet;
 
     // ---- Déroulement.
 
@@ -169,7 +172,9 @@ public sealed class CpuEngine
                 RunWindow(w);
                 _phases.Add((w.Phase, w.End - w.Start, _env.Now - from, _cover.Where(x => x.Key.Item1 == w.Phase).Sum(x => x.Value.Blocks) - done, _ctx.Errors - faults));
             }
-            if (!Halt && _faults.Count > 0 && !_plan.Sustained) Confirm(_plan.Seconds);
+            bool early = _ctx.Conclude;
+            if (!_ctx.Stop && !_abort && _faults.Count > 0 && !_plan.Sustained) Confirm(early ? Math.Min(_plan.Seconds, _env.Now + CpuTest.ConfirmSeconds) : _plan.Seconds);
+            if (early) _missing.Add("Test conclu dès le premier écart vérifié, comme demandé : la suite du plan n'a pas été exécutée");
         }
         catch (InconclusiveException e) { _missing.Add(e.Message); }
         catch (OutOfMemoryException) { _missing.Add("Mémoire insuffisante pour les tampons du test"); }

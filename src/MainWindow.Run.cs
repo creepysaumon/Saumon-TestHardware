@@ -74,6 +74,9 @@ public partial class MainWindow
         _guard.Campaign = _testing = true;
         using var place = await TakePlaceAsync();
         if (place == null) { _guard.Campaign = _testing = false; UpdateTotal(); ShowUpdates(); return; }
+        // Même historique, autre programme : jamais deux campagnes à la fois.
+        using var seat = Seat(() => _ = RunTests(tests));
+        if (seat == null) { _guard.Campaign = _testing = false; UpdateTotal(); ShowUpdates(); return; }
         _stop = new CancellationTokenSource();
         _badCores.Clear();
         Log.Items.Clear();
@@ -88,7 +91,13 @@ public partial class MainWindow
         RunScope.Visibility = dropped.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SetRunning(true);
         foreach (var d in dropped) AddLog(d);
-        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host, Machine = _sys };
+        var runner = new TestRunner(_sys!.Disks) { Since = SinceFor, Host = _host, Machine = _sys, PlaceHeld = true };
+        runner.Unsaved += why => Dispatcher.BeginInvoke(() =>
+        {
+            if (why == "") { Hush("trace-test"); AddLog("La trace du test est de nouveau enregistrée"); return; }
+            Say($"Ce test n'est plus enregistré au fur et à mesure ({why.TrimEnd('.')}). S'il était coupé maintenant, ce qu'il a relevé depuis serait perdu. Libérez de l'espace sur le disque ou arrêtez le test. Si un écart ne peut pas être enregistré, le test s'arrêtera de lui-même.", "trace-test", true);
+            AddLog($"La trace du test ne peut plus être enregistrée ({why})");
+        });
         runner.Started += (t, i) => Dispatcher.BeginInvoke(() => Begin(t, i));
         runner.Message += (t, m) => Dispatcher.BeginInvoke(() => OnMessage(t, m));
         runner.Finished += r => Dispatcher.BeginInvoke(() => AddLog($"{r.Name} : {Report.StatusInline(r)}" + (r.Errors.Count > 0 ? $", {Diagnosis.Plural(r.Errors.Count, "erreur")}" : "")));
@@ -98,7 +107,7 @@ public partial class MainWindow
         var results = _results;
         _run = Task.Run(() => runner.RunAsync(plan, results, token));
         try { await _run; }
-        finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; place.Dispose(); }
+        finally { _run = null; _guard.Campaign = false; _stop.Dispose(); _stop = null; place.Dispose(); seat.Dispose(); Hush("trace-test"); }
         if (_closeWhenDone) { Close(); return; }
         RunTime.Text = "Tests finis : lecture de l'état des composants et du journal de Windows, puis affichage du résultat.";
         int done = _results.Skip(before).Count(r => r.Status is TestStatus.Ok or TestStatus.Errors or TestStatus.Inventory), chosen = tests.Count;

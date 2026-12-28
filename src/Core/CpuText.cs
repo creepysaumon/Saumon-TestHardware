@@ -133,7 +133,7 @@ public static class CpuText
         foreach (var f in faults)
         {
             b.Append("<div class=i>").Append(string.Join("<br>", Incident(f).Select(E)));
-            b.Append(f.Command == "" ? "<br>Cible incertaine : pas de commande de rejeu." : $"<br>Pour refaire ce calcul :<pre>{E(f.Command)}</pre>").Append("</div>");
+            b.Append(f.Arguments.Length == 0 ? "<br>Cible incertaine : ce calcul ne peut pas être refait à l'identique." : $"<br>Pour refaire ce calcul : bouton « {E(Proofs.ReplayLabel(new TestError("cpu", "") { Fault = f }))} » dans l'onglet « Historique » de l'application. Données : noyau {E(f.Kernel)}, chemin {E(f.Path)}, graine {f.Seed}, bloc {f.Block}, processeur logique {f.Logical} du groupe {f.Group}.").Append("</div>");
         }
         if (faults.Count > 0) b.Append("<p class=m>Un rejeu refait le même calcul avec les mêmes données sur la même cible. Il ne garantit ni la fréquence, ni la température, ni l'état électrique d'origine.</p>");
         if (r.Cpu is { } s)
