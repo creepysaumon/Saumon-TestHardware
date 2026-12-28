@@ -141,6 +141,23 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
 
     /// Arrêt de sécurité : la campagne s'arrête proprement, sans enchaîner de charge plus lourde. Texte prêt à afficher.
     public event Action<string>? Halted;
+    /// Pourquoi la campagne ne s'est pas déroulée jusqu'au bout ; None : tout ce qui était prévu a été lancé, ou l'arrêt a été demandé.
+    public enum Halt { None, Refused, Recovery, Safety, Persistence, Internal }
+    public Halt Ending { get; private set; }
+    void Stop(Halt why, string text) { Ending = why; Halted?.Invoke(text); }
+    /// La trace de l'essai ne s'écrit plus (raison), ou de nouveau (texte vide) : ce qui arrive entre-temps serait perdu avec l'application.
+    public event Action<string>? Unsaved;
+    /// Trace réellement écrite sur le disque.
+    public event Action<RunningTest>? Traced;
+    /// Un écart vérifié met fin à son essai, après ses relectures. Faux : l'essai va au bout de sa durée, et la suite n'est pas lancée non plus.
+    public bool StopOnVerified { get; init; }
+    /// La place de cette campagne est déjà tenue par l'appelant.
+    public bool PlaceHeld { get; init; }
+    RunTrace? _trace;
+    int _rank;
+    List<PlannedTest> _planned = [];
+    /// Une preuve n'a pas pu atteindre le disque : l'essai s'arrête, et la campagne aussi.
+    volatile string? _exposed;
 
     DateTime? _campaign;
     /// Tests de la campagne pas encore lancés : le test SSD laisse sa part de budget au parcours carte mère qui suit.
@@ -178,17 +195,21 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
     /// Lance une campagne acceptée. Un plan ne sert qu'une fois : le relancer demande une nouvelle décision, donc un nouveau budget.
     public async Task RunAsync(CampaignPlan plan, List<TestResult> results, CancellationToken stop)
     {
-        if (!plan.TryStart()) { Halted?.Invoke("Campagne non lancée : ces autorisations ont déjà servi. Relancez les tests pour en donner de nouvelles."); return; }
+        if (!plan.TryStart()) { Stop(Halt.Refused, "Campagne non lancée : ces autorisations ont déjà servi. Relancez les tests pour en donner de nouvelles."); return; }
+        // Une seule campagne à la fois sur un même historique, toutes sessions de Windows confondues.
+        using var place = PlaceHeld ? null : CampaignPlace.Enter();
+        if (!PlaceHeld && place == null) { Stop(Halt.Refused, $"Campagne non lancée : {CampaignPlace.Taken}. Attendez la fin de ses tests, ou fermez-le, puis relancez les tests."); return; }
+        Store.Join(results);
         // Trace d'un essai précédent encore en attente : rangée d'abord, sinon rien n'est lancé, car le premier essai l'écraserait.
         // Historique que Windows refuse encore de lire : aucun résultat ne pourrait le rejoindre.
         if (Store.SettleResults(results) is { } locked)
         {
-            Halted?.Invoke($"Campagne non lancée : l'historique des tests ne peut pas être lu ({locked}). Fermez le programme qui l'utilise, puis relancez les tests.");
+            Stop(Halt.Recovery, $"Campagne non lancée : l'historique des tests ne peut pas être lu ({locked}). Fermez le programme qui l'utilise, puis relancez les tests.");
             return;
         }
         if (Store.RecoverInterrupted(results).Problem is { } pending)
         {
-            Halted?.Invoke($"Campagne non lancée : la trace d'un essai précédent n'a pas pu être enregistrée dans l'historique ({pending}). Elle est conservée. Libérez de l'espace ou rendez l'accès au dossier {Mask.Paths(Store.Dir)}, puis relancez les tests.");
+            Stop(Halt.Recovery, $"Campagne non lancée : la trace d'un essai précédent n'a pas pu être enregistrée dans l'historique ({pending}). Elle est conservée. Libérez de l'espace ou rendez l'accès au dossier {Mask.Paths(Store.Dir)}, puis relancez les tests.");
             return;
         }
         var tests = plan.Tests;
@@ -196,10 +217,13 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         _campaign = DateTime.Now;
         Budget = new WriteBudget();
         SetCaps(Budget, tests, plan.Consents);
+        _planned = [.. tests.Select(t => new PlannedTest(t.Id, t.Title, t.Profile, t.Seconds))];
         for (int i = 0; i < tests.Count; i++)
         {
             if (stop.IsCancellationRequested) break;
             _next = tests.Skip(i + 1).ToList();
+            _rank = i;
+            (_trace, _exposed) = (null, null);
             _run = Guid.NewGuid().ToString("N")[..12];
             _log = new Chronicle(_run);
             _log.Add("essai commencé", mode: $"{typeof(TestRunner).Assembly.GetName().Version?.ToString(3)}, .NET {Environment.Version}", why: tests[i].Title);
@@ -207,10 +231,12 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             TestResult r;
             var whole = Stopwatch.StartNew();
             string? broken = null;
+            var kind = Halt.Internal;
             _stepLost = null;
             try { r = await RunOne(tests[i], stop, results); }
             catch (TraceException e)
             {
+                kind = Halt.Persistence;
                 broken = $"la trace de l'essai ne peut pas être écrite ({e.Message}), un arrêt brutal ne laisserait donc rien";
                 r = new TestResult { Id = tests[i].Id, Key = tests[i].Key, Title = tests[i].Title, Profile = tests[i].Profile, Planned = tests[i].Seconds, Start = DateTime.Now, Status = TestStatus.Skipped, Credit = 0,
                     Notes = ["Non lancé : la trace de l'essai ne peut pas être écrite. Cela ne dit rien du composant"] };
@@ -221,6 +247,15 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
                 broken = $"erreur interne de l'application pendant « {tests[i].Title} »";
                 r = new TestResult { Id = tests[i].Id, Key = tests[i].Key, Title = tests[i].Title, Profile = tests[i].Profile, Planned = tests[i].Seconds, Start = DateTime.Now, Status = TestStatus.Skipped, Credit = 0,
                     Notes = [$"Erreur interne de l'application ({e.GetType().Name}) : résultat non concluant, cela ne dit rien du composant"] };
+                // Un écart déjà reçu reste un fait mesuré : le défaut de l'application ne l'efface pas.
+                if (_trace?.Errors is { Count: > 0 } found) { r.Errors = found; (r.Start, r.LastStep) = (_trace.Start, _trace.Step); if (found.Any(Proofs.Verified)) r.Status = TestStatus.Errors; }
+            }
+            // Plus aucune mise à jour ne peut partir : le résultat final a la place pour lui seul.
+            _trace?.Close();
+            if (_exposed is { } lost)
+            {
+                (kind, broken) = (Halt.Persistence, $"un écart trouvé pendant « {tests[i].Title} » n'a pas pu être enregistré pendant le test ({lost})");
+                r.Notes.Add("Test arrêté avant la fin par l'application : un écart ne pouvait plus être protégé sur le disque");
             }
             _log.Add("essai fini", why: r.Status.ToString());
             r.Campaign = _campaign;
@@ -234,22 +269,30 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             Finished?.Invoke(r);
             if (unsaved != null)
             {
-                Halted?.Invoke($"Campagne arrêtée : le résultat de « {r.Name} » n'a pas pu être enregistré dans l'historique ({unsaved}). "
+                Stop(Halt.Persistence, $"Campagne arrêtée : le résultat de « {r.Name} » n'a pas pu être enregistré dans l'historique ({unsaved}). "
                     + (traced == null ? "Il est conservé à part et sera repris à la prochaine ouverture ou au prochain test. " : "Il reste affiché ici, mais sera perdu à la fermeture : exportez le rapport. ")
                     + (i + 1 < tests.Count ? "Les tests suivants n'ont pas été lancés." : ""));
                 break;
             }
-            if (broken != null) { Halted?.Invoke($"Campagne arrêtée : {broken}. Les tests suivants n'ont pas été lancés."); break; }
-            if (i + 1 < tests.Count && SafetyStop(r, tests.Skip(i + 1).ToList()) is { } why) { Halted?.Invoke(why); break; }
+            if (broken != null) { Stop(kind, $"Campagne arrêtée : {broken}." + (i + 1 < tests.Count ? " Les tests suivants n'ont pas été lancés." : "") + (_exposed == null ? "" : " Le résultat est affiché ici : exportez le rapport.")); break; }
+            if (i + 1 < tests.Count && SafetyStop(r, tests.Skip(i + 1).ToList()) is { } why) { Stop(Halt.Safety, why); break; }
         }
     }
 
     sealed class TraceException(string why) : Exception(why);
     string? _stepLost;
     /// Avant tout lancement : sans trace durable, un écran bleu ne laisserait rien, ou laisserait la trace d'un autre essai.
-    static void Begin(RunningTest t) { if (Store.SaveRunning(t) is { } why) throw new TraceException(why); }
-    /// Changement d'étape pendant l'essai : un échec n'arrête pas la mesure, il est dit dans le résultat.
-    void Mark(RunningTest t) { if (Store.SaveRunning(t) is { } why) _stepLost = why; }
+    RunTrace Begin(RunningTest t, CancellationTokenSource guard)
+    {
+        (t.Rank, t.Plan) = (_rank, _planned);
+        var trace = new RunTrace(t);
+        if (trace.Refused is { } why) throw new TraceException(why);
+        // Pendant l'essai, un échec n'arrête pas la mesure : il est dit tout de suite, et dans le résultat. Seule une preuve sans protection l'arrête.
+        trace.Degraded += w => { if (w != "") _stepLost = w; _log.Add(w == "" ? "trace de nouveau écrite" : "trace non écrite", why: w); Unsaved?.Invoke(w); };
+        trace.ProofLost += w => { _exposed = w; _log.Add("arrêt : preuve non protégée", why: w); try { guard.Cancel(); } catch (ObjectDisposedException) { } };
+        trace.Saved += t => Traced?.Invoke(t);
+        return _trace = trace;
+    }
 
     /// Après un incident grave, la suite n'est pas lancée : un arrêt de sécurité n'est pas une erreur de calcul. Aucun seuil de température arbitraire.
     /// Une dépendance cassée (référence du processeur inutilisable) ne rend que son étape non concluante : la campagne continue.
@@ -290,7 +333,8 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             test = test with { Workers = [("disk", DiskProfile.For(test.Seconds).Args(disk.TestPath, granted, test.Folder, ok!.Support, ok.Volume) + DiskProfile.Spin(disk))] };
         }
         var running = new RunningTest { Id = test.Id, Key = test.Key, Title = test.Title, Run = _run, Start = res.Start, Step = "Démarrage", Campaign = _campaign, Profile = test.Profile, Planned = test.Seconds, Machine = Context };
-        Begin(running);
+        using var guard = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var trace = Begin(running, guard);
         var sw = Stopwatch.StartNew();
         using var sampling = new CancellationTokenSource();
         var sensors = Target(test) is { } target ? Task.Run(() => Sample(target, sampling.Token)) : Task.FromResult<GpuSensors?>(null);
@@ -298,14 +342,14 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         // Charge combinée : le travail simultané est mesuré ici, et un incident grave arrête aussi les autres processus, chacun avec le temps de rendre la main.
         bool combined = test.Key == "power";
         var meter = combined ? new LoadMeter() : null;
-        using var halt = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        using var halt = CancellationTokenSource.CreateLinkedTokenSource(guard.Token);
         string halted = "";
         void Grave(string why) { lock (halt) { if (!combined || halted != "" || stop.IsCancellationRequested || sw.Elapsed.TotalSeconds >= test.Seconds - 2) return; halted = why; } _log.Add("arrêt coordonné", why: why); halt.Cancel(); }
-        var codes = await Task.WhenAll(test.Workers.Select(w => RunWorker(test, w.Kind, w.Args, res, running, combined ? halt.Token : stop, meter, sw, Grave, () => halted)));
+        var codes = await Task.WhenAll(test.Workers.Select(w => RunWorker(test, w.Kind, w.Args, res, trace, combined ? halt.Token : guard.Token, meter, sw, Grave, () => halted != "" ? halted : _exposed != null ? "preuve non protégée" : "")));
         sampling.Cancel();
         res.Sensors = await sensors;
         res.Seconds = sw.Elapsed.TotalSeconds;
-        res.LastStep = running.Step;
+        res.LastStep = trace.Step;
         if (meter != null) res.Load = Combined(test, res, codes, meter, halted);
         if (disk != null)
         {
@@ -323,7 +367,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         // Windows a-t-il relevé des erreurs matérielles pendant ce test ?
         await Task.Delay(Host.JournalDelayMs, CancellationToken.None);
         var seen = await Task.Run(() => Host.Events(res.Start, disks));
-        Conclude(test, res, codes, stop.IsCancellationRequested, seen, DateTime.Now);
+        Conclude(test, res, codes, guard.IsCancellationRequested, seen, DateTime.Now);
         return res;
     }
 
@@ -584,7 +628,7 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
             : (TooLong, $"Le test a largement dépassé sa durée{at} : il a été arrêté");
     }
 
-    async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunningTest running, CancellationToken stop, LoadMeter? meter = null, Stopwatch? clock = null, Action<string>? grave = null, Func<string>? cause = null)
+    async Task<Outcome> RunWorker(TestDef test, string kind, string args, TestResult res, RunTrace trace, CancellationToken stop, LoadMeter? meter = null, Stopwatch? clock = null, Action<string>? grave = null, Func<string>? cause = null)
     {
         Process p;
         try { p = Launch(Host, Arguments(test, kind, args), keepErrors: true); }
@@ -620,6 +664,24 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         // Processeur et mémoire ont leurs propres échéances et des repos voulus : ce garde-fou ne les concerne pas.
         using var stallDog = new Timer(_ => { if (kind is "gpu" or "disk" && (lastBeat > 0 || beatSeen.Elapsed.TotalSeconds > StartSeconds) && beatSeen.Elapsed.TotalSeconds > StallSeconds && Alive()) { stalled = true; Kill("aucun travail terminé"); } }, null, 5000, 5000);
 
+        // Écart vérifié, si la campagne doit s'y arrêter : le processeur passe à son rejeu puis conclut ; les autres ont le temps de finir la relecture en cours.
+        bool concluding = false;
+        void Finish() { if (!Alive()) return; _log.Add("arrêt demandé", kind, pid, why: "écart vérifié, relectures faites"); late.Change(TimeSpan.FromSeconds(StopSeconds), Timeout.InfiniteTimeSpan); Tell("stop"); }
+        void Tell(string what) { try { p.StandardInput.WriteLine(what); p.StandardInput.Flush(); } catch (Exception e) when (e is IOException or InvalidOperationException) { } }
+        using var conclude = new Timer(_ =>
+        {
+            // Une relecture a pu montrer que la référence était douteuse : l'essai continue alors normalement.
+            lock (res) if (!res.Errors.Any(Proofs.Verified)) { concluding = false; return; }
+            Finish();
+        });
+        void Conclusion()
+        {
+            if (!StopOnVerified || concluding || meter != null) return; // une charge combinée a déjà son arrêt coordonné
+            concluding = true;
+            if (kind == "cpu") Tell("confirm");
+            conclude.Change(TimeSpan.FromSeconds(kind == "cpu" ? CpuTest.ConfirmSeconds + 15 : 5), Timeout.InfiniteTimeSpan);
+        }
+
         string key = kind == "disk" ? test.Key : kind;
         string step = "";
         bool ended = false;
@@ -627,29 +689,20 @@ public sealed partial class TestRunner(List<DiskInfo> disks)
         while (await p.StandardOutput.ReadLineAsync(CancellationToken.None) is { } line)
         {
             if (Msg.Parse(line) is not { } m) continue;
+            // Protégé d'abord : l'écriture se fait à part, cette lecture n'attend jamais le disque.
+            if (m.T == "step") trace.Enter(m.Text, kind == "disk" && step != "" && step != m.Text ? step : null);
+            trace.See(kind, Proofs.Where(kind, m, test.Key), m);
             lock (res)
                 switch (m.T)
                 {
                     case "progress" when m.Beat != lastBeat: lastBeat = m.Beat; beatSeen.Restart(); if (meter != null) lock (meter) meter.See(kind, m.Beat, clock!.Elapsed.TotalSeconds); break;
-                    case "step":
-                        if (kind == "disk" && step != "" && step != m.Text) running.Done = [.. running.Done.TakeLast(19), step];
-                        step = m.Text; running.Step = m.Text; Mark(running); break;
+                    case "step": step = m.Text; break;
                     case "error":
                         errors++;
-                        // Une preuve de carte graphique est rangée sous la carte qu'elle désigne, pas sous toutes.
-                        string where = kind == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : key;
-                        res.Errors.Add(new TestError(where, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault, Ram = m.RamFault });
-                        if (Proofs.Verified(res.Errors[^1])) grave?.Invoke($"écart vérifié pendant le travail de {LoadSummary.NameOf(kind)}");
+                        res.Errors.Add(Proofs.Read(Proofs.Where(kind, m, test.Key), m));
+                        if (Proofs.Verified(res.Errors[^1])) { grave?.Invoke($"écart vérifié pendant le travail de {LoadSummary.NameOf(kind)}"); Conclusion(); }
                         break;
-                    case "replay" when m.DiskFault is { } df:
-                        foreach (var e in res.Errors) if (e.Disk?.Id == df.Id && e.Key == key) e.Disk = df; // relecture indépendante : complète la première observation sans la remplacer
-                        break;
-                    case "replay" when m.RamFault is { } rf:
-                        for (int i = 0; i < res.Errors.Count; i++) if (res.Errors[i].Ram is { } old && old.Id == rf.Id && old.Session == rf.Session) res.Errors[i] = res.Errors[i] with { Text = m.Text, Core = rf.Core, Ram = rf };
-                        break;
-                    case "replay" when m.Fault is { } f:
-                        foreach (var e in res.Errors) if (e.Fault?.Id == f.Id && e.Fault.Session == f.Session) e.Fault = f;
-                        break;
+                    case "replay": Proofs.Complete(res.Errors, key, m); break;
                     case "note": res.Notes.Add(m.Text); break;
                     case "skip": res.Notes.Add(m.Text); ended = true; break;
                     case "done":

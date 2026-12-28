@@ -57,6 +57,41 @@ static class Saved
         catch (Exception x) when (x is JsonException or FormatException or InvalidOperationException or NotSupportedException or ArgumentException) { return (null, true); }
     }
 
+    /// Trace coupée ou abîmée : les propriétés entières qui précèdent la coupure, et les preuves entières. Null : rien d'utilisable.
+    public static System.Text.Json.Nodes.JsonObject? Salvage(string text)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        var kept = new System.Text.Json.Nodes.JsonObject();
+        var r = new Utf8JsonReader(bytes, isFinalBlock: false, default);
+        try
+        {
+            if (!r.Read() || r.TokenType != JsonTokenType.StartObject) return null;
+            while (r.Read() && r.TokenType == JsonTokenType.PropertyName)
+            {
+                string name = r.GetString()!;
+                if (!r.Read()) break;
+                if (name == nameof(RunningTest.Errors) && r.TokenType == JsonTokenType.StartArray)
+                {
+                    var list = new System.Text.Json.Nodes.JsonArray();
+                    kept[name] = list;
+                    while (r.Read() && r.TokenType != JsonTokenType.EndArray)
+                    {
+                        int from = (int)r.TokenStartIndex;
+                        if (!r.TrySkip()) return kept;
+                        list.Add(System.Text.Json.Nodes.JsonNode.Parse(bytes.AsSpan(from, (int)r.BytesConsumed - from)));
+                    }
+                    if (r.TokenType != JsonTokenType.EndArray) break;
+                    continue;
+                }
+                int start = (int)r.TokenStartIndex;
+                if (!r.TrySkip()) break;
+                kept[name] = System.Text.Json.Nodes.JsonNode.Parse(bytes.AsSpan(start, (int)r.BytesConsumed - start));
+            }
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
+        return kept.Count > 0 ? kept : null;
+    }
+
     /// Un résultat de l'historique. Sans nature ou sans pièce, il ne peut être rattaché à rien.
     public static (TestResult? Item, bool Lossy) Result(JsonElement e, JsonSerializerOptions opt)
     {

@@ -33,6 +33,10 @@
     <None Include="../LICENSE" Link="LICENSE" CopyToPublishDirectory="Always" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
     <Resource Include="saumon.ico" />
     <EmbeddedResource Include="../LICENSE" LogicalName="LICENSE" />
+    <EmbeddedResource Include="../schemas/report.schema.json" LogicalName="report.schema.json" />
+    <EmbeddedResource Include="../schemas/config.schema.json" LogicalName="config.schema.json" />
+    <EmbeddedResource Include="../exemples/cpu-30min.json" LogicalName="cpu-30min.json" />
+    <EmbeddedResource Include="../exemples/multi-tests.json" LogicalName="multi-tests.json" />
     <PackageReference Include="System.Management" Version="9.0.0" />
   </ItemGroup>
 </Project>

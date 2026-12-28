@@ -82,7 +82,7 @@ C'est aussi la solution quand l'installation intégrée n'est pas possible : dos
 | « Télécharger » | La même chose, plus le téléchargement du `.zip` depuis le stockage de GitHub |
 | « Ouvrir la page de téléchargement » | Votre navigateur ouvre la page GitHub |
 
-Ni compte, ni identifiant du PC, ni résultat, rapport, numéro de série, chemin ou événement Windows. Aucun contact pendant un test, avec `--worker`, `--selftest`, `--report`, `--demo`, `--captures`, ni pendant une restauration.
+Ni compte, ni identifiant du PC, ni résultat, rapport, numéro de série, chemin ou événement Windows. Aucun contact pendant un test, avec `--worker`, `--selftest`, `--report`, `--no-gui`, `--demo`, `--captures`, ni pendant une restauration.
 
 | Où | Quoi |
 |---|---|
@@ -348,8 +348,33 @@ Ce qui reste à construire (rendu 3D, prises, écran, son, batterie…) est déc
   Application laissée ouverte : une campagne lancée plus de 12 heures après le dernier test repart d'un écran vierge.
 - **Historique** garde tout le reste : anciens tests, incidents de Windows sur 60 jours, réparations, réinitialisations, et le bilan par composant qui en découle.
   Les règles ci-dessus (minutes cumulées, soupçons atténués) et ci-dessous ne concernent que cet onglet et le rapport complet.
-- Chaque onglet a son rapport : « Exporter la session » pour les tests en cours, « Exporter le rapport complet » pour l'historique. Même fait, même priorité et mêmes réserves que l'écran, avec leurs dates. `--report` écrit le rapport complet. Un rapport reste sur ce PC tant que vous ne le partagez pas.
+- Chaque onglet a son rapport : « Exporter la session » pour les tests en cours, « Exporter le rapport complet » pour l'historique. Même fait, même priorité et mêmes réserves que l'écran, avec leurs dates. Un rapport reste sur ce PC tant que vous ne le partagez pas.
 - L'historique montre les 30 éléments les plus récents ; les plus anciens s'affichent à la demande.
+
+### Rapports : une page web, un fichier JSON, ou les deux
+
+- La **page web** se lit dans un navigateur, sans Internet. Le **JSON** contient les mêmes faits pour un outil ou une IA. Exportés ensemble, ils portent le même identifiant.
+- Ni numéro de série, ni nom de compte ou de PC, ni chemin personnel, ni contenu de mémoire.
+- Un ancien rapport n'est jamais remplacé quand les deux formats sont enregistrés ensemble : chaque export a son dossier.
+- Le format du JSON est décrit dans [`schemas/report.schema.json`](schemas/report.schema.json). Exemples fictifs, chacun dans les deux formats, dans [`exemples`](exemples).
+
+### Si le PC ou l'application s'arrête pendant un test
+
+À la réouverture, l'application retrouve le test, la dernière étape enregistrée et les écarts déjà écrits sur le disque, puis dit ce qui manque. Un bouton enregistre le rapport.
+
+- Un écart est écrit dès sa réception. Ce qui arrive juste avant l'arrêt peut manquer.
+- Le test reste incomplet : ni durée acquise, ni réussite. Aucun test ne repart tout seul.
+- L'arrêt seul ne prouve pas une panne. Un écart gardé ne désigne pas à lui seul la pièce en cause.
+
+### Sans interface : un fichier décrit les tests
+
+```text
+Saumon-TestHardware.exe --no-gui --config "exemples\cpu-30min.json" --dry-run
+```
+
+`--validate` contrôle le fichier, `--dry-run` montre ce qui serait lancé, `--run` lance les tests et écrit les rapports, `--recover-only` récupère un test interrompu. Écritures sur disque et charge combinée sont interdites tant que le fichier ne les autorise pas précisément.
+
+Champs, codes de sortie, exemples pour PowerShell et le Planificateur de tâches : [docs/sans-interface.md](docs/sans-interface.md).
 
 ### Réinitialiser, « J'ai réparé », « Supprimer les tests et réparations »
 
@@ -441,7 +466,7 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer
 - `--selftest` contrôle le diagnostic, le test du processeur et le test graphique, avec des processeurs, des cartes graphiques et une horloge simulés. Aucune carte réelle n'est sollicitée, aucune charge longue.
   Chaque partie peut être lancée seule : `--selftest regles` pour les règles de diagnostic, `--selftest cpu` pour le processeur ;
   `--selftest programmes` ne vérifie que la lecture des plantages d'autres programmes ; `--selftest maintenant` ne vérifie que l'onglet « Maintenant » ; `--selftest periode` que la réinitialisation, dans un dossier temporaire ; `--selftest incidents` que le regroupement des incidents et les règles de lecture ; `--selftest gpu` que le test graphique ;
-  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest demos` la cohérence des machines et des essais fictifs montrés par `--demo` et `--captures` ; `--selftest ram` les étapes de la mémoire sur de petits tampons, erreurs volontaires comprises ; `--selftest charge` le temps commun de la charge combinée ; `--selftest preuves` ce que chaque erreur prouve et ne prouve pas ; `--selftest identite` les pièces remplacées et le journal de Windows ; `--selftest durees` les durées annoncées, comparées à des parcours réels ; `--selftest guides` l'isolement, la comparaison, les barrettes et la fiche de réception ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
+  `--selftest disque` les disques (moteur simulé, nettoyage sur des fichiers d'un dossier temporaire privé) ; `--selftest campagnes` les campagnes entières, de votre accord aux octets soumis, avec des processus factices et des disques simulés ; `--selftest carte-mere` le parcours carte mère, avec des processus et une horloge simulés ; `--selftest processus` les plantages, blocages et arrêts, avec de vrais processus factices qui ne calculent rien ; `--selftest reprise` ce qui est retrouvé après un arrêt brutal, dans un dossier temporaire privé ; `--selftest trace` ce qui est écrit pendant un test et survit à la disparition de l'application ; `--selftest rapports` la page web et le JSON, leur accord, leur schéma et les exports ratés ; `--selftest cli` le mode sans interface, avec le vrai programme et des processus factices ; `--selftest fenetre` la vraie fenêtre, hors de l'écran, avec des supports et des processus factices ; `--selftest demos` la cohérence des machines et des essais fictifs montrés par `--demo` et `--captures` ; `--selftest ram` les étapes de la mémoire sur de petits tampons, erreurs volontaires comprises ; `--selftest charge` le temps commun de la charge combinée ; `--selftest preuves` ce que chaque erreur prouve et ne prouve pas ; `--selftest identite` les pièces remplacées et le journal de Windows ; `--selftest durees` les durées annoncées, comparées à des parcours réels ; `--selftest guides` l'isolement, la comparaison, les barrettes et la fiche de réception ; `--selftest parcours` les parcours de l'utilisateur dans cette fenêtre : préparation, refus, tailles d'écran, focus, contraste calculé, historique de 200 tests ; `--selftest maj` les mises à jour, sans Internet : GitHub, horloge et paquets simulés, coupure après chaque étape du remplacement et de la restauration ; `--selftest fenetre-maj` les mêmes choix dans la vraie fenêtre.
 - `tools\recette-maj.ps1` compile deux versions d'essai (0.2.1 et 0.2.2) et joue de vraies mises à jour, pannes et restaurations dans `dist\recette-maj`. Ni Internet, ni test matériel, ni contact avec votre installation. Fermez l'application avant.
 - `--demo dossier` écrit des rapports de démonstration sur données fictives, un par parcours (voir `docs/demo`).
 - `--selftest sauvegardes` joue, dans la vraie fenêtre hors de l'écran, les enregistrements refusés et les fichiers abîmés ou inaccessibles.
@@ -449,7 +474,9 @@ Il faut le SDK .NET 9. Le script `tools/icone.ps1` redessine l'icône. Préparer
 - Avec la variable d'environnement `SAUMON_GPU_EXAMPLE=exemple.html`, `--selftest gpu` écrit aussi un rapport d'exemple toujours identique : un écart de carte, puis une référence du processeur sans majorité.
 - `--worker cpu|ram|gpu|disk seconds=12 inject standalone` lance un test avec une erreur volontaire, qui doit être trouvée.
   Pour `disk`, ajouter `path=F:\`.
-- `--report fichier.html` écrit le rapport sans ouvrir l'interface ; `--help` rappelle les commandes et leurs limites.
+- `--report fichier.html` ou `--report fichier.json` écrit le rapport complet sans ouvrir l'interface ; `--report-both dossier` écrit les deux dans un nouveau sous-dossier. Codes : `0` écrit, `2` demande refusée, `5` rapport non écrit.
+- `--exemples dossier` écrit deux rapports fictifs, chacun en page web et en JSON (voir `exemples`) : un test terminé, un test coupé avec un écart.
+- `--no-gui` lance une campagne décrite dans un fichier (voir [docs/sans-interface.md](docs/sans-interface.md)). `--help` rappelle les commandes et leurs limites.
 
 Codes de sortie d'un test : `0` complet et sans erreur, `2` erreurs trouvées, `3` non concluant ou arguments refusés.
 
@@ -526,6 +553,7 @@ Exemple : essai court sur F:, avec erreur volontaire (exemple de recette : posit
 - Disques : le cache interne du SSD n'est pas contourné ; les compteurs SMART des disques SATA ne sont lus que par Windows, sans interprétation propre à un fabricant ; derrière un pont USB, un RAID ou un espace de stockage, le support physique peut rester inconnu et le test ciblé est alors refusé.
 - Les compteurs de fiabilité de Windows et le journal NVMe sont souvent réservés à l'administrateur : sans eux, la santé est « inconnue ».
 - Carte mère : aucune mesure de tension, d'étage d'alimentation ou de piste ; les contrôleurs USB, réseau et audio sont seulement observés. Une contention est une hypothèse à vérifier, pas une panne. Windows ne donne pas toujours la capacité du port de la carte mère : elle est alors dite « non fournie » et aucune liaison n'est jugée réduite.
+- Ce qui se passe entre la dernière écriture sur le disque et un arrêt brutal est perdu. Le rapport le dit.
 - Un incident noté par Windows arrête le parcours dans les 10 s environ, pas à l'instant même.
 
 ## Licence

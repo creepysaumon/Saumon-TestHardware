@@ -79,11 +79,14 @@ public sealed class TestResult
     public MachineContext? Machine { get; set; }
     /// Lancement de la campagne dont ce test fait partie.
     public DateTime? Campaign { get; set; }
+    /// Essai retrouvé après une coupure : ce que sa trace dit, et ce qu'elle ne dit pas. Null : essai allé à son terme, ou trace d'une version précédente.
+    public Interruption? Cut { get; set; }
 
     [JsonIgnore] public string Name => string.IsNullOrEmpty(Profile) ? Title : $"{Title} ({Profile})";
 }
 
-/// Ce qui tourne en ce moment. Écrit sur le disque avant chaque étape, pour être retrouvé après un écran bleu.
+/// Ce qui tourne en ce moment, et ce qu'on en sait déjà. Écrit sur le disque pendant l'essai, pour être retrouvé après un écran bleu.
+/// L'identité vient en premier : une fin de fichier abîmée laisse alors savoir de quel essai il s'agissait.
 public sealed class RunningTest
 {
     /// Repère unique de cet essai, repris par le résultat et par la chronologie ; vide dans les fichiers d'une version précédente.
@@ -99,15 +102,52 @@ public sealed class RunningTest
     public DateTime? Campaign { get; set; }
     /// Étapes réellement finies avant celle en cours ; vide dans les fichiers d'une version précédente.
     public List<string> Done { get; set; } = [];
+
+    // Trace vivante. Absents ou à zéro : fichier d'une version précédente, qui ne notait que les changements d'étape.
+    /// Rang de cette écriture dans l'essai : il ne fait que croître.
+    public long Seq { get; set; }
+    public DateTime? StartUtc { get; set; }
+    public DateTime? StepUtc { get; set; }
+    /// Secondes depuis le début au moment de l'écriture, d'après un chronomètre qui ne recule jamais.
+    public double Elapsed { get; set; }
+    /// Dernière activité réelle d'un processus de test, jamais celle de la fenêtre ni d'un minuteur.
+    public DateTime? ActiveUtc { get; set; }
+    public double? ActiveAt { get; set; }
+    public string ActiveRole { get; set; } = "";
+    /// Millisecondes depuis le démarrage de Windows : plus petites à la réouverture, Windows a redémarré, même si l'heure a changé.
+    public long? Uptime { get; set; }
+    /// Rang dans la campagne, et tout ce qu'elle prévoyait. Null : plan inconnu.
+    public int Rank { get; set; }
+    public List<PlannedTest>? Plan { get; set; }
+    /// Écarts annoncés, et ceux qui n'ont pas été gardés en détail.
+    public int Reported { get; set; }
+    public int Omitted { get; set; }
+    public List<string> Notes { get; set; } = [];
+    /// Preuves partielles, connues avant la fin. Elles ne sont pas un résultat : seul Result en est un.
+    public List<TestError> Errors { get; set; } = [];
     public MachineContext? Machine { get; set; }
     /// Essai terminé, résultat pas encore rangé dans l'historique : à la réouverture, c'est lui qui est repris, pas un arrêt brutal.
     public TestResult? Result { get; set; }
     /// Un résultat était posé dans la trace, mais il est inutilisable.
     [JsonIgnore] public bool Ended { get; set; }
+    /// Fichier abîmé, relu en partie.
+    [JsonIgnore] public bool Damaged { get; set; }
+
+    /// Copie dont les listes ne bougent plus. Les preuves sont remplacées, jamais modifiées sur place : elles se partagent.
+    public RunningTest Copy()
+    {
+        var c = (RunningTest)MemberwiseClone();
+        (c.Done, c.Notes, c.Errors) = ([.. Done], [.. Notes], [.. Errors]);
+        return c;
+    }
 }
 
 /// Ce que la réouverture a retrouvé. Problem : la trace n'a pas pu être rangée dans l'historique ; elle est alors toujours à sa place, et rien ne doit l'écraser.
-public sealed record Recovery(TestResult? Added, string? Problem);
+/// Warning : une partie est perdue, même si tout s'est bien passé ensuite.
+public sealed record Recovery(TestResult? Added, string? Problem, string Warning = "");
+
+/// Trace regardée sans rien changer. Active : un essai tourne en ce moment. Doubtful : impossible de savoir.
+public enum TraceState { None, Active, Interrupted, Doubtful }
 
 public static class Store
 {
@@ -137,7 +177,11 @@ public static class Store
         return empty;
     }
     static List<TestResult> ReadResults(string file) => Read(file, new List<TestResult>(), t => Saved.Array(t, Opt, e => Saved.Result(e, Opt)));
-    public static List<TestResult> LoadResults() => ReadResults(ResultsFile);
+    public static List<TestResult> LoadResults() { var stamp = Stamp(ResultsFile); var r = ReadResults(ResultsFile); Known[ResultsFile] = stamp; return r; }
+
+    /// Date et taille de l'historique à sa dernière lecture ou écriture par ce programme : différentes, un autre programme y a écrit.
+    static readonly ConcurrentDictionary<string, (DateTime, long)> Known = new();
+    static (DateTime, long) Stamp(string file) { try { var f = new FileInfo(file); return f.Exists ? (f.LastWriteTimeUtc, f.Length) : default; } catch (Exception e) when (Expected(e)) { return default; } }
 
     /// Éléments de l'historique sur le disque, utilisables ou non ; -1 : historique illisible. Sert à vérifier qu'une mise à jour retrouve les mêmes données.
     public static int CountResults()
@@ -150,7 +194,8 @@ public static class Store
 
     /// Renvoie null si l'historique est durablement écrit, sinon la raison ; l'ancien fichier reste alors intact.
     /// Accès refusé à la dernière lecture : le fichier est relu d'abord, et ses essais rejoignent r. Toujours refusé : rien n'est remplacé.
-    public static string? SaveResults(List<TestResult> r) => SettleResults(r) ?? Aside(ResultsFile) ?? WriteThrough(ResultsFile, Rotate(r));
+    public static string? SaveResults(List<TestResult> r) => SettleResults(r) ?? Aside(ResultsFile) ?? Written(WriteThrough(ResultsFile, Rotate(r)));
+    static string? Written(string? why) { if (why == null) Known[ResultsFile] = Stamp(ResultsFile); return why; }
 
     /// Historique resté inaccessible : relu, et ajouté devant r sans doubler un essai. Null : rien n'attend plus.
     public static string? SettleResults(List<TestResult> r)
@@ -262,7 +307,22 @@ public static class Store
         };
     }
     /// Pour un rapport ou une fiche ; vide : rien ne manque.
-    public static string ResultsNote => ResultsUnread ? "Une partie de l'historique des tests n'a pas pu être lue : des essais et des écarts plus anciens peuvent manquer ici." : "";
+    public static string ResultsNote => string.Join(" ", new[] { ResultsUnread ? "Une partie de l'historique des tests n'a pas pu être lue : des essais et des écarts plus anciens peuvent manquer ici." : "", GapNote(null) }.Where(t => t != ""));
+
+    const string TraceAside = "en-cours.illisible-";
+    /// Essais dont la trace était entièrement illisible : ils manquent à l'historique, et cela doit rester visible.
+    public static List<DateTime> TraceGaps
+    {
+        get
+        {
+            try { return !Directory.Exists(Dir) ? [] : [.. Directory.GetFiles(Dir, TraceAside + "*.json").Select(f => Path.GetFileNameWithoutExtension(f)[TraceAside.Length..]).Where(s => !s.EndsWith("-relu", StringComparison.Ordinal))
+                .Select(s => DateTime.TryParseExact(s, "yyyyMMdd-HHmmss-fff", null, System.Globalization.DateTimeStyles.None, out var t) ? t : (DateTime?)null).OfType<DateTime>().Order()]; }
+            catch (Exception e) when (Expected(e)) { return []; }
+        }
+    }
+    /// since : seulement les trous constatés depuis (heure locale) ; null : tous.
+    public static string GapNote(DateTime? since) => TraceGaps.Where(t => since == null || t >= since).ToList() is { Count: > 0 } g
+        ? $"{(g.Count > 1 ? $"{g.Count} essais interrompus manquent : leurs traces étaient illisibles" : "Un essai interrompu manque : sa trace était illisible")} à l'ouverture du {string.Join(", ", g.TakeLast(3).Select(t => $"{t:dd/MM/yyyy à HH:mm}"))}. L'original est gardé à part." : "";
     public static string ResultsWarning => Unread(ResultsFile, "L'historique des tests", $"{(ResultsState == FileState.Partial ? "Le reste est affiché, sans rien déduire de ce qui manque" : "Les anciens tests ne sont pas affichés")}, et vos sauvegardes vous seront demandées avant tout essai qui écrit sur un disque.");
     public static string RepairsWarning => Unread(RepairsFile, "Le fichier des réparations déclarées", "Les réparations qu'il contenait ne sont plus prises en compte : d'anciens problèmes peuvent réapparaître.");
     public static string NotesWarning => Unread(NotesFile, "Le carnet de vos notes", "Les notes qui manquent ne sont pas comptées comme des vérifications faites.");
@@ -328,16 +388,21 @@ public static class Store
         }
     }
 
+    /// La trace n'a qu'un écrivain à la fois : une mise à jour en retard, un résultat final et un retrait ne se croisent jamais.
+    static readonly object TraceGate = new();
     /// Ces écritures renvoient null si elles sont durables, sinon la raison.
-    public static string? SaveRunning(RunningTest t) { t.Updated = DateTime.Now; return WriteThrough(RunningFile, t); }
+    public static string? SaveRunning(RunningTest t) { lock (TraceGate) { t.Updated = DateTime.Now; return WriteThrough(RunningFile, t); } }
+    /// Mise à jour pendant l'essai. still est relu une fois la place prise : si l'essai est fini entre-temps, rien n'est écrit.
+    public static string? SaveTrace(RunningTest shot, Func<bool> still) { lock (TraceGate) return still() ? WriteThrough(RunningFile, shot) : null; }
     /// Trace d'un essai en cours, ou pas encore rangée dans l'historique.
     public static bool TracePending => File.Exists(RunningFile);
     /// Essai terminé : son résultat est d'abord posé dans la trace, puis dans l'historique, puis la trace est retirée. À tout instant, un des deux le contient.
     public static string? SaveEnded(TestResult r) => SaveRunning(new RunningTest { Run = r.Run ?? "", Id = r.Id, Key = r.Key, Title = r.Title, Profile = r.Profile, Planned = r.Planned, Start = r.Start, Campaign = r.Campaign, Step = r.LastStep, Result = r });
     public static string? ClearRunning()
     {
-        try { Fault?.Invoke("supprimer", RunningFile); File.Delete(RunningFile); return null; }
-        catch (Exception e) when (Expected(e)) { return e.Message; }
+        lock (TraceGate)
+            try { Fault?.Invoke("supprimer", RunningFile); File.Delete(RunningFile); return null; }
+            catch (Exception e) when (Expected(e)) { return e.Message; }
     }
 
     static string ChronicleFile => Path.Combine(Dir, "chronologie.jsonl");
@@ -367,23 +432,66 @@ public static class Store
         if (state == FileState.Missing) return new(null, null);
         if (state == FileState.Denied) return new(null, $"la trace du dernier essai n'a pas pu être lue ({denied})");
         var t = Trace(text);
+        string warning = "";
         if (t == null)
         {
-            try { File.Move(RunningFile, Path.Combine(Dir, $"en-cours.illisible-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json")); return new(null, null); }
+            // Fichier abîmé : ce qui se lit encore est repris, et l'original est toujours gardé.
+            t = Saved.Salvage(text) is { } rest ? Trace(rest.ToJsonString()) : null;
+            string aside = Path.Combine(Dir, $"{TraceAside}{DateTime.Now:yyyyMMdd-HHmmss-fff}{(t == null ? "" : "-relu")}.json");
+            try
+            {
+                Fault?.Invoke("mettre de côté", RunningFile);
+                if (t == null) File.Move(RunningFile, aside); else File.Copy(RunningFile, aside, false);
+            }
             catch (Exception e) when (Expected(e)) { return new(null, $"la trace illisible du dernier essai n'a pas pu être mise de côté ({e.Message})"); }
+            if (t == null) return new(null, null, "Un test a été interrompu, mais sa trace est illisible : on ne sait plus lequel, ni ce qu'il avait relevé. Il manque à l'historique. Le fichier est gardé à part, rien n'est effacé.");
+            t.Damaged = true;
+            warning = "La trace du dernier test était abîmée : seule une partie a pu être relue. Des écarts peuvent manquer. Le fichier d'origine est gardé à part.";
         }
         TestResult? added = null;
         // Historique resté inaccessible : relu d'abord, le résultat y est peut-être déjà.
         SettleResults(results);
         if (!results.Any(r => Same(t, r)))
         {
-            added = t.Result ?? Recover(t, boot ?? DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64))!;
+            added = t.Result ?? Recover(t, boot ?? Booted)!;
             results.Add(added);
         }
         // Relu sur le disque : être dans la liste en mémoire ne prouve pas que l'enregistrement précédent a réussi.
-        if (!OnDisk(t) && SaveResults(results) is { } why) return new(added, why);
+        if (!OnDisk(t) && SaveResults(results) is { } why) return new(added, why, warning);
         ClearRunning(); // refusé : sans gravité, la prochaine ouverture reconnaîtra l'essai et ne l'ajoutera pas deux fois
-        return new(added, null);
+        return new(added, null, warning);
+    }
+
+    /// Regarde la trace sans rien écrire, retirer ni ranger. Un essai en cours n'est jamais pris pour une coupure.
+    /// Found : l'essai coupé tel que la réouverture le rangerait, ou l'essai en cours ; null s'il est illisible ou déjà dans l'historique.
+    /// held : l'appelant tient déjà la place, donc aucun autre essai ne tourne.
+    public static (TraceState State, RunningTest? Trace, TestResult? Found) Peek(IReadOnlyList<TestResult> results, DateTime? boot = null, bool held = false)
+    {
+        // La place est regardée avant et après la lecture : un essai qui commence ou finit pendant ce temps laisse un doute, pas un faux arrêt.
+        bool before = !held && CampaignPlace.Busy;
+        var (text, state, _) = Saved.Text(RunningFile);
+        bool after = !held && CampaignPlace.Busy;
+        if (state == FileState.Missing) return (before && after ? TraceState.Active : TraceState.None, null, null);
+        var t = state == FileState.Ok ? Trace(text) : null;
+        if (before && after) return (TraceState.Active, t, null);
+        if (before != after || t == null) return (TraceState.Doubtful, t, null);
+        if (results.Any(r => Same(t, r))) return (TraceState.None, null, null);
+        // Trace d'une version précédente, qui ne prenait pas la place : sa fenêtre est peut-être encore ouverte.
+        if (t.Seq == 0 && t.Result == null && CampaignPlace.OldWindow) return (TraceState.Doubtful, t, null);
+        return (TraceState.Interrupted, t, t.Result ?? Recover(t, boot ?? Booted));
+    }
+    static DateTime Booted => DateTime.Now - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
+    /// Un autre programme a pu ajouter des essais depuis la dernière lecture : ils rejoignent cette liste, à leur date. À appeler une fois la place prise.
+    public static void Join(List<TestResult> r)
+    {
+        if (ResultsState == FileState.Denied || !Known.TryGetValue(ResultsFile, out var seen) || seen == Stamp(ResultsFile)) return; // refusé : SettleResults s'en charge, et le dit
+        var fresh = LoadResults().Where(o => !r.Any(x => string.IsNullOrEmpty(o.Run) ? x.Id == o.Id && x.Start == o.Start : x.Run == o.Run)).ToList();
+        if (fresh.Count == 0) return;
+        r.AddRange(fresh);
+        var sorted = r.OrderBy(x => x.Start).ToList();
+        r.Clear();
+        r.AddRange(sorted);
     }
 
     /// Trace lue avec la même prudence que l'historique ; null : inutilisable.
@@ -395,8 +503,18 @@ public static class Store
             if (System.Text.Json.Nodes.JsonNode.Parse(text == "" ? "null" : text) is not System.Text.Json.Nodes.JsonObject trace) return null;
             trace.TryGetPropertyValue(nameof(RunningTest.Result), out var kept);
             trace.Remove(nameof(RunningTest.Result));
+            // Les preuves aussi, une par une : une seule abîmée n'emporte pas les autres.
+            trace.TryGetPropertyValue(nameof(RunningTest.Errors), out var proofs);
+            trace.Remove(nameof(RunningTest.Errors));
             if (trace.Deserialize<RunningTest>(Opt) is not { } t) return null;
             Saved.Mend(t);
+            if (proofs is System.Text.Json.Nodes.JsonArray list)
+            {
+                using var doc = JsonDocument.Parse(list.ToJsonString());
+                foreach (var e in doc.RootElement.EnumerateArray())
+                    if (Saved.Try(e, x => (x.Deserialize<TestError>(Opt), false)).Item1 is { Key.Length: > 0 } one) { Saved.Mend(one); t.Errors.Add(one); }
+                    else { t.Damaged = true; t.Omitted++; }
+            }
             if (t.Id == "" || t.Start == default) return null;
             if (t.Key == "") t.Key = t.Id;
             if (t.Updated < t.Start) t.Updated = t.Start;
@@ -418,22 +536,34 @@ public static class Store
         return state == FileState.Ok && Saved.Array(text, Opt, e => Saved.Result(e, Opt)).Items.Any(r => Same(t, r));
     }
 
-    public static TestResult? Recover(RunningTest t, DateTime boot)
+    /// uptime : millisecondes depuis le démarrage de Windows ; null : lues maintenant.
+    public static TestResult? Recover(RunningTest t, DateTime boot, long? uptime = null)
     {
-        bool pc = boot > t.Updated; // sinon Windows n'a pas redémarré : seule l'application s'est arrêtée
+        // Un compteur plus petit que dans la trace prouve un redémarrage, même si l'heure de Windows a changé. Sinon, les heures sont comparées.
+        bool pc = boot > t.Updated || t.Uptime is { } then && (uptime ?? Environment.TickCount64) < then; // sinon Windows n'a pas redémarré : seule l'application s'est arrêtée
+        bool moved = t.Updated > DateTime.Now.AddSeconds(5);
         var lines = Chronicle.Of(t.Run);
         var res = new TestResult
         {
             Run = t.Run == "" ? null : t.Run, Id = t.Id, Title = t.Title, Key = t.Key, Status = pc ? TestStatus.PcCrash : TestStatus.AppCrash, Start = t.Start,
-            Seconds = (t.Updated - t.Start).TotalSeconds, LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign, Machine = t.Machine,
+            Seconds = t.ActiveAt ?? (t.Seq > 0 ? t.Elapsed : (t.Updated - t.Start).TotalSeconds), LastStep = t.Step, Profile = t.Profile, Planned = t.Planned, Credit = 0, Boot = pc ? boot : null, Campaign = t.Campaign, Machine = t.Machine,
             Notes = t.Done is { Count: > 0 } done ? [$"Étapes finies avant l'arrêt : {string.Join(", ", done)}. Rien n'est repris automatiquement, aucune écriture n'est relancée."]
                 : t.Id == "board" || t.Id.StartsWith("disk", StringComparison.Ordinal) ? ["Aucune étape finie avant l'arrêt. Rien n'est repris automatiquement, aucune écriture n'est relancée."] : [],
+            Errors = [.. t.Errors],
         };
+        res.Notes.AddRange(t.Notes);
+        if (t.Seq > 0)
+            res.Cut = new Interruption
+            {
+                Cause = pc ? Interruption.Restart : moved ? Interruption.Unknown : Interruption.Vanished, ActivityUtc = t.ActiveUtc, ActivityAt = t.ActiveAt, Role = t.ActiveRole, WrittenUtc = Period.ToUtc(t.Updated), StepUtc = t.StepUtc,
+                Reported = Math.Max(t.Reported, t.Errors.Count), Omitted = t.Omitted, NotStarted = t.Plan == null ? null : [.. t.Plan.Skip(t.Rank + 1)], Damaged = t.Damaged, ClockMoved = moved,
+            };
         if (t.Ended || lines.Any(l => l.What == "essai fini"))
         {
             // La trace n'avait pas pu être mise à jour : l'essai était fini, seul son résultat a été perdu.
             res.Status = TestStatus.Skipped;
             res.Boot = null;
+            if (res.Cut != null) res.Cut.Cause = Interruption.ResultLost;
             res.Notes.Insert(0, "L'essai était terminé, mais son résultat n'a pas pu être enregistré avant la fermeture de l'application : il n'est pas concluant");
         }
         if (lines.Count > 0) res.Notes.Add($"Dernières transitions notées : {string.Join(" ; ", lines.TakeLast(8).Select(l => l.Text))}. Elles situent l'arrêt dans le temps, elles n'en disent pas la cause.");

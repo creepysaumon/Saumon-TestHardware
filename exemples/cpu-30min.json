@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "kind": "cpu",
+      "profile": "extended"
+    }
+  ],
+  "execution": {
+    "stopOnVerifiedError": true,
+    "timeoutSeconds": 2400
+  },
+  "safety": {
+    "allowDiskTestWrites": false,
+    "allowCombinedLoad": false
+  },
+  "report": {
+    "scope": "session",
+    "formats": [
+      "html",
+      "json"
+    ],
+    "directory": "./rapports"
+  }
+}

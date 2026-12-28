@@ -11,24 +11,17 @@ public static class SelfTest
 {
     static readonly StreamWriter Out = new(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
 
-    public static int WriteReport(string path)
-    {
-        var sys = SystemInfo.Read();
-        (sys.GpuCards, sys.GpuNote) = TestRunner.InventoryAsync().GetAwaiter().GetResult(); // même inventaire que l'application, dans un processus séparé
-        var results = Store.LoadResults();
-        Store.MigrateDiskKeys(results, sys.Disks);
-        Store.MigrateWindowsErrors(results);
-        // Même période et mêmes règles que l'application : rapport, ligne de commande et interface concordent.
-        var (_, html, text) = Compose(sys, EventHistory.Read(DateTime.Now.AddDays(-60), sys.Disks, programs: true), results, Store.LoadRepairs(), Store.LoadPeriod(), missing: Store.ResultsNote);
-        File.WriteAllText(path, html);
-        Out.Write(text);
-        return 0;
-    }
 
     /// Diagnostic, page HTML et résumé texte de « --report », à partir de données fournies : la recette l'appelle avec des données synthétiques.
     public static (Diagnosis D, string Html, string Text) Compose(SystemInfo sys, EventHistory history, List<TestResult> results, Dictionary<string, DateTime> repairs, Period period, DateTime? at = null, string missing = "")
     {
         var d = Diagnosis.Build(sys, history, results, repairs, at, period);
+        return (d, Report.Html(sys, d, results, missing: missing), Words(sys, d, results, missing));
+    }
+
+    /// Résumé de la ligne de commande : mêmes règles que l'application et le rapport.
+    internal static string Words(SystemInfo sys, Diagnosis d, List<TestResult> results, string missing)
+    {
         var t = new StringBuilder();
         if (missing != "") t.AppendLine("Rapport incomplet. " + missing);
         t.AppendLine(d.Headline);
@@ -51,7 +44,7 @@ public static class SelfTest
             if (c.Cpu is { } cover) foreach (var l in cover.Lines().Prepend(cover.Headline)) t.AppendLine("   " + l);
             foreach (var e in c.Evidence) t.AppendLine($"   ({e.Weight}→{e.Effective}) {e.Display} {e.Relief}");
         }
-        return (d, Report.Html(sys, d, results, missing: missing), Mask.Paths(t.ToString()));
+        return Mask.Paths(t.ToString());
     }
 
     public static int Run(string only = "")
@@ -65,7 +58,7 @@ public static class SelfTest
             ("disque", () => DiskSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("campagnes", () => DiskSelfTest.RunCampaigns(Check, t => Out.WriteLine("NOTE  " + t))), ("carte-mere", () => BoardSelfTest.Run(Check)),
             ("processus", () => ProcessSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))),
             ("demos", () => DemoSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("ram", () => RamSelfTest.Run(Check)), ("charge", () => LoadSelfTest.Run(Check)), ("preuves", () => ProofSelfTest.Run(Check)), ("identite", () => IdentitySelfTest.Run(Check)), ("durees", () => TimingSelfTest.Run(Check)), ("guides", () => GuideSelfTest.Run(Check)),
-            ("reprise", () => RecoverySelfTest.Run(Check)), ("fenetre", () => WindowSelfTest.Run(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
+            ("reprise", () => RecoverySelfTest.Run(Check)), ("trace", () => TraceSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("rapports", () => ReportSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("cli", () => CliSelfTest.Run(Check, t => Out.WriteLine("NOTE  " + t))), ("fenetre", () => WindowSelfTest.Run(Check)), ("parcours", () => WindowSelfTest.RunPaths(Check, t => Out.WriteLine("NOTE  " + t))),
             ("sauvegardes", () => WindowSelfTest.RunSaves(Check)), ("maj", () => UpdateSelfTest.Run(Check)), ("fenetre-maj", () => WindowSelfTest.RunUpdates(Check)),
             ("cpu", () => { CpuSelfTest.Run(Check); Out.WriteLine("\nExemple de restitution, sur une erreur simulée :\n" + CpuSelfTest.Example + "\n"); }), ("gpu", () => GpuSelfTest.Run(Check)),
         ];

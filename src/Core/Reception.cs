@@ -108,7 +108,7 @@ public sealed record ReceptionSheet(DateTime At, IReadOnlyList<string> Inventory
 
     static string Ended(TestResult r) => r.Status switch
     {
-        TestStatus.Errors => "Erreurs relevées pendant l'essai", TestStatus.Crashed => "Le test a planté", TestStatus.PcCrash => "Le PC s'est arrêté pendant l'essai", TestStatus.AppCrash => "L'application s'est arrêtée pendant l'essai",
+        TestStatus.Errors => "Erreurs relevées pendant l'essai", TestStatus.Crashed => "Le test a planté", TestStatus.PcCrash => "Essai coupé, puis Windows a redémarré", TestStatus.AppCrash => "L'application s'est arrêtée pendant l'essai",
         TestStatus.Stopped => "Essai interrompu", _ => "Essai non concluant",
     };
 

@@ -26,11 +26,70 @@ public static class DemoReports
             var h = EventHistory.Classify(c.Raw, c.Sys.Disks);
             h.Since = c.At.AddDays(-60);
             var d = Diagnosis.Build(c.Sys, h, c.Results, [], c.At, c.Period);
-            File.WriteAllText(Path.Combine(dir, c.Name), Report.Html(c.Sys, d, c.Results, c.Label));
+            // Date et identifiant fixes, pour la même raison.
+            var shot = Core.Reports.ReportSnapshot.Take(c.Sys, d, c.Results, true, demo: c.Label, at: c.At, id: "demo-" + Path.GetFileNameWithoutExtension(c.Name));
+            File.WriteAllText(Path.Combine(dir, c.Name), Report.Html(shot));
             Out.WriteLine($"{c.Name} : {d.Headline}");
         }
         File.WriteAllText(Path.Combine(dir, "14-fiche-de-reception.html"), Reception(PagesAt).Html("Fiche de réception d'une machine d'occasion."));
         Out.WriteLine($"14-fiche-de-reception.html : {Reception(PagesAt).Headline}");
+        return 0;
+    }
+
+    // ---- Rapports d'exemple : « --exemples dossier »
+
+    static readonly DateTime ExampleUtc = new(2026, 11, 5, 19, 15, 0, DateTimeKind.Utc);
+
+    /// Deux photos fictives, toujours les mêmes : un test du processeur terminé, puis le même coupé à 12 min 08 s avec un écart déjà enregistré.
+    internal static List<(string Name, Core.Reports.ReportSnapshot Shot)> Examples()
+    {
+        var at = ExampleUtc.ToLocalTime();
+        var sys = Healthy();
+        Core.Reports.ReportSnapshot Shot(TestResult r, RawEvent[] raw, string label, string id)
+        {
+            var h = EventHistory.Classify(raw, sys.Disks);
+            h.Since = at.AddDays(-60);
+            var results = new List<TestResult> { r };
+            return Core.Reports.ReportSnapshot.Take(sys, Diagnosis.Build(sys, h, results, [], at, Period.Empty), results, true, demo: label, at: ExampleUtc, id: id);
+        }
+        return [("cpu-termine", Shot(FullCpu(at.AddMinutes(-40)), [], "Exemple : test du processeur terminé, sans écart.", "20261105-191500-e0000001")),
+            ("cpu-interrompu", Shot(CutCpu(at.AddMinutes(-40)), [], "Exemple : test du processeur coupé à 12 min 08 s, avec un écart déjà enregistré.", "20261105-191500-e0000002"))];
+    }
+
+    /// Essai étendu de 30 min allé au bout, sur huit cœurs fictifs.
+    internal static TestResult FullCpu(DateTime start)
+    {
+        var plan = CpuPlan.Build(1800, false, 8, false);
+        plan.Schedule(plan.Preparation);
+        var phases = plan.Windows.GroupBy(w => w.Phase).Select(g => new CpuPhase(CpuPlan.PhaseName(g.Key), Math.Round(g.Sum(w => w.End - w.Start), 1), Math.Round(g.Sum(w => w.End - w.Start), 1), 40_000L * g.Count(), 0, CpuSummary.Clean)).ToList();
+        return new()
+        {
+            Run = "exemple-termine", Id = "cpu", Key = "cpu", Title = "Processeur", Profile = CpuPlan.ProfileName(1800), Status = TestStatus.Ok, Start = start, Campaign = start, Seconds = 1800.4, Planned = 1800, Credit = 1800, WindowsReadable = true, Windows = [], LastStep = CpuPlan.PhaseName(Phase.Return),
+            Cpu = new CpuSummary
+            {
+                Engine = "cpu-2", Profile = CpuPlan.ProfileName(1800), Mode = "full", Session = "exemple", Seed = 0xFEDCBA9876543210, Planned = 1800, Elapsed = 1800.4, Credit = 1800, Complete = true, End = "plan terminé", Blocks = phases.Sum(p => p.Blocks), Cycles = 12, BufferBytes = 256L << 20, PeakBytes = 410L << 20,
+                Phases = phases, Families = [new("Entiers scalaires", 160_000, "scalaire", CpuSummary.Clean), new("Entiers vectoriels", phases.Sum(p => p.Blocks) - 160_000, "avx2", CpuSummary.Clean)], Cores = [.. Enumerable.Range(0, 8).Select(i => new CpuCore(i, $"Cœur {i}", 15_000, 50_000, 5_000, 0, CpuSummary.Clean))],
+                Limits = ["Exemple fictif : aucun processeur n'a été testé."],
+            },
+        };
+    }
+
+    /// Le même, dont la trace a gardé un écart avant la coupure : ni bilan du processus, ni durée acquise.
+    internal static TestResult CutCpu(DateTime start) => new()
+    {
+        Run = "exemple-coupe", Id = "cpu", Key = "cpu", Title = "Processeur", Profile = CpuPlan.ProfileName(1800), Status = TestStatus.PcCrash, Start = start, Campaign = start, Seconds = 728.4, Planned = 1800, Credit = 0, LastStep = CpuPlan.PhaseName(Phase.Logical), Boot = start.AddMinutes(14),
+        Errors = [new("cpu", "Cœur 3 : calcul divergent, entiers scalaires", 3) { Fault = new CpuFault { Id = 1, Engine = "cpu-2", Profile = CpuPlan.ProfileName(1800), Session = "exemple", Seed = 0xFEDCBA9876543210, Phase = CpuPlan.PhaseName(Phase.Logical), At = 728, Located = true, Core = 3, Where = "Cœur 3", Logical = 3, SeenLogical = 3, Rank = 3, Threads = 8,
+            Kernel = "int-v1", Name = "Entiers scalaires", Path = "scalaire", Work = "Tous les cœurs", Block = 42, Kind = "entier", Expected = "0x2CE354E216967B81", Obtained = "0x2CE354E216947B81", Xor = "0x0000000000020000", Place = "mot 7" } }],
+        Cut = new Interruption { Cause = Interruption.Restart, ActivityUtc = Period.ToUtc(start.AddSeconds(728.4)), ActivityAt = 728.4, Role = "cpu", WrittenUtc = Period.ToUtc(start.AddSeconds(728.5)), StepUtc = Period.ToUtc(start.AddSeconds(669)), Reported = 1, NotStarted = [new("ram", "Mémoire vive", "Standard · 12 min", 720)] },
+    };
+
+    /// Écrit les deux exemples, chacun dans ses deux formats. Une génération donne toujours les mêmes octets sur un même fuseau horaire.
+    public static int WriteExamples(string dir)
+    {
+        foreach (var (name, shot) in Examples())
+            foreach (var (ext, format) in new[] { (".html", Core.Reports.ReportFormats.Html), (".json", Core.Reports.ReportFormats.Json) })
+                if (Core.Reports.ReportFiles.SaveOne(shot, Path.Combine(dir, name + ext), format) is { Ok: false } bad) { Out.WriteLine($"{name}{ext} : {bad.Problem}"); return 5; }
+                else Out.WriteLine(name + ext);
         return 0;
     }
 

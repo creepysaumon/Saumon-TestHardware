@@ -602,9 +602,9 @@ static class CpuSelfTest
         var d = Diagnosis.Build(sys, new(), both);
         string raw = Report.Html(sys, d, both), html = System.Net.WebUtility.HtmlDecode(raw); // accents codés dans le fichier
         check("Rapport : profil, durée comptée et couverture", html.Contains("Étendu · 30 min") && html.Contains("comptée 30 min") && html.Contains("24 cœurs sur 24 vérifiés seuls"));
-        check("Rapport : incident, valeurs et commande de rejeu", html.Contains("2CE354E216947B81") && html.Contains("0000000000020000") && html.Contains("--worker cpu mode=replay group=0 logical=6 kernel=int64-v1 path=scalaire seed=42 block="));
+        check("Rapport : incident, valeurs et données pour refaire le calcul, sans ligne de commande", html.Contains("2CE354E216947B81") && html.Contains("0000000000020000") && html.Contains("noyau int64-v1, chemin scalaire, graine 42, bloc ") && html.Contains("processeur logique 6 du groupe 0") && html.Contains("dans l'onglet « Historique »") && !html.Contains("--worker"));
         check("Rapport : conclusion d'abord, détail ensuite", html.IndexOf("a été observée sur le cœur 3 (P)", StringComparison.Ordinal) is > 0 and var i && i < html.LastIndexOf("<details", StringComparison.Ordinal) || html.Contains("erreurs de calcul ont été observées, la première sur le cœur 3 (P)"));
-        check("Rapport : valeurs échappées, aucun lien externe", !raw.Contains("<etat>") && !raw.Contains("Processeur <b>") && raw.Contains("&lt;etat&gt; &amp; fin") && !raw.Contains("http"));
+        check("Rapport : valeurs échappées, aucun lien externe", !raw.Contains("<etat>") && !raw.Contains("Processeur <b>") && raw.Contains("&lt;etat&gt; &amp; fin") && !raw.Contains("http:") && !raw.Contains("https:"));
         check("Rapport : états en toutes lettres", html.Contains(CpuSummary.Wrong) && html.Contains(CpuSummary.Clean));
         check("Diagnostic : l'erreur reste affichée malgré le passage réussi ensuite", d.Components.First(c => c.Key == "cpu") is { Verdict: Verdict.Suspect or Verdict.Faulty or Verdict.Watch });
         Example = string.Join("\n", CpuText.Lines(wrong).Take(3).Concat(CpuText.Incident(errors[0].Fault!)).Append(errors[0].Fault!.Command));

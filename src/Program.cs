@@ -22,12 +22,18 @@ public static class Program
         }
         if (args.Length >= 3 && args[0] == "--faux-worker") return FakeWorker.Run(args[1], args[2], args[3..]); // recette seulement : aucun matériel
         if (args.Length >= 1 && args[0] == "--selftest") return SelfTest.Run(args.Length > 1 ? args[1] : "");
-        if (args.Length >= 2 && args[0] == "--report") return SelfTest.WriteReport(args[1]);
+        if (args.Length >= 1 && args[0] is "--report" or "--report-both") return ReportCommand.Run(args);
+        if (args.Length >= 3 && args[0] == "--faux-campagne") return FakeCampaign.Run(args[1], args[2..]); // recette seulement : machine fictive et processus factices
+        // Avant toute fenêtre : une demande mal écrite donne l'aide et un code, jamais l'interface ni une campagne.
+        if (Headless.Asked(args)) return Headless.Run(args);
         if (args.Length >= 2 && args[0] == "--demo") return DemoReports.Write(args[1]);
+        if (args.Length >= 2 && args[0] == "--exemples") return DemoReports.WriteExamples(args[1]);
         if (args.Length >= 2 && args[0] == "--captures") return WindowShots.Write(args[1]);
         if (args.Length >= 1 && args[0] is "--help" or "-h" or "/?") return Help();
 
         if (args is [UpdateHelper.Apply or UpdateHelper.Restore, _]) return UpdateProgram.Helper(args[0], args[1]);
+        // Option inconnue ou incomplète : aide et code 2, pas de fenêtre. Un script mal écrit ne doit pas rester bloqué sur une interface.
+        if (args.Length > 0 && args[0].StartsWith('-') && args[0] is not ("--restart" or UpdateHelper.After)) { Console.Error.WriteLine($"Option inconnue ou incomplète : {args[0]}"); Help(); return Headless.Invalid; }
         if (UpdateHelper.Home(Installation.Current.Dir) is { } home) return UpdateProgram.Rescue(home);
         // Version que l'auxiliaire vient de lancer : elle seule porte l'identifiant de la mise à jour.
         string? after = args is [UpdateHelper.After, var id] ? id : null;
@@ -53,10 +59,16 @@ public static class Program
             Saumon-TestHardware : cherche les composants instables d'un PC.
 
             Sans argument : ouvre l'interface.
-              --report fichier.html          rapport sans ouvrir l'interface
+              --report fichier.html          rapport sans ouvrir l'interface, page web
+              --report fichier.json          le même en JSON, pour un outil ou une IA
+              --report-both dossier          les deux, dans un nouveau sous-dossier ; un ancien rapport n'est jamais remplacé
+                                             codes : 0 écrit, 2 demande refusée, 5 rapport non écrit
+              --no-gui --config fichier.json ACTION
+                                             campagne sans interface : --validate, --dry-run, --run ou --recover-only ; détail avec --no-gui --help
               --demo dossier                 rapports de démonstration sur données fictives
+              --exemples dossier             deux rapports d'exemple, page et JSON : test terminé, puis test coupé avec une preuve
               --captures dossier             images de la fenêtre sur données fictives
-              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|demos|ram|charge|preuves|identite|durees|guides|reprise|fenetre|sauvegardes|parcours|maj|fenetre-maj|cpu|gpu]
+              --selftest [regles|programmes|maintenant|periode|incidents|disque|campagnes|carte-mere|processus|demos|ram|charge|preuves|identite|durees|guides|reprise|trace|rapports|cli|fenetre|sauvegardes|parcours|maj|fenetre-maj|cpu|gpu]
                                              recette simulée, sans charge réelle ; sans nom, tout
               --worker cpu|ram|gpu|disk ...  un test seul, dans ce processus
 

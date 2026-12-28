@@ -19,6 +19,28 @@ public static class Proofs
     public static bool Simulated(TestResult r) => r.Cpu is { Simulated: true } or { Mode: "replay" } || r.Gpus?.Any(g => g.Simulated || g.Mode == "replay") == true
         || r.Disk is { Simulated: true } or { Mode: "sim" or "replay" } || r.Ram is { Simulated: true } || r.Board is { Simulated: true } || r.Load is { Simulated: true };
 
+    /// Écart annoncé par un processus de test. key : composant qui le concerne.
+    public static TestError Read(string key, Workers.Msg m) => new(key, m.Text, m.Core) { Fault = m.Fault, Gpu = m.Gpu, Kind = m.Kind, Disk = m.DiskFault, Ram = m.RamFault };
+    /// Composant sous lequel ranger un écart : la carte que désigne la preuve, le disque visé, ou la famille du processus.
+    public static string Where(string role, Workers.Msg m, string? disk) => role == "disk" ? disk ?? "platform" : role == "" ? m.Component is "" or "disk" ? disk ?? "platform" : m.Component : role == "gpu" && m.Component.StartsWith("gpu:", StringComparison.Ordinal) ? m.Component : role;
+
+    /// Relecture ou rejeu reçu après coup : complète la première observation du même essai, sans jamais effacer l'écart. Faux : rien ne correspond.
+    public static bool Complete(List<TestError> errors, string key, Workers.Msg m)
+    {
+        bool hit = false;
+        for (int i = 0; i < errors.Count; i++)
+        {
+            var e = errors[i];
+            var next = m.DiskFault is { } d ? e.Disk?.Id == d.Id && e.Key == key ? e with { Disk = d } : null
+                : m.RamFault is { } r ? e.Ram is { } o && o.Id == r.Id && o.Session == r.Session ? e with { Text = m.Text, Core = r.Core, Ram = r } : null
+                : m.Fault is { } c && e.Fault is { } f && f.Id == c.Id && f.Session == c.Session ? e with { Fault = c } : null;
+            if (next == null) continue;
+            errors[i] = next;
+            hit = true;
+        }
+        return hit;
+    }
+
     /// Disque figé plus de 3 s. Les fichiers d'avant 0.1.3 n'ont pas la nature de l'erreur : on reconnaît alors le texte écrit par le test disque lui-même.
     public static bool Stall(TestError e) => e.Kind == "stall" || e.Kind == null && e.Key.StartsWith("disk", StringComparison.Ordinal) && e.Text.Contains("s'est figé", StringComparison.Ordinal);
 

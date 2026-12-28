@@ -45,8 +45,10 @@ public static class RamText
     /// La conclusion, compréhensible sans connaissance technique.
     public static string Conclusion(TestResult r)
     {
-        if (r.Ram is not { } s) return r.Errors.Any(e => e.Key == "ram") ? "" : r.Status == TestStatus.Ok ? "Test d'une version précédente : réussi, mais la zone vraiment vérifiée n'est pas connue." : "";
         var real = r.Errors.Where(e => e.Ram != null && Proofs.Real(e)).Select(e => e.Ram!).ToList();
+        // Essai coupé ou bilan perdu : les écarts reçus avant restent, la zone vérifiée reste inconnue.
+        if (r.Ram is not { } s) return real.Count > 0 ? $"{Diagnosis.Plural(real.Count, "écart de mémoire relevé", "écarts de mémoire relevés")} avant la fin du test. {Again(real[0])} Cela vise la mémoire vive, son emplacement, ses réglages ou le processeur qui la pilote, sans désigner une barrette. Le test n'est pas allé au bout : la zone vérifiée n'est pas connue."
+            : r.Errors.Any(e => e.Key == "ram") ? "" : r.Status == TestStatus.Ok ? "Test d'une version précédente : réussi, mais la zone vraiment vérifiée n'est pas connue." : "";
         if (s.Faults > 0 || real.Count > 0)
             return $"{Diagnosis.Plural((int)Math.Min(Math.Max(s.Faults, real.Count), int.MaxValue), "écart de mémoire relevé", "écarts de mémoire relevés")}. {(real.Count > 0 ? Again(real[0]) + " " : "")}Cela vise la mémoire vive, son emplacement, ses réglages ou le processeur qui la pilote, sans désigner une barrette."
                 + (s.Complete ? "" : " Le test n'est pas allé au bout : le reste de la zone n'est pas vérifié.");
@@ -99,7 +101,7 @@ public static class RamText
         foreach (var l in Lines(r)) b.Append($"<p>{E(l)}</p>");
         var faults = r.Errors.Where(e => e.Ram != null).Select(e => e.Ram!).ToList();
         foreach (var f in faults.Take(10)) b.Append("<div class=i>").Append(string.Join("<br>", Incident(f).Select(E))).Append("</div>");
-        if (faults.Count > 10) b.Append($"<p>Et {faults.Count - 10} autres écarts détaillés dans le fichier de résultats.</p>");
+        if (faults.Count > 10) b.Append($"<p>{E(Report.More(faults.Count - 10, "autre écart", "autres écarts"))}</p>");
         if (r.Ram is { Slots.Count: > 0 } s)
         {
             b.Append($"<details{(faults.Count > 0 ? " open" : "")}><summary>Détail par étape et par cœur</summary><table><tr><th>Étape</th><th>Sens</th><th>Données</th><th>Vérifié</th><th>Écarts</th></tr>");

@@ -1,0 +1,24 @@
+{
+  "$schema": "../schemas/config.schema.json",
+  "schemaVersion": 1,
+  "tests": [
+    { "kind": "disk-state", "target": "all" },
+    { "kind": "board-inventory" },
+    { "kind": "cpu", "profile": "standard" },
+    { "kind": "ram", "profile": "standard" },
+    { "kind": "gpu", "profile": "standard", "target": "all" }
+  ],
+  "execution": {
+    "stopOnVerifiedError": true,
+    "timeoutSeconds": 7200
+  },
+  "safety": {
+    "allowDiskTestWrites": false,
+    "allowCombinedLoad": false
+  },
+  "report": {
+    "scope": "session",
+    "formats": ["html", "json"],
+    "directory": "./rapports"
+  }
+}
